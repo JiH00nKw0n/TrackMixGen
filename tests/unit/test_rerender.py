@@ -27,7 +27,7 @@ class FakeRenderer:
         self.model = None
         self.fail_on = fail_on
 
-    def start_demo(self, model):
+    def start_demo(self, model, states):
         self.model = model
 
     def render(self, state):
@@ -66,7 +66,7 @@ def make_source(path: Path, *, demos=5, steps=6, size=(16, 16), without_model=()
             g = data.create_group(f"demo_{j}")
             states = np.stack([np.array([j + 0.1 * t, FAIL_STATE if j == fail_demo else t, 3.0]) for t in range(steps)])
             has_model = j not in without_model
-            renderer.start_demo(XML if has_model or j in (stored_with_model or ()) else None)
+            renderer.start_demo(XML if has_model or j in (stored_with_model or ()) else None, states)
             frames = [renderer.render(s) for s in states]
             obs = g.create_group("obs")
             for cam in CAMERAS:
@@ -123,7 +123,7 @@ def test_rerender_changes_only_the_camera_images_env_args_and_adds_provenance(tm
                 assert obj.dtype == b[name].dtype and np.array_equal(obj[()], b[name][()])
         for j in range(5):
             g = out["data"][f"demo_{j}"]
-            big.start_demo(None if j == 3 else XML)
+            big.start_demo(None if j == 3 else XML, g["states"])
             for t, state in enumerate(g["states"][()]):
                 expected = big.render(state)
                 for cam in CAMERAS:
@@ -150,7 +150,7 @@ def test_verification_refuses_a_dataset_whose_stored_images_are_not_reproduced(t
     source = make_source(tmp_path / "src.hdf5", demos=6, without_model=(4,), stored_with_model=(4,))
     output = tmp_path / "out.hdf5"
     # one demo per group is enough to find it: the demos without model_file are a group of their own
-    with pytest.raises(rr.RerenderError, match=r"does not reproduce the stored images.*\n.*agentview.*\n.*\n.*demo_4/agentview 8\d\.\d") as err:
+    with pytest.raises(rr.RerenderError, match=r"(?s)does not reproduce the stored images.*\n.*agentview.*without model file: agentview mean 8\d.*demo_4/agentview 8\d\.\d") as err:
         run(source, output, limits=rr.VerifyLimits(demos=1))
     assert "nothing was written" in str(err.value)
     assert not output.exists() and not list((tmp_path / "out.rerender" / "chunks").iterdir())
@@ -254,9 +254,9 @@ def test_env_renderer_restores_states_in_the_evaluation_environment(tmp_path, mo
     monkeypatch.setattr(rollout, "scene_env", scene_env)
     renderer = rr.EnvRendererFactory({**plain, "dataset": None})((84, 84))
     assert built == [(None, "stack_three", "ours", CAMERAS, [84, 84], plain["task"]["robot_state"])]
-    renderer.start_demo(XML)
+    renderer.start_demo(XML, np.zeros((2, 2)))
     first, second = renderer.render(np.array([5.0, 0.0])), renderer.render(np.array([6.0, 0.0]))
-    renderer.start_demo(None)
+    renderer.start_demo(None, np.zeros((1, 2)))
     renderer.render(np.array([7.0, 0.0]))
     # the XML is loaded with the demo's first state only; a demo without one starts from a reset environment
     assert renderer.env.calls == [("reset_to", ["model", "states"], XML), ("reset_to", ["states"], None), "reset",

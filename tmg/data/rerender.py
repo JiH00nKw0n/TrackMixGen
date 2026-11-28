@@ -14,13 +14,16 @@ Rendering. Every step's state is restored in the environment the evaluation play
 (``tmg.evaluation.rollout.scene_env``: the registered class of (task, scene), or the dataset's ``env_args`` with
 ``env_from_dataset``) with robomimic's ``reset_to`` and the observation is read back, so the cameras, the renderer
 and the vertical flip are those of generation and evaluation (``tmg.evaluation.session.camera_frames``). A
-demonstration with ``model_file`` loads that XML first (fixtures placed at reset live only there); one without it
-restores its states in a freshly reset environment.
+demonstration with ``model_file`` loads that XML first (fixtures placed at reset live only there). One without it loads
+the environment's own XML rebuilt for that demonstration from its stored states when the task says how
+(``task.scene_model``, ``tmg.data.scene_model``: Square puts peg1 under the nut's final position), and otherwise restores
+its states in a freshly reset environment.
 
 Verification, before anything is written. For ``verify.frames`` evenly spaced steps of the verified demonstrations
 (``verify.demos`` evenly spaced ones of those with and of those without ``model_file``; null = every demonstration)
 the state is rendered at the SOURCE image size and compared with the stored frame. The run stops with the numbers when
-a camera's mean absolute pixel difference over the verified demonstrations exceeds ``verify.max_mean_abs_diff`` or a
+a camera's mean absolute pixel difference over the verified demonstrations (and over each group of them, with and without
+``model_file``, when both occur) exceeds ``verify.max_mean_abs_diff`` or a
 single demonstration's exceeds ``verify.max_demo_mean_abs_diff``: the environment, the renderer or the restore does not
 reproduce the dataset, and frames rendered at another size would be wrong in the same way without anyone seeing it
 (2026-11-23: a re-render without the scene XML drew 94 Stack Three demonstrations with the default camera).
@@ -56,6 +59,7 @@ from tmg.core.layout import DATASET_SIDECAR, RESOLVED_CONFIG, indexed_keys, part
 from tmg.core.provenance import code_revision, file_md5, write_provenance
 from tmg.core.workers import resolve_workers
 from tmg.data.images import camera_obs_key
+from tmg.data.scene_model import SceneModelError, SceneModelSpec, rebuild_model
 
 WORK_DIR = "rerender"                 # <output stem>.rerender/ next to the output
 PLAN = "plan.json"
@@ -71,15 +75,17 @@ class RerenderError(RuntimeError):
 class StateRenderer(Protocol):
     """Renders the cameras of stored simulator states at one image size (one per worker process)."""
 
-    def start_demo(self, model: str | None) -> None:
-        """Prepare for the states of one demonstration: its scene XML, or None when the dataset stores none."""
+    def start_demo(self, model: str | None, states: np.ndarray) -> None:
+        """Prepare for the ``states`` of one demonstration: its scene XML, or None when the dataset stores none."""
 
     def render(self, state: np.ndarray) -> dict[str, np.ndarray]:
         """``{camera: (H, W, 3) uint8}`` of one flat simulator state, as the dataset stores frames."""
 
 
 class EnvStateRenderer:
-    """``StateRenderer`` on the evaluation environment of a composed config, with cameras of ``image_size``."""
+    """``StateRenderer`` on the evaluation environment of a composed config, with cameras of ``image_size``. A
+    demonstration without a scene XML is restored in the environment's own XML rebuilt by ``task.scene_model`` when
+    that is set (``tmg.data.scene_model``), else in a freshly reset environment."""
 
     def __init__(self, plain: dict, image_size):
         from tmg.evaluation.rollout import scene_env
@@ -89,9 +95,27 @@ class EnvStateRenderer:
         self.cameras = [str(c) for c in observation["cameras"]]
         scene = load_scene_chain(plain["scene"], plain["generator"]["name"])
         self.env = scene_env(plain, plain["task"], scene, observation)
+        self.scene_model = SceneModelSpec.from_mapping(plain["task"].get("scene_model"))
+        self._base_model: str | None = None
+        if self.scene_model:
+            # the XML the environment builds at reset, before any demonstration loads its own
+            self.env.reset()
+            self._base_model = self.env.env.sim.model.get_xml()
         self._model: str | None = None
 
-    def start_demo(self, model: str | None) -> None:
+    def body_poses(self, model: str, state: np.ndarray, bodies: list[str]) -> dict[str, tuple[np.ndarray, np.ndarray]]:
+        """``BodyProbe``: world poses of ``bodies`` with ``model`` loaded and ``state`` restored."""
+        self.env.reset_to({"states": np.asarray(state), "model": model})
+        sim = self.env.env.sim
+        try:
+            ids = {b: sim.model.body_name2id(b) for b in bodies}
+        except (KeyError, ValueError) as e:
+            raise SceneModelError(f"scene_model: a body of {bodies} is not in the simulator ({e})") from e
+        return {b: (np.array(sim.data.body_xpos[i]), np.array(sim.data.body_xmat[i]).reshape(3, 3)) for b, i in ids.items()}
+
+    def start_demo(self, model: str | None, states: np.ndarray) -> None:
+        if model is None and self.scene_model:
+            model = rebuild_model(self._base_model, states, self.scene_model, self.body_poses)
         self._model = model
         if model is None:
             # no stored XML: the environment's own model after a reset, not whatever the previous demonstration loaded
@@ -244,7 +268,7 @@ def _verify_demos(source: str, keys: list[str], cameras: list[str], image_keys: 
         for key in keys:
             g = f["data"][key]
             model = demo_model(g)
-            _RENDERER.start_demo(model)
+            _RENDERER.start_demo(model, np.asarray(g["states"]))
             steps = evenly_spaced(list(range(len(g["states"]))), frames)
             diffs = {cam: [] for cam in cameras}
             for t in steps:
@@ -280,7 +304,7 @@ def _render_chunk(source: str, chunk_file: str, keys: list[str], cameras: list[s
         for key in keys:
             g = f["data"][key]
             states = np.asarray(g["states"])
-            _RENDERER.start_demo(demo_model(g))
+            _RENDERER.start_demo(demo_model(g), states)
             frames: dict[str, np.ndarray] = {}
             for t, state in enumerate(states):
                 for cam, frame in _RENDERER.render(state).items():
@@ -325,15 +349,26 @@ def judge_verification(rows: list[dict], cameras: Iterable[str], limits: VerifyL
         worst, worst_demo = max(values)
         by_camera[cam] = {"mean": float(np.mean([v for v, _ in values])), "max_demo": float(worst), "worst_demo": worst_demo}
         failed += [{"demo": d, "camera": cam, "mean_abs_diff": float(v)} for v, d in values if v > limits.max_demo_mean_abs_diff]
-    passed = not failed and all(c["mean"] <= limits.max_mean_abs_diff for c in by_camera.values())
-    return {"passed": passed, "demos": len(rows), "demos_without_model_file": sum(1 for r in rows if not r["has_model"]),
-            "frames_per_demo": limits.frames, "by_camera": by_camera, "failed_demos": failed, "limits": asdict(limits)}
+    # the camera mean also per group (with / without model_file): demos restored differently are judged on their own, so a
+    # group of rebuilt scenes cannot hide behind many stored ones
+    by_group = {}
+    for name, has_model in (("with_model_file", True), ("without_model_file", False)):
+        group = [r for r in rows if r["has_model"] == has_model]
+        if group and len(group) < len(rows):
+            by_group[name] = {cam: float(np.mean([r["mean_abs_diff"][cam] for r in group])) for cam in cameras}
+    passed = not failed and all(c["mean"] <= limits.max_mean_abs_diff for c in by_camera.values()) \
+        and all(v <= limits.max_mean_abs_diff for g in by_group.values() for v in g.values())
+    verdict = {"passed": passed, "demos": len(rows), "demos_without_model_file": sum(1 for r in rows if not r["has_model"]),
+               "frames_per_demo": limits.frames, "by_camera": by_camera, "failed_demos": failed, "limits": asdict(limits)}
+    return {**verdict, "by_group": by_group} if by_group else verdict
 
 
 def describe_verification(v: dict) -> str:
     """One line per camera: the numbers ``tmg rerender`` prints and puts into its error."""
     lines = [f"{cam}: mean abs pixel diff {c['mean']:.2f} (limit {v['limits']['max_mean_abs_diff']}), worst demo "
              f"{c['worst_demo']} {c['max_demo']:.2f} (limit {v['limits']['max_demo_mean_abs_diff']})" for cam, c in v["by_camera"].items()]
+    lines += [f"{group.replace('_', ' ')}: " + ", ".join(f"{cam} mean {m:.2f}" for cam, m in means.items())
+              for group, means in v.get("by_group", {}).items()]
     return "\n".join(f"[tmg]   {line}" for line in lines)
 
 
@@ -373,11 +408,13 @@ def chunk_name(index: int) -> str:
     return f"chunk_{int(index):04d}.hdf5"
 
 
-def make_plan(source: Source, image_size, renderer: str, chunk: int, limits: VerifyLimits) -> dict:
-    """Everything that decides the output and the layout of the work folder; a rerun must find the same plan."""
-    return {"source": {"file": source.path.name, "md5": source.md5, "bytes": source.bytes, "image_size": list(source.image_size)},
+def make_plan(source: Source, image_size, renderer: str, chunk: int, limits: VerifyLimits, scene_model: dict | None = None) -> dict:
+    """Everything that decides the output and the layout of the work folder; a rerun must find the same plan.
+    ``scene_model`` (``SceneModelSpec.as_dict``) is part of it only when set, so plans made without one stay valid."""
+    plan = {"source": {"file": source.path.name, "md5": source.md5, "bytes": source.bytes, "image_size": list(source.image_size)},
             "image_size": [int(v) for v in image_size], "renderer": str(renderer), "cameras": list(source.cameras),
             "verify": asdict(limits), "chunks": [{"name": chunk_name(i), "demos": keys} for i, keys in enumerate(batches(list(source.demos), chunk))]}
+    return {**plan, "scene_model": scene_model} if scene_model else plan
 
 
 def copy_replacing(src: h5py.Group, dst: h5py.Group, replacements: dict[str, h5py.Dataset]) -> None:
@@ -429,7 +466,7 @@ def source_hub(source: Path) -> dict | None:
 
 def rerender_file(source_path: Path, output: Path, *, image_size, renderer: str, factory: RendererFactory, workers: int = 1,
                   chunk: int = 20, limits: VerifyLimits | None = None, overwrite: bool = False, keep_chunks: bool = False,
-                  in_process: bool = False) -> dict:
+                  in_process: bool = False, scene_model: dict | None = None) -> dict:
     """Verify, render and merge (module docstring).
 
     Args:
@@ -444,6 +481,8 @@ def rerender_file(source_path: Path, output: Path, *, image_size, renderer: str,
         overwrite: discard an existing output and work folder.
         keep_chunks: keep the work folder after the merge.
         in_process: run the stages in this process (``run_tasks``).
+        scene_model: ``SceneModelSpec.as_dict`` of the renderer's scene reconstruction (demos without ``model_file``),
+            recorded in the plan and the output; None when the task has none.
 
     Returns:
         The summary written to ``<output stem>.DATASET.json``.
@@ -464,15 +503,16 @@ def rerender_file(source_path: Path, output: Path, *, image_size, renderer: str,
         print(f"[tmg] rerender: output exists, keeping it: {output}")
         return read_json(summary_path) if summary_path.exists() else {"path": str(output)}
     source = read_source(source_path)
-    plan = make_plan(source, image_size, renderer, chunk, limits)
+    plan = make_plan(source, image_size, renderer, chunk, limits, scene_model)
     if (work / PLAN).exists() and read_json(work / PLAN) != plan:
-        raise RerenderError(f"{work} was started with another plan (source file, image size, renderer, verification or chunk "
-                            f"size differ from this command); pass overwrite=true to discard it")
+        raise RerenderError(f"{work} was started with another plan (source file, image size, renderer, verification, chunk "
+                            f"size or scene reconstruction differ from this command); pass overwrite=true to discard it")
     (work / CHUNKS_DIR).mkdir(parents=True, exist_ok=True)
     write_json(work / PLAN, plan)
     print(f"[tmg] rerender {source.path} ({len(source.demos)} demos, {len(source.demos) - len(source.with_model)} without "
           f"model_file, cameras {list(source.cameras)}): {'x'.join(map(str, source.image_size))} -> "
-          f"{'x'.join(map(str, image_size))}, renderer {renderer}, {workers} workers", flush=True)
+          f"{'x'.join(map(str, image_size))}, renderer {renderer}, {workers} workers"
+          + (f"; scene XML of demos without model_file rebuilt by {scene_model}" if scene_model else ""), flush=True)
 
     if (work / VERIFICATION).exists():
         verdict = read_json(work / VERIFICATION)
@@ -488,9 +528,10 @@ def rerender_file(source_path: Path, output: Path, *, image_size, renderer: str,
                                        in_process=in_process), start=1):
         print(f"[tmg]   {done['chunk']}: {done['demos']} demos, {done['steps']} steps ({n}/{len(todo)})", flush=True)
 
-    record = {**{k: plan[k] for k in ("image_size", "renderer", "cameras")},
+    record = {**{k: plan[k] for k in ("image_size", "renderer", "cameras", "scene_model") if k in plan},
               "source": {**plan["source"], "hub": source_hub(source.path)},
-              "verification": {k: verdict[k] for k in ("demos", "demos_without_model_file", "frames_per_demo", "by_camera")},
+              "verification": {k: verdict[k] for k in ("demos", "demos_without_model_file", "frames_per_demo", "by_camera", "by_group")
+                               if k in verdict},
               "revision": code_revision()}
     stats = merge(source, work, plan, output, record)
     summary = {"path": str(output), **stats, "rerender": {**record, "source": {**record["source"], "path": str(source.path)}}}
@@ -526,12 +567,14 @@ def rerender(cfg) -> dict:
     # the environment of `tmg eval`: the registered scene class, or the source's own env_args (eval's `dataset=`)
     env_plain = {**plain, "dataset": str(source) if plain.get("env_from_dataset") else None}
     cluster = plain["cluster"]
+    scene_model = SceneModelSpec.from_mapping(plain["task"].get("scene_model"))   # refuses a malformed block before any work
     workers, explained = resolve_workers(plain.get("workers", "auto"), int(cluster.get("max_workers", 16)))
     print(f"[tmg] rerender workers: {explained}", flush=True)
     summary = rerender_file(source, output, image_size=observation["image_size"], renderer=renderer,
                             factory=EnvRendererFactory(env_plain), workers=workers, chunk=int(plain["chunk"]),
                             limits=VerifyLimits.from_mapping(plain.get("verify")), overwrite=bool(plain.get("overwrite", False)),
-                            keep_chunks=bool(plain.get("keep_chunks", False)))
+                            keep_chunks=bool(plain.get("keep_chunks", False)),
+                            scene_model=scene_model.as_dict() if scene_model else None)
     dump_yaml(plain, sidecar(output, RESOLVED_CONFIG))
     write_provenance(output.parent, extra={"command": "rerender", "output": str(output), "source": str(source)})
     return summary
