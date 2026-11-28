@@ -1,0 +1,16 @@
+# Kakao Cloud B200 servers gpu-1-sub and gpu-2 (8x B200 183 GB, 288 CPUs, driver 580.95, Ubuntu 22.04 notebook pods):
+# no docker daemon and no singularity, so the images are native envs under /home/jovyan/data-1/jihoonkwon/envs (gpfs,
+# shared by both nodes; everything else on the pod can vanish on restart). Source setup/env.sh and set
+# TMG_NATIVE_ROOT=/home/jovyan/data-1/jihoonkwon before make. GPUs: gpu-1-sub 4-7 only (2026-11-26).
+name: kakao
+runtime: native
+image: tmg/cpgen:latest
+sif: null
+data_root: /home/jovyan/data-1/jihoonkwon/tmg_data
+workers: auto
+max_workers: 32
+threads_per_worker: 1
+min_free_disk_gib: 50
+container_tmp: /home/jovyan/data-1/jihoonkwon/tmp/container_tmp
+render: egl                     # NVIDIA EGL of the host driver through libglvnd (envs/sysgl), as on the A100
+# egl_device_of_gpu: unset = EGL device i is GPU i (checked 2026-11-26 with EGL_CUDA_DEVICE_NV: [0, 1, ..., 7])
