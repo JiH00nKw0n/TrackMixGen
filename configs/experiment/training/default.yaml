@@ -27,7 +27,7 @@ grad_clip_norm: 1000.0            # L2 gradient-norm clip for every policy (BC-R
 action_key: actions               # dataset key the policy learns: actions (the pool's label) | actions_executed | actions_pre_noise
 cache: ram                        # ram | gpu: where the uint8 images live during training
 seed: 1
-num_threads: 8
+num_threads: 8                    # torch CPU threads, and the threads that decompress the dataset's images at the start
 amp: false
 validation:
   enabled: true

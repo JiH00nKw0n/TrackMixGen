@@ -117,7 +117,7 @@ def test_trajectory_store_reads_isaaclab_camera_keys(tmp_path):
         g.create_dataset("obs/robot_state", data=np.zeros((4, 3), np.float32))
         g.create_dataset("actions", data=np.zeros((4, 7), np.float32))
     store = TrajectoryStore.load(path)
-    assert store.cameras == ["agentview_image"] and store.images["agentview_image"][0].shape == (4, 8, 8, 3)
+    assert store.cameras == ["agentview_image"] and store.demo_frames("agentview_image", 0).shape == (4, 8, 8, 3)
 
 
 def test_task_policy_overrides_follow_the_official_configs(tmp_path, monkeypatch):

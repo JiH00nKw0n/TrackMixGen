@@ -242,9 +242,9 @@ def test_dataset_features_and_budget_check_the_observation():
     from tmg.policy.trainer import dataset_features, policy_budget
 
     lengths = np.array([3])
-    image_store = TrajectoryStore(images={"a": [np.zeros((3, 8, 8, 3), np.uint8)]}, state=[np.zeros((3, 5), np.float32)],
+    image_store = TrajectoryStore(frames={"a": np.zeros((3, 8, 8, 3), np.uint8)}, state=[np.zeros((3, 5), np.float32)],
                                   actions=[np.zeros((3, 7), np.float32)], lengths=lengths, cameras=["a"])
-    low_store = TrajectoryStore(images={}, state=[np.zeros((3, 5), np.float32)], actions=[np.zeros((3, 7), np.float32)],
+    low_store = TrajectoryStore(frames={}, state=[np.zeros((3, 5), np.float32)], actions=[np.zeros((3, 7), np.float32)],
                                 lengths=lengths, cameras=[], env_state=[np.zeros((3, 14), np.float32)])
     assert dataset_features(image_store, "image")["image_shape"] == (3, 8, 8)
     assert dataset_features(low_store, "low_dim") == {"cameras": [], "image_shape": None, "state_dim": 5, "env_state_dim": 14, "action_dim": 7}

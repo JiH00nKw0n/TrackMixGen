@@ -71,7 +71,8 @@ See `tmg/generation/method/README.md`: the hook interface, the current values, a
 |---|---|
 | `dataset.py` | `tmg dataset`: selects successful attempts of a finished pool and writes one robomimic-compatible hdf5 with the observation chosen (`image`: cameras and robot state; `low_dim`: robot and object state), the pool's action label, the executed and pre-noise actions, states, segment indices and source indices. `DemoLayout` says where each generator keeps its outputs. |
 | `rerender.py` | `tmg rerender`: renders the camera images of an image dataset again from its stored simulator states at another image size (224x224 for π0.5) in the evaluation environment; verifies first that rendering at the stored size reproduces the stored frames; worker processes, resumable chunk files, then a merge that changes nothing but the images, the camera size in `env_args` and a provenance record. |
-| `loader.py` | `TrajectoryStore` (the whole file in RAM, images as uint8) and `FrameDataset` (one item per step with LeRobot delta indices for temporal stacking), `collate`, `to_device`, `compute_stats`. |
+| `h5read.py` | `read_datasets`: fills preallocated arrays from many hdf5 datasets, decompressing gzip chunks on a thread pool (HDF5 itself decompresses on one core). |
+| `loader.py` | `TrajectoryStore` (the whole file in RAM, one uint8 array per camera with the demos back to back) and `FrameDataset` (one item per step with LeRobot delta indices for temporal stacking), `collate`, `to_device`, `compute_stats` (image statistics from uint8 value counts, `channel_stats`). |
 | `images.py` | Camera frames: resizing, `to_uint8_frame`, and `camera_obs_key` (where a camera's frames sit in a pool or a dataset). |
 
 ## `tmg/policy/`: training and serving (train image)
