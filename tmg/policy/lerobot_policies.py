@@ -137,6 +137,22 @@ def resolve_crop(params: dict, features: dict) -> dict:
     return params
 
 
+def image_resize(config, features: dict) -> dict | None:
+    """What a policy with a fixed input resolution does to the dataset's frames: ``{"dataset": [H, W], "policy": [H, W],
+    "resized": bool}``, or None for a policy without one (BC-RNN, Diffusion Policy) or a dataset without images.
+
+    π0 and π0.5 (``config.image_resolution``, 224x224) resize inside the policy, and only when the sizes differ
+    (LeRobot 0.6.1 ``PI05Policy._preprocess_images`` -> ``resize_with_pad_torch``: bilinear, aspect ratio kept, centred
+    black padding; openpi's function). 84x84 frames are therefore upsampled to 224x224 there, and 224x224 frames
+    (``observation=image_highres``) reach the vision encoder as rendered.
+    """
+    resolution, shape = getattr(config, "image_resolution", None), features.get("image_shape")
+    if resolution is None or shape is None:
+        return None
+    dataset, policy = [int(v) for v in shape[1:]], [int(v) for v in resolution]
+    return {"dataset": dataset, "policy": policy, "resized": dataset != policy}
+
+
 def task_policy_overrides(task: dict, policy_name: str) -> dict:
     """``task.policy_overrides.<policy name>``: per-task policy values (for example the Isaac Lab tasks set ``crop_shape:
     null`` for both image policies, the project rule of 2026-10-29, although SoftMimicGen's official BC-RNN crops 128x128

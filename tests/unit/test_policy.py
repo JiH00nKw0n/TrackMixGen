@@ -206,6 +206,18 @@ def test_bc_rnn_low_dim_net_has_no_encoders():
     assert a.shape == (2, 7)
 
 
+def test_image_resize_says_whether_the_policy_resizes_the_dataset_frames():
+    pytest.importorskip("lerobot")
+    from types import SimpleNamespace
+
+    from tmg.policy.lerobot_policies import image_resize
+
+    pi05 = SimpleNamespace(image_resolution=(224, 224))
+    assert image_resize(pi05, {"image_shape": (3, 84, 84)}) == {"dataset": [84, 84], "policy": [224, 224], "resized": True}
+    assert image_resize(pi05, {"image_shape": (3, 224, 224)}) == {"dataset": [224, 224], "policy": [224, 224], "resized": False}
+    assert image_resize(pi05, {"image_shape": None}) is None and image_resize(SimpleNamespace(), {"image_shape": (3, 84, 84)}) is None
+
+
 def test_policy_params_by_observation():
     pytest.importorskip("lerobot")
     from tmg.policy.lerobot_policies import policy_features, policy_params
