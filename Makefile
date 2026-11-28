@@ -168,7 +168,10 @@ CONTAINER_RUN = $(SINGULARITY_RUN)
 TRAIN_RUN = $(SINGULARITY_TRAIN)
 else ifeq ($(RUNTIME),native)
 NATIVE = python3 $(REPO)/scripts/native_runtime.py
-CONTAINER_RUN = $(NATIVE) run --image $(IMAGE) --data-root "$(DATA_ROOT)" --
+# kakao (2026-11-26): the simulator images get the same variables the containers get (TMG_RENDER, MUJOCO_EGL_DEVICE_ID,
+# CUDA_VISIBLE_DEVICES of the rendering GPU); the native checkouts are writable, so no writable copies are made
+CONTAINER_RUN = env $(CONTAINER_ENV) $(if $(CONTAINER_CUDA_SET),CUDA_VISIBLE_DEVICES=$(CONTAINER_CUDA),) $(NATIVE) run --image $(IMAGE) --data-root "$(DATA_ROOT)" --
+WRITABLE_COPIES =
 TRAIN_RUN = $(NATIVE) run --image train --data-root "$(DATA_ROOT)" --
 export TMG_DATA_ROOT := $(DATA_ROOT)
 export TMG_NATIVE_ROOT
