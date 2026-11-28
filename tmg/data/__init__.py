@@ -9,6 +9,8 @@
 - ``loader.py``: the in-memory frame dataset the training loop uses for every policy backend; it builds
   LeRobot-style batches (``observation.images.<camera>``, ``observation.state``, ``action``,
   ``action_is_pad``) with temporal stacking by delta indices and computes normalization statistics.
+- ``h5read.py``: reads many hdf5 datasets into preallocated arrays with the gzip chunks decompressed on several
+  threads (the loader's image read).
 - ``images.py``: the resize shared by the dataset writer and the evaluators, the uint8 frame conversion, and the
   rule that finds a camera's key in an ``obs`` group.
 
