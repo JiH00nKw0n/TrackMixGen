@@ -1,0 +1,122 @@
+# 224x224 datasets for π0.5: re-rendering, training, evaluation
+
+π0.5's vision encoder takes 224x224 images. The MimicGen image datasets store 84x84 frames, which the policy upsamples
+(section 3). `OBSERVATION=image_highres` trains and evaluates on frames rendered at 224x224 instead. The frames are not
+generated again: `tmg rerender` restores the simulator state stored for every step and renders the cameras at the new
+size, so demonstrations, states, robot state and actions are those of the 84x84 dataset. (DiscoDemo renders at 480x640
+and resizes with padding to 224x224; here the cameras render 224x224 directly.)
+
+## 1. Names
+
+| | 84x84 | 224x224 |
+|---|---|---|
+| observation | `image` | `image_highres` (`kind: image`, `image_size: [224, 224]`, same cameras and robot state) |
+| MimicGen baseline | `GENERATION=hub_baseline` (`Mayfull/Mimicgen-baseline`) | `GENERATION=hub_baseline_highres` (`Mayfull/Mimicgen-baseline-highresolution`) |
+| SkillMix | `GENERATION=hub` (`Mayfull/Mimicgen-skillmix`) | `GENERATION=hub_highres` (`Mayfull/Mimicgen-skillmix-highresolution`) |
+
+Scene, selection, method, seeds, test scenes and horizon are unchanged. Datasets and runs of the 224x224 data live under
+`.../<generation>_highres/image_highres/...`, apart from every 84x84 path. `observation.kind` (`image` | `low_dim`) picks
+the policy's `by_observation` block and the `training.by_policy` budget, so `image_highres` uses the image values; the
+observation's name only files the dataset and the run.
+
+## 2. Commands
+
+`C` names the dataset to write and to train on. Baseline shown; for SkillMix use
+`SELECTION=ours METHOD=skillmix GENERATION=hub_highres` (source `GENERATION=hub`).
+
+```bash
+C="TASK=stack_three SCENE=ours SELECTION=official METHOD=none GENERATION=hub_baseline_highres OBSERVATION=image_highres"
+
+# (a) re-render. The 84x84 source must be in its dataset path first:
+make dataset TASK=stack_three SCENE=ours SELECTION=official METHOD=none GENERATION=hub_baseline OBSERVATION=image
+CUDA_VISIBLE_DEVICES=<gpu> make rerender $C CLUSTER=<cluster> OVERRIDES="workers=16"
+
+# upload (operator): the file goes up under the task's name, like the 84x84 repositories
+huggingface-cli upload Mayfull/Mimicgen-baseline-highresolution \
+  <data_root>/datasets/mimicgen/stack_three/ours/official/none/hub_baseline_highres/image_highres/n1000_seed0.hdf5 \
+  stack_three.hdf5 --repo-type dataset
+
+# on a machine without the file, the same C fetches the published copy
+make dataset $C
+
+# (b) train π0.5 for 30,000 updates (the cosine schedule must span the budget, see configs/experiment/policy/pi05.yaml)
+make train $C CLUSTER=<cluster> POLICY=pi05 SEED=202601 OVERRIDES="updates=30000 policy.params.scheduler_decay_steps=30000"
+
+# (c) evaluate with 224x224 cameras (the fixed scenes of `make resets TASK=stack_three SCENE=ours` are states: the same file as for 84x84)
+RUN=<data_root>/runs/mimicgen/stack_three/ours/official/none/hub_baseline_highres/image_highres/pi05/seed202601
+make evaluate CLUSTER=<cluster> RUN=$RUN CKPT=$RUN/checkpoints/0030000 TASK=stack_three SCENE=ours \
+  OBSERVATION=image_highres SPLIT=test EXTRA="max_scenes=100"
+```
+
+What `make rerender` does (`tmg/data/rerender.py`, `configs/command/rerender.yaml`):
+
+1. Reads the source named by the generation config (`rerender_of`) and hashes it.
+2. Verifies, before writing anything: for 4 evenly spaced steps of every demonstration (`verify.demos`, `verify.frames`)
+   the stored state is rendered at the source size (84x84) in the evaluation environment and compared with the stored
+   frame. It prints the mean absolute pixel difference per camera and stops when a camera's mean over the checked
+   demonstrations exceeds 3 (`verify.max_mean_abs_diff`; measured 2026-11-28 with EGL: about 0.5 agentview, 1.9 wrist)
+   or a single demonstration exceeds 8 (`verify.max_demo_mean_abs_diff`). A demonstration restored without its fixtures
+   or drawn with another camera differs by tens; the per-demonstration limit is there because one such demonstration
+   among a thousand does not move the mean.
+3. Renders every step at 224x224 in `workers` processes, 20 demonstrations per chunk file under
+   `<output stem>.rerender/chunks/`. A rerun continues with the missing chunks.
+4. Merges: the output equals the source in every group, dataset and attribute except the camera images, the camera size
+   in `data.attrs["env_args"]`, and the new `data.attrs["rerender"]` (source file name, md5, bytes, image size, Hub
+   repository; new size; renderer; cameras; verification numbers; code revision).
+
+A demonstration with `model_file` loads that scene XML before its states; one without it restores its states in a
+freshly reset environment (enough for tasks whose reset places nothing through the XML; the verification decides).
+Rendering needs the simulator image with EGL (`TMG_RENDER=egl`, set by the Makefile); the command refuses otherwise.
+
+Sizes. A 224x224 frame is 7.1 times an 84x84 one: 150,528 bytes per camera and step uncompressed. `tmg train` holds the
+whole dataset in RAM as uint8 (`TrajectoryStore`), i.e. about 0.3 GB per 1,000 steps with two cameras; check the
+dataset's step count (`data.attrs["total"]`) against the machine's memory before training. During the merge the disk
+holds the chunk files and the output at once.
+
+## 3. How π0.5 resizes images (LeRobot 0.6.1)
+
+Read from the source of `lerobot==0.6.1`:
+
+- Our pipeline hands `PI05Policy` the dataset's frames as float32 in [0, 1] at their stored size; `tmg` does not resize
+  images for any policy.
+- `PI05Policy._preprocess_images` (`policies/pi05/modeling_pi05.py`) compares each image's height and width with
+  `config.image_resolution` (224x224, `PI05Config` default) and calls `resize_with_pad_torch`
+  (`policies/common/vla_utils.py`, openpi's function) only when they differ: bilinear interpolation
+  (`align_corners=False`) to the largest size that fits with the aspect ratio kept, then centred black padding. Then
+  it maps [0, 1] to [-1, 1] for SigLIP. The empty third camera slot is filled with -1 at the same size.
+- 84x84 (`observation=image`): upsampled 2.67 times to 224x224 (square, so no padding). The encoder sees 84x84 worth of
+  detail.
+- 224x224 (`observation=image_highres`): the size check is false and the frames pass as rendered. If the check were to
+  fire anyway, a 224 to 224 bilinear resize with `align_corners=False` samples exactly at the pixel centres and returns
+  the input, so no loss either way.
+- Other sizes are resized with padding to 224x224 by the same function; nothing in `tmg` needs to change.
+
+`tmg train` prints which case applies (`tmg.policy.lerobot_policies.image_resize`), e.g.
+`[tmg] pi05 images: 224x224 frames are the policy's input size and are not resized`. Evaluation sends the 224x224 frames
+of its cameras through the same policy code.
+
+## 4. Dataset card text
+
+For `Mayfull/Mimicgen-baseline-highresolution` (for the SkillMix repository replace the repository names and the first
+sentence's "MimicGen baseline" with "SkillMix"):
+
+```markdown
+# MimicGen baseline datasets, 224x224 images
+
+The MimicGen baseline datasets of [Mayfull/Mimicgen-baseline](https://huggingface.co/datasets/Mayfull/Mimicgen-baseline)
+with the camera images rendered again at 224x224 instead of 84x84. One `<task>.hdf5` per task, same file names.
+
+- **Same demonstrations.** Nothing was generated again. Every file equals its source file in all groups, datasets and
+  attributes (simulator `states`, per-demo `model_file`, robot state, `actions`, `actions_executed`,
+  `actions_pre_noise`, `subtask_of_step`, `src_demo_inds`, `mask`) except the camera images.
+- **Images.** `obs/agentview_image` and `obs/robot0_eye_in_hand_image`, (T, 224, 224, 3) uint8. Each frame was rendered
+  by restoring the step's stored simulator state (with the demo's scene XML) in the same robosuite / MimicGen
+  environment, with the same cameras and image orientation, at 224x224 directly (no resizing). Renderer: EGL (NVIDIA).
+- **Check before rendering.** The stored states were first rendered at 84x84 and compared with the stored 84x84 frames
+  (4 steps of every demonstration); the mean absolute pixel differences are in the provenance record below.
+- **Provenance.** `data.attrs["rerender"]` (json): source file name, md5, size in bytes and Hub repository, the image
+  sizes, the renderer, the cameras, the verification numbers and the code revision. `data.attrs["env_args"]` has the
+  camera size 224x224.
+- **Use.** For policies with a 224x224 vision encoder (π0.5). Evaluate with cameras rendered at 224x224 with EGL.
+  With TrackMixGen: `GENERATION=hub_baseline_highres OBSERVATION=image_highres`.
+```
