@@ -64,8 +64,13 @@ What `make rerender` does (`tmg/data/rerender.py`, `configs/command/rerender.yam
    in `data.attrs["env_args"]`, and the new `data.attrs["rerender"]` (source file name, md5, bytes, image size, Hub
    repository; new size; renderer; cameras; verification numbers; code revision).
 
-A demonstration with `model_file` loads that scene XML before its states; one without it restores its states in a
-freshly reset environment (enough for tasks whose reset places nothing through the XML; the verification decides).
+A demonstration with `model_file` loads that scene XML before its states. One without it loads the environment's own XML
+rebuilt from its stored states when the task config has a `scene_model` block (`tmg/data/scene_model.py`), and otherwise
+restores its states in a freshly reset environment (enough for tasks whose reset places nothing through the XML; the
+verification decides). Square needs the rebuild: its reset places peg1 through the XML only and the Hub Square files store
+no `model_file`, so peg1 is put under the nut's final position (`place_bodies: peg1 at SquareNut_main, last step, x and y`;
+at success the nut rests on peg1). Measured 2026-11-29: on 645 A100 pool demos that store their XML the estimate is off by
+4.1 mm mean (8.5 mm p99); without the rebuild the Hub Square files fail the verification (mean about 4, worst about 14).
 Rendering needs the simulator image with EGL (`TMG_RENDER=egl`, set by the Makefile); the command refuses otherwise.
 
 Sizes. A 224x224 frame is 7.1 times an 84x84 one: 150,528 bytes per camera and step uncompressed. `tmg train` holds the

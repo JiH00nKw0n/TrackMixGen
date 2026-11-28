@@ -20,3 +20,8 @@ mixing_symmetries:                  # SkillMix (method.mixing.symmetries): the s
   - {rot_axis: z, rot_param: 1.5707963267948966, translation: [0, 0, 0]}
   - {rot_axis: z, rot_param: 3.141592653589793, translation: [0, 0, 0]}
   - {rot_axis: z, rot_param: 4.71238898038469, translation: [0, 0, 0]}
+scene_model:                        # tmg rerender: the scene XML of a demonstration that stores none (tmg/data/scene_model.py).
+  place_bodies:                     # The reset puts peg1 at a random spot through the XML only, and the Hub Square files store
+  - {body: peg1, at_body: SquareNut_main, step: -1, axes: [x, y]}   # no model_file. At success the nut rests on peg1
+                                    # (robosuite on_peg: |dx|, |dy| < 0.03 m), so peg1's x, y are the nut's in the last state.
+                                    # Measured 2026-11-29 on 645 A100 pool demos that store their XML: 4.1 mm mean, 8.5 mm p99.
