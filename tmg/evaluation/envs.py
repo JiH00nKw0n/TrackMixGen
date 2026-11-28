@@ -62,10 +62,24 @@ def adjusted_env_meta(env_meta: dict, env_name: str, cameras: list[str], image_s
     for key in ("use_object_obs", "ignore_done", "reward_shaping"):     # not control_freq: the generator's stays
         kw[key] = ROBOSUITE_EVAL_KWARGS[key]
     if cameras:
-        h, w = (int(v) for v in image_size)
         kw["camera_names"] = cameras
-        kw["camera_heights"] = h
-        kw["camera_widths"] = w
+        set_camera_size(kw, image_size)
+    return meta
+
+
+def set_camera_size(env_kwargs: dict, image_size) -> dict:
+    """Write ``image_size = (height, width)`` into robosuite environment keyword arguments (``camera_heights`` /
+    ``camera_widths``, one value for every camera) in place; returns them."""
+    h, w = (int(v) for v in image_size)
+    env_kwargs["camera_heights"], env_kwargs["camera_widths"] = h, w
+    return env_kwargs
+
+
+def resized_env_meta(env_meta: dict, image_size) -> dict:
+    """A copy of ``env_meta`` that differs only in the camera image size: what a dataset whose images were rendered
+    again at ``image_size`` stores as its ``env_args`` (``tmg rerender``)."""
+    meta = copy.deepcopy(env_meta)
+    set_camera_size(meta.setdefault("env_kwargs", {}), image_size)
     return meta
 
 

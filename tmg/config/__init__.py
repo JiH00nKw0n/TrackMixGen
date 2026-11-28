@@ -55,6 +55,8 @@ COMMANDS: dict[str, CommandSpec] = {
                                     "fit the SkillMix rule of a task on its randmix and unmix pools"),
     "dataset": CommandSpec("tmg.data.dataset:build_dataset",
                            "select successful attempts of a finished pool and write one training hdf5"),
+    "rerender": CommandSpec("tmg.data.rerender:rerender",
+                            "render a dataset's camera images again from its stored states at another image size (simulator image)"),
     "train": CommandSpec("tmg.policy.trainer:train", "train one policy on one dataset (train image)"),
     "select_checkpoint": CommandSpec("tmg.policy.trainer:select_checkpoint_cmd",
                                      "choose a run's checkpoint from validation.jsonl (or the last one)"),
