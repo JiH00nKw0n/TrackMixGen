@@ -1,0 +1,84 @@
+# SkillMix rule of softmimicgen rope (tmg fit_coefficients). Per subtask k, with phi_j = (|dx|, |dy|, rotation,
+# inhand_position, inhand_rotation) of source j against the current scene (in-hand terms 0 for k = 0):
+#   P(task succeeds | reached k, weights w) = sigmoid(c0 + sum_j w_j s_j + d H(w)),  s_j = a[j] + g . phi_j
+#   weights: softmax(s / d) over the sources compatible with the selected one when d > 0, the best one when d <= 0
+# Units: {'dx': 'm', 'dy': 'm', 'rotation': 'rad', 'inhand_position': 'm', 'inhand_rotation': 'rad', 'inhand_mismatch': '0 or 1'}.
+# inhand_mismatch: 1 when exactly one of the two hands (now, source j) holds the carried object; the in-hand terms
+# are 0 then, and when neither holds it. held_rule: the distances within which a hand counts as holding it.
+generator: softmimicgen
+task: rope
+rule: softmax
+basis: 'Fit (tmg fit_coefficients) on the randmix pools [''/data/pools/softmimicgen/rope/ours/ours/skillmix_randmix/pool_randmix'']
+  (2000 attempts) and the unmix pools [''/data/pools/softmimicgen/rope/ours/ours/none/pool_unmix''] (2000 attempts); rows
+  of subtask k: the attempts that reached it, label = the attempt''s task success.'
+num_sources: 3
+features:
+- dx
+- dy
+- rotation
+- inhand_position
+- inhand_rotation
+- inhand_mismatch
+units:
+  dx: m
+  dy: m
+  rotation: rad
+  inhand_position: m
+  inhand_rotation: rad
+  inhand_mismatch: 0 or 1
+subtasks:
+  0:
+    a:
+    - 0.10181545963804098
+    - -0.46939036706145837
+    - 0.37440588813504483
+    g:
+      dx: -7.650222507523568
+      dy: -2.633957530236751
+      rotation: -2.3953055485144494
+      inhand_position: 0.0
+      inhand_rotation: 0.0
+      inhand_mismatch: 0.0
+    d: 0.08553558367434096
+    c0: 1.4923062877174276
+    penalty: 10.0
+    rows:
+      randmix: 2000
+      unmix: 2000
+    successes: 2137
+    cv_log_loss_gain_percent:
+      all_rows: 6.8
+      randmix_rows: 6.3
+  1:
+    a:
+    - 0.2480100978696378
+    - -0.6563705143849415
+    - 0.4220587298667453
+    g:
+      dx: -5.708939956701251
+      dy: -2.621172694318371
+      rotation: -2.520552010055798
+      inhand_position: 8.533386979189281
+      inhand_rotation: -5.253579904112749
+      inhand_mismatch: 0.0
+    d: 0.07053390264008677
+    c0: 3.079171027689188
+    penalty: 1.0
+    rows:
+      randmix: 1782
+      unmix: 1768
+    successes: 2137
+    cv_log_loss_gain_percent:
+      all_rows: 16.2
+      randmix_rows: 16.3
+object_frame:
+  version: nodal_yaw_v1
+  reference_sha256: dced4976428f5cb91bd9aff53d60371b77e5a22d7af8d454002f9fdf791c2763
+held_rule:
+  version: 1
+  rigid_m: 0.2
+  nodes_m: 0.1
+donor_registration:
+  use_rotation_transform: true
+  bend_coef: 0.1
+  rot_coef: 0.001
