@@ -156,24 +156,31 @@ def _subtask_of_step(z) -> np.ndarray:
     return out
 
 
-def _records_dir(pool: Path, c: Candidate) -> Path:
+def candidate_records_dir(pool: Path, c: Candidate) -> Path:
     """``<pool>/chunks/<chunk>/records`` of a candidate."""
     return Path(pool) / CHUNKS_DIR / c["chunk"] / RECORDS_DIR
 
 
-def _camera_frames(c: Candidate, demo, cameras: list[str], observation: dict, layout: DemoLayout, records: Path):
-    """Yield ``(obs key, (T, H, W, 3) uint8 frames)`` per camera of the observation config.
+def recorded_frames_file(c: Candidate, layout: DemoLayout, records: Path) -> Path | None:
+    """The records file that holds the candidate's camera frames (``records/images_%06d.npz``), or None when the
+    layout keeps the frames in the generator's demonstration file."""
+    return record_file(records, IMAGES_FORMAT, c["attempt"]) if layout.images_from_records else None
+
+
+def stored_camera_frames(c: Candidate, demo, cameras: list[str], layout: DemoLayout, records: Path):
+    """Yield ``(camera, obs key, frames)`` per camera, the frames as the pool stores them (no resize).
 
     Frames come from ``records/images_%06d.npz`` when the layout says so (AutoData), else from the generator's
-    demonstration file under ``layout.image_key`` or Arena's ``camera_obs/<cam>``; they are resized to
-    ``observation.image_size`` when they are larger (Arena's 512x512 head camera -> 128x128).
+    demonstration file under ``layout.image_key`` or Arena's ``camera_obs/<cam>``. This is the one place that knows where
+    a generator keeps its images: the dataset writer (``_camera_frames``) and the pool check (``tmg.data.pool_check``)
+    both read through it.
 
     Raises:
         DatasetError: a camera is missing or its frame count disagrees with the records.
     """
     frames_npz = None
-    if cameras and layout.images_from_records:
-        frames_path = record_file(records, IMAGES_FORMAT, c["attempt"])
+    frames_path = recorded_frames_file(c, layout, records) if cameras else None
+    if frames_path is not None:
         if not frames_path.exists():
             raise DatasetError(f"{c['chunk']}/{c['demo_key']}: no recorded images {frames_path.name}")
         frames_npz = np.load(frames_path)
@@ -191,7 +198,24 @@ def _camera_frames(c: Candidate, demo, cameras: list[str], observation: dict, la
             arr = np.asarray(demo["obs"][stored])
         if len(arr) != c["n_steps"]:
             raise DatasetError(f"{c['chunk']}/{c['demo_key']}: {len(arr)} image frames vs {c['n_steps']} recorded steps")
-        if observation.get("image_size") and tuple(arr.shape[1:3]) != tuple(int(v) for v in observation["image_size"]):
+        yield cam, key, arr
+
+
+def needs_resize(frames: np.ndarray, image_size) -> bool:
+    """True when the dataset step resizes stored ``(T, H, W, 3)`` frames: ``image_size`` is set and differs from theirs."""
+    return bool(image_size) and tuple(frames.shape[1:3]) != tuple(int(v) for v in image_size)
+
+
+def _camera_frames(c: Candidate, demo, cameras: list[str], observation: dict, layout: DemoLayout, records: Path):
+    """Yield ``(obs key, (T, H, W, 3) uint8 frames)`` per camera of the observation config: the stored frames
+    (``stored_camera_frames``), resized to ``observation.image_size`` when their size differs (Arena's 512x512 head
+    camera -> 128x128).
+
+    Raises:
+        DatasetError: a camera is missing or its frame count disagrees with the records.
+    """
+    for _, key, arr in stored_camera_frames(c, demo, cameras, layout, records):
+        if needs_resize(arr, observation.get("image_size")):
             arr = resize_frames(arr, observation["image_size"])     # e.g. Arena's 512x512 head camera -> 128x128
         yield key, arr
 
@@ -270,7 +294,7 @@ def write_dataset(path: Path, chosen: list[Candidate], *, pool: Path, observatio
                     if env_args is None:
                         env_args = src["data"].attrs.get("env_args")
                 demo = src["data"][c["demo_key"]]
-                records = _records_dir(pool, c)
+                records = candidate_records_dir(pool, c)
                 z = np.load(record_file(records, NPZ_FORMAT, c["attempt"]))
                 g = data.create_group(f"demo_{j}")
                 obs = g.create_group("obs")
