@@ -333,6 +333,16 @@ make sources GENERATOR=softmimicgen IMAGE=isaaclab-soft TASK=rope CLUSTER=ada
 make generate GENERATOR=softmimicgen IMAGE=isaaclab-soft TASK=rope SCENE=ours METHOD=none GENERATION=pool_isaac CLUSTER=ada
 ```
 
+전체 풀을 돌리기 전에 시범 풀(`GENERATION=test/pilot50`)을 먼저 생성하고 `check-pool`로 확인한다. 이 명령은 시뮬레이터를 띄우지 않고 끝난 풀을 `make dataset`과 같은 코드로 읽어서, 청크 기록 오류, 기록 버전, 과제의 카메라와 이미지 크기, 그리고 성공 시도 몇 개(`sample`, 기본 5개)의 카메라별 프레임 모양과 평균, 표준편차를 JSON으로 출력하고 `<풀>/POOL_CHECK.json`에 쓴다. 프레임은 생성기의 `demo_layout()`이 알려 주는 곳에서 읽는다. SoftMimicGen은 `generated.hdf5`의 `obs`이고, DexMimicGen(AutoData)은 `generated.hdf5`에 카메라가 없어서 `records/images_%06d.npz`다. 검사 항목 하나라도 실패하면 종료 코드가 1이다. 실패하는 경우는 `DONE.json`이 없거나 덜 끝난 청크가 있을 때, 성공이 하나도 없을 때, 기록이 빠졌거나 읽히지 않을 때, 시연 파일과 기록의 성공 수나 스텝 수가 다를 때, 카메라가 빠졌을 때, 프레임을 기록에 두는 생성기에서 성공 시도의 `images_%06d.npz`가 없을 때, 프레임이 uint8 `(T, H, W, 3)`이 아닐 때, 프레임이 `image_size`보다 작을 때(더 크면 데이터셋 단계가 줄이므로 통과하고 `resized_by_dataset`로 표시된다), 한 카메라의 모든 픽셀이 같은 값일 때다. `require_record_version=<번호>`를 주면 모든 시도 기록이 그 버전인지도 검사하고, `reference_config=<resolved_config.yaml 경로>`를 주면 카메라 설정(`reference_keys`: `task.cameras`, `task.image_size`, `task.camera_env`, `task.camera_module`, `generation.protocol.camera_names`, `generation.protocol.camera_size`)이 그 파일과 같은지도 검사한다.
+
+```bash
+make generate GENERATOR=dexmimicgen IMAGE=isaaclab-dex TASK=microwave SCENE=ours METHOD=none GENERATION=test/pilot50 CLUSTER=ada
+```
+
+```bash
+make check-pool GENERATOR=dexmimicgen IMAGE=isaaclab-dex TASK=microwave SCENE=ours METHOD=none GENERATION=test/pilot50 OBSERVATION=image CLUSTER=ada
+```
+
 고정 평가 장면의 시드 파일을 쓴다(시뮬레이터를 띄우지 않는다).
 
 ```bash

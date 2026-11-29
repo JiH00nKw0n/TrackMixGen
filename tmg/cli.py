@@ -55,8 +55,8 @@ def main(argv=None) -> int:
         argv: command-line arguments without the program name (defaults to ``sys.argv[1:]``).
 
     Returns:
-        Process exit code: 0 on success, 1 when ``verify_baseline`` found a difference or ``check_scene`` found the
-        scene unusable.
+        Process exit code: 0 on success, 1 when ``verify_baseline`` found a difference, ``check_scene`` found the
+        scene unusable or ``check_pool`` found a failed check.
 
     Raises:
         SystemExit: for unknown commands or malformed overrides (argparse / Hydra errors).

@@ -52,6 +52,7 @@ Each file lists only the groups its command uses and holds the values that belon
 | `generate.yaml` | generates one pool | generator, task, scene, selection, method, generation | output `pools/<generator>/<task>/<scene>/<selection>/<method>/<generation>` |
 | `verify_baseline.yaml` | compares one chunk run by the official generator and by the adapter with the method off, byte for byte | generator, task, selection, scene, generation | output under `pools/_verify_baseline/` |
 | `check_scene.yaml` | resets a scene many times and reports contacts, overhang, falls and reach | generator, task, scene | 200 resets, 20 settle steps, fall and drift thresholds |
+| `check_pool.yaml` | reads a finished pool as `dataset` would and reports chunk and record errors, record versions and the camera frames of a sample of successes; exit code 1 when a check fails | generator, task, scene, selection, method, generation, observation | 5 sampled successes, draw seed, required record version (none), reference config (none) and the camera settings compared with it, report `<pool>/POOL_CHECK.json` |
 | `dataset.yaml` | writes a training file from a finished pool | generator, task, scene, selection, method, generation, observation | 1,000 demonstrations, selection seed, output `datasets/.../<observation>/n1000_seed0.hdf5` |
 | `train.yaml` | trains one policy | the seven above plus policy, training | training seed, update override, output `runs/.../<observation>/<policy>/seed<k>` |
 | `select_checkpoint.yaml` | chooses one checkpoint of a run | same as `train` | same output rule |

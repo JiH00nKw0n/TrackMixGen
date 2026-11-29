@@ -178,7 +178,7 @@ TRAIN_RUN = $(DOCKER_TRAIN)
 endif
 CONTAINER_RUN_HOSTNET = true
 
-.PHONY: help build sif sources generate verify-baseline fit-coefficients coefficients dataset resets train validate evaluate eval serve-detached serve-stop serve-ready print-data-root check-scene show shell test test-local lint
+.PHONY: help build sif sources generate verify-baseline fit-coefficients coefficients dataset resets train validate evaluate eval serve-detached serve-stop serve-ready print-data-root check-scene check-pool show shell test test-local lint
 
 help:  ## this help
 	@awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' $(firstword $(MAKEFILE_LIST))
@@ -264,6 +264,9 @@ print-runtime-data-root:
 
 check-scene:  ## reset the (TASK, SCENE) environment many times and report placement problems (OVERRIDES: resets=...)
 	$(PREP) && $(CONTAINER_RUN) check_scene generator=$(GENERATOR) task=$(TASK) scene=$(SCENE) $(OVERRIDES)
+
+check-pool:  ## read the finished pool (TASK, SCENE, METHOD, GENERATION) as `make dataset` would: records, record versions, camera frames (OVERRIDES: sample=... require_record_version=... reference_config=...)
+	$(PREP) && $(CONTAINER_RUN) check_pool $(GEN_ARGS) observation=$(OBSERVATION)
 
 show:  ## print the composed generate config
 	$(CONTAINER_RUN) show generate $(GEN_ARGS)

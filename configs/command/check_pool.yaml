@@ -1,0 +1,33 @@
+# @package _global_
+# tmg check_pool: read a finished pool the way `tmg dataset` would and report whether its camera frames are there:
+# chunk and record errors, record versions, and for a sample of successes every camera's frames (shape, mean, std),
+# read from wherever the generator keeps them (its demonstration file or records/images_%06d.npz). Run it on the pilot
+# pool before the full pool. Prints the report as JSON, writes it to `output`, exits 1 when a check fails.
+#   tmg check_pool generator=dexmimicgen task=microwave scene=ours generation=test/pilot50
+defaults:
+  - /paths: local
+  - /cluster: local
+  - /generator: mimicgen
+  - /task: ???
+  - /scene: ours
+  - /selection: official
+  - /method: none
+  - /generation: test/pilot50
+  - /observation: image
+  - _self_
+
+pool: ${paths.pools}/${generator.name}/${task.name}/${scene.name}/${selection.name}/${method.name}/${generation.name}
+output: ${pool}/POOL_CHECK.json   # the report as a file (null: only printed)
+command: check_pool
+overrides: []
+sample: 5                         # successful demos whose frames are read, drawn uniformly over the pool (null: all)
+seed: 0                           # seed of that draw
+require_record_version: null      # version every attempt record must have (null: reported, not checked)
+reference_config: null            # a resolved_config.yaml (of a pool or a dataset) whose camera settings must be the same
+reference_keys:                   # the camera settings compared with the reference (absent on both sides counts as equal)
+  - task.cameras
+  - task.image_size
+  - task.camera_env
+  - task.camera_module
+  - generation.protocol.camera_names
+  - generation.protocol.camera_size

@@ -1,5 +1,5 @@
 """``tmg`` command dispatch: every command name maps to a config file and a target function, ``show`` prints the composed
-config, and the exit codes of ``verify_baseline`` and ``check_scene`` follow the result flag."""
+config, and the exit codes of ``verify_baseline``, ``check_scene`` and ``check_pool`` follow the result flag."""
 import ast
 import importlib
 import importlib.util
@@ -22,6 +22,7 @@ DISPATCH = {
     "sources": ("tmg.cli:fetch_sources", None),
     "check_scene": ("tmg.generation.scene_check:check_scene", "ok"),
     "fit_coefficients": ("tmg.generation.fit_coefficients:fit_coefficients", None),
+    "check_pool": ("tmg.data.pool_check:check_pool", "ok"),
     "dataset": ("tmg.data.dataset:build_dataset", None),
     "train": ("tmg.policy.trainer:train", None),
     "select_checkpoint": ("tmg.policy.trainer:select_checkpoint_cmd", None),
@@ -41,6 +42,7 @@ HELP_LINES = {
     "resets": "draw the fixed evaluation scenes of (task, scene) (simulator image)",
     "eval": "play the fixed scenes against a served checkpoint (simulator image)",
     "dataset": "select successful attempts of a finished pool and write one training hdf5",
+    "check_pool": "read a finished pool as the dataset step would and report its records and camera frames",
     "check_scene": "reset a (task, scene) environment many times and report edge overhang, contacts, falls, reach",
     "sources": "download and prepare the human source demonstrations of a task",
 }
@@ -124,6 +126,9 @@ def test_result_flags_set_the_exit_code(monkeypatch, tmp_path):
     assert main(["verify_baseline", "task=coffee"]) == 1
     assert main(["check_scene", "task=square"]) == 0
     assert main(["check_scene", "task=square", "resets=5"]) == 1
+    _fake_module(monkeypatch, "tmg.data.pool_check", check_pool=lambda cfg: {"ok": cfg.sample == 5})
+    assert main(["check_pool", "task=square"]) == 0
+    assert main(["check_pool", "task=square", "sample=2"]) == 1
 
 
 def test_select_checkpoint_dispatch_passes_the_composed_config(monkeypatch, tmp_path):
