@@ -176,6 +176,11 @@ def test_mimicgen_attempt_plan_reads_every_subtask_of_every_source_at_this_attem
     assert np.allclose(plan.current_object_poses[0], pose(0.7, 0.7)) and plan.current_object_poses[1] is None
     assert plan.src_object_poses[1] == [None, None]
     assert np.allclose(plan.src_object_poses[0][1], pose(1.0, y=0.0))            # object pose at the segment start
-    assert np.allclose(plan.segment_starts[1][0], pose(0.04)) and np.allclose(plan.segment_starts[1][1], pose(1.06))
+    assert np.allclose(plan.segment_starts[0][0], pose(0.0)) and np.allclose(plan.segment_starts[0][1], pose(1.0))   # eef pose
+    # a later subtask replays only target poses (official generate()): it starts at the first TARGET pose of the segment
+    assert np.allclose(plan.segment_starts[1][0], pose(0.04, z=0.5)) and np.allclose(plan.segment_starts[1][1], pose(1.06, z=0.5))
+    leading = MimicGenRuntime.attempt_plan(generator, {"all_subtask_inds": all_inds, "cur_datagen_info": cur,
+                                                       "transform_first_robot_pose": True})
+    assert np.allclose(leading.segment_starts[1][0], pose(0.04)) and np.allclose(leading.segment_starts[1][1], pose(1.06))
     assert np.allclose(plan.segment_ends[0][0], pose(0.03, z=0.5))               # last TARGET pose of the segment
     assert np.allclose(plan.segment_ends[0][1], pose(1.05, z=0.5)) and np.allclose(plan.segment_ends[1][1], pose(1.09, z=0.5))

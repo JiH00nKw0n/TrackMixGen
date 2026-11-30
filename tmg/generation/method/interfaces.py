@@ -19,8 +19,9 @@ class AttemptPlan:
     """Every subtask of the attempt as known when the attempt starts, for a mixer that decides once per attempt (a mixer
     class with ``wants_plan = True``; the runtime then fills ``MixContext.plan`` on the first subtask).
 
-    Poses are 4x4 in the WORLD frame. A segment is what the generator replays for a subtask: its first pose is the
-    source's end-effector pose at the segment start and its last pose the segment's last target pose. ``None`` in
+    Poses are 4x4 in the WORLD frame. A segment is what the generator replays for a subtask; its first and last pose are
+    the two ends of the interpolation the generator inserts before it and after it (MimicGen: the first subtask starts at
+    the source's end-effector pose, later ones at their first target pose; every segment ends at its last target pose). ``None`` in
     ``current_object_poses`` / ``src_object_poses`` marks a subtask without a reference object: the generator replays
     such a segment where the source recorded it."""
     current_eef_pose: np.ndarray                   # (4,4) end-effector pose when the attempt starts

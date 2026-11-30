@@ -106,8 +106,14 @@ message when `rollouts.record=true`.
   segment the mixer returns, the MimicGen attempt plan on a stand-in generator, the keep rules, the dataset step with a
   curator, DemInf and Demo-SCORE on synthetic data where the right demonstrations are known, the rollout records, the
   evaluation loop's state log on a stand-in environment, and the composed paths.
-- Not yet run: any simulator. No MinInter pool has been generated, no rollout has been recorded in robosuite, and no
-  policy has been trained on a curated dataset. Run a 20-attempt pilot (`GENERATION=test/pilot20`) before a full pool.
+- MinInter pilot (2026-11-30, Isaac, MimicGen Square, scene `ours`, selection `official`, `GENERATION=test/pilot20`, 20
+  attempts, chunk seed 9001). In all 20 attempts one source was used for both subtasks and it was the source with the
+  smallest recorded total. The distance at each junction computed from the executed poses in the attempt records
+  (`junction_start_pose`, `junction_target_pose`) equals the predicted one to 1e-5 at both junctions. Mean executed
+  distance: 0.33 and 0.41 at the first and second junction, against 0.51 and 0.58 in the `method=none` pilot of the same
+  seed. Successes: 8 of 20 against 7 of 20; the two pools draw different scenes after the first attempt, so with 20
+  attempts this does not show a difference in success rate.
+- Not yet run: a full MinInter pool, a rollout recorded in robosuite, and a policy trained on a curated dataset.
 - Not yet confirmed in a real run: that the evaluation observation holds the `object` key that `rollouts.state_groups`
   asks for. The robosuite evaluation environments are built with object observations on (`ROBOSUITE_EVAL_KWARGS`). If
   the key is missing, the episode ends with an error that names it.

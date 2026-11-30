@@ -87,18 +87,22 @@ class MimicGenRuntime:
     def attempt_plan(generator, local_vars: dict) -> AttemptPlan:
         """The whole attempt as ``generate`` will build it from each source, for a mixer that decides once per attempt
         (``wants_plan``): per subtask the reference object's pose now and in every source, and the first and last pose of
-        every source's segment. The segment ``generate`` replays is the source's end-effector pose at the segment start
-        followed by its target poses, cut at this attempt's (randomized) subtask boundaries ``all_subtask_inds``."""
+        every source's segment, cut at this attempt's (randomized) subtask boundaries ``all_subtask_inds``. The segment
+        ``generate`` replays is the source's target poses, preceded by its end-effector pose at the segment start only on
+        the first subtask (or on every subtask with ``transform_first_robot_pose``); so a later segment starts at its
+        first target pose, and the interpolation into it runs from the previous segment's last target pose."""
         all_inds = np.asarray(local_vars["all_subtask_inds"])
         infos = generator.src_dataset_infos
         cur = local_vars["cur_datagen_info"]
+        leading_eef_pose = bool(local_vars.get("transform_first_robot_pose", False))
         current_objects, src_objects, starts, ends = [], [], [], []
         for k, spec in enumerate(generator.task_spec):
             name = spec["object_ref"]
             bounds = [(int(all_inds[i, k][0]), int(all_inds[i, k][1])) for i in range(len(infos))]
             current_objects.append(None if name is None else np.array(cur.object_poses[name]))
             src_objects.append([None if name is None else np.array(info.object_poses[name][a]) for info, (a, _b) in zip(infos, bounds)])
-            starts.append([np.array(info.eef_pose[a]) for info, (a, _b) in zip(infos, bounds)])
+            first = "eef_pose" if (k == 0 or leading_eef_pose) else "target_pose"
+            starts.append([np.array(getattr(info, first)[a]) for info, (a, _b) in zip(infos, bounds)])
             ends.append([np.array(info.target_pose[b - 1]) for info, (_a, b) in zip(infos, bounds)])
         return AttemptPlan(current_eef_pose=np.array(cur.eef_pose), current_object_poses=current_objects,
                            src_object_poses=src_objects, segment_starts=starts, segment_ends=ends)
