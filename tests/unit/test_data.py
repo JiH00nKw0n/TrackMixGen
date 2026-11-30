@@ -318,7 +318,7 @@ def test_hub_baseline_names_the_mimicgen_baseline_copy(tmp_path, monkeypatch):
     plain = resolved(compose("dataset", ["task=stack_three", "scene=ours", "selection=official", "method=none",
                                          "generation=hub_baseline"]))
     hub = plain["generation"]["hub"]
-    assert (hub["repo_id"], hub["filename"]) == ("Mayfull/Mimicgen-baseline", "stack_three.hdf5")
+    assert (hub["repo_id"], hub["filename"]) == ("Mayfull/Mimicgen-official", "stack_three.hdf5")
     assert dict(hub["made_with"]) == {"generator": "mimicgen", "scene": "ours", "selection": "official", "method": "none",
                                       "observation": "image"}
     assert plain["output"].endswith("/datasets/mimicgen/stack_three/ours/official/none/hub_baseline/image/n1000_seed0.hdf5")
