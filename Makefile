@@ -6,7 +6,7 @@
 #   make show     TASK=square
 #   make check-scene TASK=hammer_cleanup SCENE=ours
 #   make test
-# CLUSTER=<name> reads runtime, image, sif, data_root and render from configs/machine/cluster/<name>.yaml (local, isaac, a100);
+# CLUSTER=<name> reads runtime, image, sif, data_root and render from configs/machine/cluster/<name>.yaml (local, isaac, a100, ...);
 # RUNTIME, SIF and DATA_ROOT on the command line override it. RUNTIME=singularity runs the same commands with
 # `singularity exec` on SIF (a .sif built from the docker image with `make sif ARCHIVE=<docker save tar>`).
 SHELL := /bin/bash
@@ -86,15 +86,18 @@ endif
 # -- Offscreen rendering of the robosuite images (robosuite: MimicGen, cpgen: CP-Gen) in every stage that runs them
 # (sources, generate, dataset, resets, eval, check-scene; for CP-Gen also the noisy-state replay and re-rendering of
 # `make dataset`, which runs in the same container and inherits these variables): always on the GPU through NVIDIA EGL
-# (RENDER=egl, cluster `render: egl`; about 4x faster per MimicGen image attempt than Mesa on the A100, 2026-11-21). Mesa's software rendering (RENDER=mesa) was removed on main: every pool, dataset and
-# evaluation made before 2026-11-22 used it, and the two renderers do not draw the same pixels (50-61 % of the pixels
-# differed, 2026-11-22), so a policy trained on such a dataset is evaluated from a checkout that still has it (e.g. branch
-# skillmix-sparsemax). The container gets TMG_RENDER and every chunk spec records it; a spec without it counts as Mesa,
+# (RENDER=egl, cluster `render: egl`; about 4x faster per MimicGen image attempt than Mesa on the A100, 2026-11-21). Mesa's software rendering (RENDER=mesa) was removed on main. Before
+# 2026-11-22 it rendered the pools, datasets and evaluations of the A100 (e.g. the official CP-Gen baseline datasets of
+# 2026-11-04/05, regenerated with EGL on 2026-11-28/30), and the two renderers do not draw the same pixels (50-61 % of the
+# pixels differed, 2026-11-22), so a policy trained on a Mesa dataset is evaluated from a checkout that still has Mesa (e.g.
+# branch skillmix-sparsemax). A date before 2026-11-22 alone does not make a dataset Mesa: the MimicGen official datasets
+# (Mayfull/Mimicgen-official, pools of 2026-11-02 on a docker GPU server) are EGL renders (A100 pixel check, 2026-11-27).
+# The container gets TMG_RENDER and every chunk spec records it; a spec without it counts as Mesa,
 # so an old Mesa pool is refused rather than continued under EGL.
 RENDER ?= $(or $(call cluster_value,render),egl)
 ifneq (,$(filter robosuite cpgen,$(IMAGE)))
 ifeq ($(RENDER),mesa)
-$(error RENDER=mesa was removed on main (EGL only). Datasets made before 2026-11-22 used Mesa: evaluate policies trained on them from a checkout that still has it, e.g. branch skillmix-sparsemax)
+$(error RENDER=mesa was removed on main (EGL only). Evaluate policies trained on a Mesa dataset (A100 datasets made before 2026-11-22) from a checkout that still has Mesa, e.g. branch skillmix-sparsemax)
 endif
 ifneq ($(RENDER),egl)
 $(error RENDER must be egl, got '$(RENDER)')

@@ -2,9 +2,10 @@
 variables robosuite 1.5 needs (``apply``, the CP-Gen image).
 
 The robosuite images render on the GPU through NVIDIA EGL only; the Makefile passes ``TMG_RENDER=egl`` into the
-container. Mesa's software rendering was removed on main: it rendered every pool and dataset made before 2026-11-22 and
-does not draw the same pixels, so chunk specs record the renderer (``tmg.generation.base.ChunkSpec``) and a spec without
-one counts as Mesa and is refused.
+container. Mesa's software rendering was removed on main: it rendered the A100 pools and datasets made before 2026-11-22
+(not every dataset of that time: the MimicGen official datasets of 2026-11-02 are EGL renders) and does not draw the same
+pixels, so chunk specs record the renderer (``tmg.generation.base.ChunkSpec``) and a spec without one counts as Mesa and
+is refused.
 
 robosuite 1.5 reads the EGL device index from ``MUJOCO_EGL_DEVICE_ID`` (else from ``CUDA_VISIBLE_DEVICES``) and
 asserts at import time that the former appears in the latter. The EGL index is often not the CUDA index of the same GPU:

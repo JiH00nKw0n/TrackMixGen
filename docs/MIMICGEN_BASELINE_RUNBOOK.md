@@ -78,8 +78,10 @@ Three의 `select_src_per_subtask: true` 하나이고, 우리 설정 작성기(`t
 | Three Piece Assembly | 17,000 | 10.3% (원본 하나로 돌린 풀에서는 29.1%) |
 
 장면(`scene=ours`, `configs/experiment/generator/mimicgen/scene/ours.yaml`)은 물체의 초기 배치 범위를 넓힌 것이다. 규칙은 MimicGen
-D1 범위의 중심을 두고 x와 y 폭을 두 배로 하되 탁자 중심에서 ±0.35 m를 넘지 않게 자르는 것이고, 회전 범위는 D1 값이다. Three Piece
-Assembly만 MimicGen D2 범위를 그대로 쓴다. 그 위에 모든 물체가 로봇 밑판에서 0.85 m 안에 오도록 배치를 다시 뽑는 조건이 있다. 몇 과제는
+D1 범위의 중심을 두고 x와 y 폭을 두 배로 하되 탁자 중심에서 ±0.35 m를 넘지 않게 자르는 것이고, 회전 범위는 D1 값이다. 2026-11-04에
+Hammer Cleanup, Mug Cleanup, Threading, Three Piece Assembly 네 과제는 범위를 다시 좁혔다. x와 y 경계를 D1 값과 위 규칙 값의 중간쯤으로
+두었고, Three Piece Assembly는 위치를 D1/D2 값(±0.22 m)으로, 회전을 D1과 D2의 중간(바닥판 ±20도, 조각 45–135도)으로 두었다(값은 장면
+파일, 경위는 `docs/MIMICGEN_RERUN_2026-11-04.md`). 그 위에 모든 물체가 로봇 밑판에서 0.85 m 안에 오도록 배치를 다시 뽑는 조건이 있다. 몇 과제는
 물체가 로봇 받침대나 손가락 위치에 겹치던 쪽 경계를 D1 값으로 되돌렸다(파일의 주석에 과제별로 적혀 있다). 같은 범위가 생성과 평가에 함께
 쓰이므로 검증·시험 장면도 이 분포에서 나온다. 환경 클래스 이름은 `<과제 접두어>_OURS`(예: `Square_OURS`)다.
 
@@ -423,7 +425,10 @@ Diffusion Policy는 ResNet18 인코더 두 개와 U-Net을 처음부터 학습�
   GPU는 호출한 쪽 `CUDA_VISIBLE_DEVICES`의 첫 번호(없으면 0)다. EGL의 장치 번호가 GPU 번호와 다른 머신은 `egl_device_of_gpu`에
   GPU 0, 1, …의 EGL 번호를 적는다(A100: `[2, 3, 0, 1, 6, 7, 4, 5]`). CPU의 Mesa 소프트웨어 렌더링은 main에서 뺐다. `RENDER=mesa`나
   머신 설정 `render: mesa`를 주면 Makefile이 오류로 멈춘다.
-- 2026-11-22 이전의 풀·데이터셋·평가는 모두 Mesa로 그렸다. 두 렌더러는 같은 장면을 같은 화소로 그리지 않는다(2026-11-22 비교: 화소의
+- 2026-11-22 이전에 A100에서 만든 풀·데이터셋·평가는 Mesa로 그렸다(예: 2026-11-04/05의 CP-Gen 공식 기준선 데이터셋. 2026-11-28/30에
+  EGL로 다시 만들었다). 날짜만으로 Mesa라고 볼 수는 없다. 공개한 MimicGen 공식 기준선 데이터셋(`Mayfull/Mimicgen-official`, 2026-11-02에
+  도커 GPU 서버에서 끝난 풀)은 NVIDIA EGL 영상이다(2026-11-27 A100 화소 비교: Mesa로 다시 그리면 화소의 70–90 %, EGL로 다시 그리면
+  1–6 %가 다르다). 그 데이터셋으로 학습한 정책은 main의 EGL로 평가한다. 두 렌더러는 같은 장면을 같은 화소로 그리지 않는다(2026-11-22 비교: 화소의
   50–61 %가 평균 0.7–1.4 단계, 최대 76 단계 차이). 그래서 Mesa 데이터셋으로 학습한 정책은 Mesa가 남아 있는 체크아웃(예: 브랜치
   `skillmix-sparsemax`)에서 평가한다. 조각 설정은 렌더러를 기록하고, 기록이 없는 옛 조각은 Mesa로 치므로 끝나지 않은 Mesa 풀을 main에서
   이어 돌리면 섞이지 않고 거부된다.
