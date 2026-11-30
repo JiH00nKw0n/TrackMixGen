@@ -315,7 +315,12 @@ def test_nearest_candidates_are_the_sources_the_official_nearest_neighbour_selec
         current = pose(*rng.uniform(-0.3, 0.3, 3), yaw=rng.uniform(-3, 3))
         sources = [pose(*rng.uniform(-0.3, 0.3, 3), yaw=rng.uniform(-3, 3)) for _ in range(10)]
         for k in (1, 3, 12):
-            assert NearestCandidates(k).sources(current, sources) == _official_nearest(current, sources, k)
+            official = _official_nearest(current, sources, k)
+            for anchor in official:                       # an anchor drawn from the official set: the same set
+                got = NearestCandidates(k).sources(current, sources, anchor)
+                assert got[0] == anchor and sorted(got) == sorted(official)
+            far = _official_nearest(current, sources, 10)[-1]          # an anchor kept from an earlier subtask
+            assert NearestCandidates(k).sources(current, sources, far) == ([far, *official[:k - 1]] if k <= 10 else [far, *[j for j in official if j != far]])
     rule = build_candidates({"type": "nearest", "k": 3})
     assert rule.describe() == {"type": "nearest", "k": 3, "position_weight": 1.0, "rotation_weight": 1.0}
     assert build_candidates(None) is None
@@ -332,11 +337,11 @@ def test_skillmix_mixer_gives_weight_only_to_the_anchor_and_the_nearest_candidat
     objs = [pose(0.30), pose(0.02), pose(0.20), pose(0.05), pose(0.0, yaw=1.0)]        # distances 0.30, 0.02, 0.20, 0.05, 1.0
     near = {"type": "nearest", "k": 2}
     soft = SkillMixer(coefficients=_rule(5, d=0.5), candidates=near).mix(_context(segs, objs, 1, pose(0.0))).record
-    assert soft["nearest"] == [1, 3] and soft["candidates"] == [1, 3]
+    assert soft["nearest"] == [1, 3] and soft["candidates"] == [1, 3]             # exactly k, the anchor among them
     assert soft["weights"] == [0.0, 0.5, 0.0, 0.5, 0.0] and soft["mixed"] is True
-    # an anchor outside the nearest k (a subtask that keeps the attempt's source) stays a candidate
+    # an anchor outside the nearest k (a subtask that keeps the attempt's source) takes the place of the k-th nearest
     kept = SkillMixer(coefficients=_rule(5, d=0.5), candidates=near).mix(_context(segs, objs, 2, pose(0.0))).record
-    assert kept["nearest"] == [1, 3] and kept["candidates"] == [1, 2, 3] and kept["weights"][0] == 0.0 == kept["weights"][4]
+    assert kept["nearest"] == [2, 1] and kept["candidates"] == [1, 2] and kept["weights"] == [0.0, 0.5, 0.5, 0.0, 0.0]
     alone = SkillMixer(coefficients=_rule(5, d=0.5), candidates={"type": "nearest", "k": 1}).mix(_context(segs, objs, 1, pose(0.0)))
     assert alone.record["candidates"] == [1] and alone.record["weights"] == [0.0, 1.0, 0.0, 0.0, 0.0] and alone.record["mixed"] is False
     assert np.allclose(alone.targets, segs[1][1])
@@ -348,7 +353,7 @@ def test_skillmix_mixer_gives_weight_only_to_the_anchor_and_the_nearest_candidat
     # incompatible sources stay out even when they are near
     closing = (segs[3][0], segs[3][1], np.concatenate([np.full((3, 1), -1.0), np.full((3, 1), 1.0)]))
     mixed = SkillMixer(coefficients=_rule(5, d=0.5), candidates=near).mix(_context([*segs[:3], closing, segs[4]], objs, 1, pose(0.0)))
-    assert mixed.record["incompatible"] == [3] and mixed.record["candidates"] == [1]
+    assert mixed.record["incompatible"] == [3] and mixed.record["candidates"] == [1]          # not replaced by a farther source
     assert "candidates" not in SkillMixer(coefficients=_rule(5, d=0.5)).mix(_context(segs, objs, 1, pose(0.0))).record
     with pytest.raises(ValueError, match="reference-object poses"):          # a generator that does not pass the poses
         SkillMixer(coefficients=_rule(5), candidates=near).decide(0, 1, np.zeros((5, 3)), None, [np.full(6, -1.0)] * 5)

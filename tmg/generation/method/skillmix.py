@@ -30,9 +30,10 @@ With ``d <= 0`` which source gets all the weight is ``mixing.single_source``:
   seeded with ``(chunk seed, SOURCE_SEED)`` (``SourceDraws``), so a pool is reproducible and a re-solved constraint keeps
   its source.
 
-``mixing.candidates`` narrows the sources that may get weight (both rules): ``{type: nearest, k: K}`` keeps the selected
-source and the K sources whose reference-object pose is nearest to the current one (``NearestCandidates``, the distance of
-MimicGen's nearest-neighbour source selection), among the compatible ones; the record lists them under ``candidates``.
+``mixing.candidates`` narrows the sources that may get weight (both rules): ``{type: nearest, k: K}`` keeps K sources, the
+selected source and the K - 1 other sources whose reference-object pose is nearest to the current one
+(``NearestCandidates``, the distance of MimicGen's nearest-neighbour source selection), and of those the compatible ones;
+the record lists them under ``candidates``.
 Without it every compatible source is a candidate.
 
 Weights below ``MIN_WEIGHT`` are dropped and the rest renormalized. Nothing is set by hand: the scores, the spread effect
@@ -249,11 +250,13 @@ def randmix_weights(draw: tuple[float, np.ndarray, int], compatible: list[int]) 
 
 
 class NearestCandidates:
-    """``mixing.candidates: {type: nearest, k: K}``: the ``k`` sources whose reference-object pose (at the start of their
-    segment) is nearest to the current one. The distance is that of MimicGen's ``NearestNeighborObjectStrategy``:
-    ``position_weight`` x the L2 distance of the positions (m) + ``rotation_weight`` x the rotation angle (rad), both 1
-    there; ties keep the source order (stable sort), as its ``argsort`` does. With the ``k`` of the source selection these
-    are the sources that selection draws from."""
+    """``mixing.candidates: {type: nearest, k: K}``: ``k`` sources, the selected source (the anchor) and the ``k - 1`` other
+    sources whose reference-object pose (at the start of their segment) is nearest to the current one. The distance is
+    that of MimicGen's ``NearestNeighborObjectStrategy``: ``position_weight`` x the L2 distance of the positions (m) +
+    ``rotation_weight`` x the rotation angle (rad), both 1 there; ties keep the source order (stable sort), as its
+    ``argsort`` does. Where the anchor was selected at this subtask among the ``k`` nearest (the ``k`` of the source
+    selection) these are the sources it was drawn from; where the subtask keeps the attempt's source, which need not be
+    near this subtask's object, the anchor takes the place of the k-th nearest."""
     name = "nearest"
 
     def __init__(self, k: int, position_weight: float = 1.0, rotation_weight: float = 1.0):
@@ -270,9 +273,10 @@ class NearestCandidates:
                          + self.rotation_weight * float(rotation_angle(np.asarray(s, dtype=float)[:3, :3], c[:3, :3]))
                          for s in source_poses])
 
-    def sources(self, current_pose, source_poses) -> list[int]:
-        """Indices of the nearest ``k`` sources, nearest first."""
-        return [int(j) for j in np.argsort(self.distances(current_pose, source_poses), kind="stable")[:self.k]]
+    def sources(self, current_pose, source_poses, anchor: int) -> list[int]:
+        """The anchor, then the ``k - 1`` nearest other sources (nearest first)."""
+        order = np.argsort(self.distances(current_pose, source_poses), kind="stable")
+        return [int(anchor), *[int(j) for j in order if int(j) != int(anchor)][:self.k - 1]]
 
 
 CANDIDATE_RULES = {NearestCandidates.name: NearestCandidates}   # mixing.candidates.type
@@ -447,14 +451,14 @@ class SkillMixer:
         features (``scene`` (J,3), ``inhand`` (J,2) or None) and gripper event series (``series``, one per source; only
         sources whose events match the selected source ``primary`` can be blended with it). ``poses`` is ``(current
         reference-object pose, the sources' reference-object poses)``, which a candidate rule (``mixing.candidates``)
-        needs: the weights then go only to the selected source and the rule's sources, among the compatible ones."""
+        needs: the weights then go only to the rule's sources (the selected one among them) that are compatible."""
         compatible = compatible_sources(series, primary)
         candidates = compatible
         if self.candidates is not None:
             if poses is None:
                 raise ValueError("mixing.candidates needs the reference-object poses, which this generator does not pass")
-            near = self.candidates.sources(*poses)
-            candidates = [j for j in compatible if j == primary or j in near]
+            near = self.candidates.sources(*poses, anchor=primary)
+            candidates = [j for j in compatible if j in near]
         w, about = self.weights(subtask, scene, inhand, candidates)
         record = {"rule": self.rule, **about, "weights": [round(float(v), 4) for v in w],
                   "incompatible": [j for j in range(len(series)) if j not in compatible],

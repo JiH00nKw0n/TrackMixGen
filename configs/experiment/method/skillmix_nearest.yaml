@@ -1,9 +1,10 @@
-# SkillMix whose weights go only to sources near the current scene: the candidates of a subtask are the selected source
-# (the anchor) and the `k` sources whose reference-object pose is nearest to the current one, among the sources compatible
-# with the anchor (tmg/generation/method/skillmix.py, NearestCandidates). `k` and the distance are those of the source
-# selection (selection=nearest: MimicGen's nearest_neighbor_object, position L2 in metres + rotation angle in radians,
-# nn_k), so where a source is selected at the subtask the candidates are the sources the anchor was drawn from; a subtask
-# that keeps the attempt's source (Square's second) has that source and the k nearest. With no other candidate the
+# SkillMix whose weights go only to sources near the current scene: the candidates of a subtask are `k` sources, the
+# selected source (the anchor) and the k - 1 other sources whose reference-object pose is nearest to the current one,
+# and of those the ones compatible with the anchor (tmg/generation/method/skillmix.py, NearestCandidates). `k` and the
+# distance are those of the source selection (selection=nearest: MimicGen's nearest_neighbor_object, position L2 in metres
+# + rotation angle in radians, nn_k), so where a source is selected at the subtask the candidates are the sources the
+# anchor was drawn from; in a subtask that keeps the attempt's source (Square's second) they are that source and the
+# k - 1 nearest others (decision 2026-11-30: exactly nn_k candidates including the anchor). With no other candidate the
 # subtask follows the anchor alone. The fit reads pools made with the same candidates, so this method has rule files and
 # a randmix method name of its own (scripts/ensure_coefficients.sh builds them: `make generate METHOD=skillmix_nearest
 # SELECTION=nearest`).
