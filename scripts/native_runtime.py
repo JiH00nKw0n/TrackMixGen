@@ -14,6 +14,7 @@ import time
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
+NVIDIA_EGL_VENDOR = "/usr/share/glvnd/egl_vendor.d/10_nvidia.json"   # the host driver's EGL vendor file (libglvnd)
 
 
 def runtime_environment(image: str, data_root: str) -> tuple[Path, dict[str, str]]:
@@ -44,13 +45,11 @@ def runtime_environment(image: str, data_root: str) -> tuple[Path, dict[str, str
                 value += ":" + env[key]
             env[key] = value
     if image in {"robosuite", "cpgen"}:
-        # kakao (2026-11-26): MuJoCo offscreen rendering through libglvnd from the sysgl conda env; NVIDIA's EGL vendor
-        # of the host driver (render egl) or Mesa's (render mesa); checkouts of the image under <root>/src/<image>
+        # kakao (2026-11-26): MuJoCo offscreen rendering through libglvnd from the sysgl conda env with NVIDIA's EGL vendor
+        # of the host driver (EGL only, as in the containers); checkouts of the image under <root>/src/<image>
         sysgl = root / "envs/sysgl"
         env["LD_LIBRARY_PATH"] = f"{sysgl / 'lib'}" + (":" + env["LD_LIBRARY_PATH"] if env.get("LD_LIBRARY_PATH") else "")
-        mesa = env.get("TMG_RENDER") == "mesa"
-        env["__EGL_VENDOR_LIBRARY_FILENAMES"] = (str(sysgl / "share/glvnd/egl_vendor.d/50_mesa.json") if mesa
-                                                 else "/usr/share/glvnd/egl_vendor.d/10_nvidia.json")
+        env["__EGL_VENDOR_LIBRARY_FILENAMES"] = NVIDIA_EGL_VENDOR
         env["MUJOCO_GL"] = env["PYOPENGL_PLATFORM"] = "egl"
         env["TMG_MIMICGEN_SRC"] = str(root / "src" / image / "mimicgen")
         if image == "cpgen":
