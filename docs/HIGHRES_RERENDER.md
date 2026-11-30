@@ -157,7 +157,19 @@ Measured on the Isaac server, 2026-11-30 (128x128, stored states drawn at the st
 | task | result | numbers |
 |---|---|---|
 | Rope (SkillMix dataset, demo 0, all 183 frames) | **not reproduced** | agentview mean abs diff 4.18 (35.6 % identical values), wrist 7.28 (18.1 %), worst frame 16.4; the same with two more renders (4.13 / 8.01). The written state reads back exactly (max error 0), robot and table are drawn right, but the rope is drawn in another shape from frame 0 on: the drawn mesh of a deformable object does not follow the written nodal state without a physics step. 2.3 s per frame. |
-| Microwave (SkillMix dataset, demo 0, 16 frames) | **not reproduced** | head camera 40.2 (12 % identical): on the DexMimicGen stack (Isaac Lab 3.0) `sim.render()` without a physics step draws nothing new (0.06 ms), so the camera returns the previous picture. For scale: the same state drawn twice differs by 1.7, consecutive stored frames by 4.65. 0.04 to 0.15 s per frame. |
+| Microwave (SkillMix dataset, demo 0, 16 frames) | **not reproduced** | head camera 40.2 (12 % identical). On the DexMimicGen stack (Isaac Lab 3.0) the RTX renderer draws the USD scene, which takes the simulator's state only at a physics step: after `reset_to` the written state reads back exactly (max error 0) but the camera returns the previous picture. `num_rerenders_on_reset` 1 and 3, `sim.render()` (0.06 ms, no visualizer) and resetting the render context's per-step scene-state marker all leave 40.2. 0.04 to 0.15 s per frame; the environment takes about 640 s to start. |
 
-So the verification refuses these datasets and `tmg rerender` writes nothing for them. Rope and Towel (deformable
-objects) get their 224x224 datasets from a new generation that records both image sizes (decision 2026-11-30).
+So the verification refuses these datasets and `tmg rerender` writes nothing for them.
+
+Measured for reference only, never used to write data (2026-11-30, Microwave, 128x128):
+
+| what was done after writing the state | mean abs diff | note |
+|---|---|---|
+| one physics substep of the environment (5 ms) | 5.4 to 5.9 | a robot joint moves up to 0.22 rad in that step: not the stored state |
+| one PhysX call of 1 microsecond (no action, not an environment step) | 2.39 over all 97 frames of demo 0; 2.7 to 3.3 on every 2nd frame of demos 1 to 4 | frames 4 and later: 1.3 to 3.0 each, the level of the renderer's own noise (the same state drawn twice differs by 1.8; consecutive stored frames by 4.65). Joint positions move by at most 0.003 rad, the microwave door by 4e-6 rad. 0.2 s per frame. |
+| frame 0 of every demo, same call | 45 to 66 | the STORED first frame does not show the demo's initial state (other microwave pose, door and hands): generation and evaluation read the camera at reset without a render (`num_rerenders_on_reset: 0`), so the first observation of an episode is the picture from before the reset (inferred from the pictures and the config; the same happens at evaluation). A state replay cannot reproduce that frame. |
+
+Using the 1 microsecond call would need a decision: it is a physics call, however short, and frame 0 would have to be
+excused or kept from the source. Rope and Towel (deformable objects) get their 224x224 datasets from a new generation that
+records both image sizes instead (decision 2026-11-30). The dataset files published before `tmg dataset` copied the state
+groups (the five `Mayfull/<task>` baselines) hold no states at all and are refused at once.
