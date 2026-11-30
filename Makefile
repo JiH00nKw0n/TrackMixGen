@@ -24,7 +24,7 @@ TAG        ?= latest
 DATA_ROOT  ?= $(or $(TMG_DATA_ROOT),$(call cluster_value,data_root),$(HOME)/tmg_data)
 TASK       ?= square
 SCENE      ?= official_d1
-SELECTION  ?= official     # source-demonstration selection rule: official | ours (configs/experiment/selection)
+SELECTION  ?= official     # source-demonstration selection rule: official | ours | nearest (configs/experiment/selection)
 METHOD     ?= none
 GENERATION ?= test/pilot20
 POLICY     ?= bc_rnn
@@ -216,20 +216,20 @@ sif:  ## build the singularity image SIF from a docker archive ARCHIVE (made wit
 sources:  ## download and prepare the source demonstrations of TASK
 	$(PREP) && $(CONTAINER_RUN) sources generator=$(GENERATOR) task=$(TASK)
 
-generate:  ## generate one pool (TASK, SCENE, SELECTION=official|ours, METHOD, GENERATION, OVERRIDES); builds the SkillMix rule file first when METHOD needs a missing one
+generate:  ## generate one pool (TASK, SCENE, SELECTION=official|ours|nearest, METHOD, GENERATION, OVERRIDES); builds the SkillMix rule file first when METHOD needs a missing one
 	$(GPU_CHOICE_CHECK)
-	@METHOD=$(strip $(METHOD)) OVERRIDES="$(OVERRIDES)" GENERATOR=$(GENERATOR) IMAGE=$(IMAGE) TASK=$(TASK) SCENE=$(strip $(SCENE)) CLUSTER=$(CLUSTER) scripts/ensure_coefficients.sh
+	@METHOD=$(strip $(METHOD)) OVERRIDES="$(OVERRIDES)" GENERATOR=$(GENERATOR) IMAGE=$(IMAGE) TASK=$(TASK) SCENE=$(strip $(SCENE)) CLUSTER=$(CLUSTER) SELECTION=$(strip $(SELECTION)) scripts/ensure_coefficients.sh
 	$(PREP) && $(CONTAINER_RUN) generate $(GEN_ARGS)
 
 verify-baseline:  ## official generator vs adapter with method=none on one chunk; must be identical (generators with byte_verify: true)
 	$(if $(filter true,$(call config_value,experiment/generator/$(GENERATOR),byte_verify)),@true,@echo "verify-baseline: GENERATOR=$(GENERATOR) does not declare byte_verify: true in its generator config (its reruns are not byte-identical, or it writes no important_stats.json; tmg/README.md)" >&2; exit 1)
 	$(PREP) && $(CONTAINER_RUN) verify_baseline generator=$(GENERATOR) task=$(TASK) scene=$(SCENE) selection=$(SELECTION) generation=$(GENERATION) cluster=$(CLUSTER) $(OVERRIDES)
 
-fit-coefficients:  ## fit TASK's SkillMix rule on its randmix pool (skillmix_randmix/pool_randmix) and unmix pool (none/GENERATION), SELECTION=ours GENERATION=pool_unmix; writes coefficients/<task>.yaml
+fit-coefficients:  ## fit TASK's SkillMix rule on the randmix pool (skillmix_randmix/pool_randmix) and unmix pool (none/GENERATION) of SELECTION (ours | nearest), GENERATION=pool_unmix; writes that selection's rule file coefficients/[nearest/]<task>.yaml
 	$(PREP) && $(CONTAINER_RUN) fit_coefficients generator=$(GENERATOR) task=$(TASK) scene=$(SCENE) selection=$(SELECTION) generation=$(GENERATION) cluster=$(CLUSTER) $(OVERRIDES)
 
-coefficients:  ## build TASK's SkillMix rule file from scratch when missing (the unmix and randmix pools of GENERATION=pool_unmix, then fit-coefficients)
-	GENERATOR=$(GENERATOR) IMAGE=$(IMAGE) TASK=$(TASK) SCENE=$(strip $(SCENE)) CLUSTER=$(CLUSTER) scripts/ensure_coefficients.sh
+coefficients:  ## build the SkillMix rule file of (TASK, SELECTION) from scratch when missing (the unmix and randmix pools of GENERATION=pool_unmix, then fit-coefficients)
+	GENERATOR=$(GENERATOR) IMAGE=$(IMAGE) TASK=$(TASK) SCENE=$(strip $(SCENE)) CLUSTER=$(CLUSTER) SELECTION=$(strip $(SELECTION)) scripts/ensure_coefficients.sh
 
 dataset:  ## write a training dataset from the finished pool (TASK, SCENE, METHOD, GENERATION, OBSERVATION=image|low_dim; OVERRIDES: size=... seed=...)
 	$(PREP) && $(CONTAINER_RUN) dataset $(GEN_ARGS) observation=$(OBSERVATION)

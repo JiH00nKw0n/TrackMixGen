@@ -106,6 +106,28 @@ def test_selection_rule_is_independent_of_the_pool_config(monkeypatch, tmp_path)
     assert [p.split("/pools/")[1] for p in fit["unmix_pools"]] == ["mimicgen/square/ours/ours/none/pool_unmix"]
 
 
+def test_nearest_selection_sets_the_strategy_and_names_its_own_pools_and_rule_file(monkeypatch, tmp_path):
+    """selection=nearest: nearest-neighbour selection (nn_k 3) at every subtask, the per-attempt or per-subtask choice left
+    to the task, pools in a folder of their own, and a rule file of its own for SkillMix and for the fit; the rule file
+    names of the other selection rules stay as they were (they are part of every finished chunk's identity)."""
+    monkeypatch.setenv("TMG_DATA_ROOT", str(tmp_path))
+    args = ["generator=mimicgen", "task=square", "scene=ours", "method=skillmix"]
+    nearest = resolved(compose("generate", [*args, "selection=nearest", "generation=pool_robosuite_image"]))
+    protocol = nearest["generation"]["protocol"]
+    assert protocol["selection_strategy"] == "nearest_neighbor_object" and protocol["selection_strategy_kwargs"] == {"nn_k": 3}
+    assert protocol["select_src_per_subtask"] is None
+    assert nearest["output"].endswith("/square/ours/nearest/skillmix/pool_robosuite_image")
+    assert nearest["method"]["mixing"]["coefficients"] == "mimicgen/nearest/square"
+    for selection in ("ours", "official"):
+        other = resolved(compose("generate", [*args, f"selection={selection}", "generation=pool_robosuite_image"]))
+        assert other["method"]["mixing"]["coefficients"] == "mimicgen/square"
+    fit = resolved(compose("fit_coefficients", ["generator=mimicgen", "task=square", "scene=ours", "selection=nearest"]))
+    assert fit["rule"] == "mimicgen/nearest/square" and fit["output"].endswith("/fit_coefficients/mimicgen/square/ours/nearest")
+    assert [p.split("/pools/")[1] for p in fit["randmix_pools"]] == ["mimicgen/square/ours/nearest/skillmix_randmix/pool_randmix"]
+    assert [p.split("/pools/")[1] for p in fit["unmix_pools"]] == ["mimicgen/square/ours/nearest/none/pool_unmix"]
+    assert resolved(compose("fit_coefficients", ["generator=mimicgen", "task=square", "scene=ours"]))["rule"] == "mimicgen/square"
+
+
 def test_fit_pools_take_their_chunk_size_from_the_generator(monkeypatch, tmp_path):
     """The SkillMix fit pools (generation=pool_unmix) have chunks of 50 attempts, CP-Gen's 25 (the pools of the committed
     rules), without an override on the command line."""

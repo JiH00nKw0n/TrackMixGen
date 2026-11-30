@@ -9,3 +9,5 @@ select_src_per_subtask: true
 selection_strategy: random
 selection_strategy_kwargs: null
 all_sources: true
+coefficients: ${generator.name}/${task.name}   # SkillMix rule file of pools made with this rule (method.mixing.coefficients):
+                                  # configs/experiment/generator/<generator>/coefficients/<task>.yaml

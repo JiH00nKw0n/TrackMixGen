@@ -1,7 +1,9 @@
 # @package _global_
 # tmg fit_coefficients: fit the SkillMix model of one task on its finished randmix and unmix pools and write the
-# rule file configs/experiment/generator/<generator>/coefficients/<task>.yaml (tmg/generation/fit_coefficients.py).
+# rule file of the chosen source-selection rule (tmg/generation/fit_coefficients.py): selection.coefficients, i.e.
+# configs/experiment/generator/<generator>/coefficients/<task>.yaml, or coefficients/nearest/<task>.yaml for selection=nearest.
 #   tmg fit_coefficients task=hammer_cleanup scene=ours selection=ours generation=pool_unmix
+#   tmg fit_coefficients task=square scene=ours selection=nearest generation=pool_unmix
 # `make coefficients` builds both pools (scripts/ensure_coefficients.sh) and runs this.
 defaults:
   - /paths: local
@@ -24,7 +26,8 @@ output: ${paths.reports}/fit_coefficients/${generator.name}/${task.name}/${scene
 command: fit_coefficients
 source: ${task.source}           # source demonstrations with datagen_info (each source's in-hand pose, MimicGen)
 overrides: []
-write_config: true                # also write configs/experiment/generator/<generator>/coefficients/<task>.yaml
+rule: ${selection.coefficients}   # name of the rule file (tmg.generation.method.skillmix.rule_path)
+write_config: true                # also write that rule file under configs/experiment/generator/<generator>/coefficients/
 min_attempts: 100                 # refuse to fit on fewer attempts (per kind of pool)
 # How the records are read is declared by the generator adapter (its fit layout) and, per task, by task.fit.reached
 # (tmg/generation/method/fit_layout.py); the limits of the records checks are the generator's record_checks block.

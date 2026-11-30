@@ -1,6 +1,6 @@
 """``tmg fit_coefficients``: fit the SkillMix model of a task and write its rule file.
 
-Input: finished pools of (generator, task, scene, selection=ours) made with the same code and settings:
+Input: finished pools of (generator, task, scene, selection) made with the same code and settings:
 
 - randmix pools (``randmix_pools``): method ``skillmix`` with ``mixing.rule: randmix`` under the method name
   ``skillmix_randmix``. Every subtask of every attempt is blended with random Dirichlet weights (recorded under
@@ -36,7 +36,8 @@ column is the same in every row of a block cannot be fitted: its slope is report
 loud warning.
 
 Output: ``<output>/coefficients.yaml`` and ``<output>/FIT_COEFFICIENTS.json`` (summary), and when ``write_config`` is true
-``configs/experiment/generator/<generator>/coefficients/<task>.yaml``, the file ``method.mixing.coefficients`` names. The
+the rule file ``rule`` names (``selection.coefficients``, the name ``method.mixing.coefficients`` reads for pools of
+that selection rule): ``configs/experiment/generator/<generator>/coefficients/[<folder>/]<task>.yaml``. The
 rule file records what its records were measured with (``features``, ``object_frame``, ``held_rule``,
 ``donor_registration``); the mixer refuses a scene measured otherwise.
 """
@@ -419,7 +420,7 @@ def fit_coefficients(cfg) -> dict:
                   donor_registration=measured.donor_registration)
     written = [str(write_rule(output / COEFFICIENT_FILE, **kwargs))]
     if plain.get("write_config", True):
-        written.append(str(write_rule(rule_path(name), **kwargs)))
+        written.append(str(write_rule(rule_path(str(plain["rule"])), **kwargs)))
     summary = {"randmix_pools": pools["randmix"], "unmix_pools": pools["unmix"],
                "randmix_attempts": len(attempts["randmix"]), "unmix_attempts": len(attempts["unmix"]),
                "subtasks": {key.key: {field: b[field] for field in ("d", "penalty", "rows", "successes", "cv_log_loss_gain_percent")}
