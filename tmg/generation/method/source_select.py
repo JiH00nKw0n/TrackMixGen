@@ -25,8 +25,8 @@ A rule that decides once per attempt reads ``MixContext.plan`` (``tmg.generation
 a generator runtime fills on the first subtask for mixers with ``wants_plan``. MimicGen's runtime does. A runtime that
 does not (SoftMimicGen, DexMimicGen, CP-Gen) refuses the method when it is built
 (``tmg.generation.method.interfaces.check_plan_support``), before any attempt runs. CP-Gen re-solves constraints and
-plans the free-space motion between them instead of interpolating, so Eq. 4 has no interpolation to measure there; a
-CP-Gen rule would be another class of ``RULES`` over another plan (``docs/BASELINES.md``, section 5).
+plans the free-space motion between them instead of interpolating, so Eq. 4 has no interpolation to measure there and
+MinInter is not run on CP-Gen (``docs/BASELINES.md``, section 1).
 
 The attempt record's ``src_demo_inds`` lists the source every subtask was replayed from, so with this mixer the chosen
 source; the generator's own picks stay in ``selected_src_demo_inds`` and in each subtask's ``src_demo_ind``.

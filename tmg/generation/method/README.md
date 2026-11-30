@@ -118,7 +118,8 @@ A rule that decides once per attempt needs every subtask at the start. `MixConte
 current end-effector pose and, per subtask, the reference object's pose now and in every source and the first and last
 pose of every source's segment. A runtime fills it on the first subtask when the mixer class has `wants_plan = True`
 (`MimicGenRuntime.attempt_plan`). The Isaac Lab and CP-Gen runtimes do not, and refuse the method when the chunk starts
-(`check_plan_support`). `docs/BASELINES.md` section 7 proposes the CP-Gen counterpart.
+(`check_plan_support`). MinInter is not run on CP-Gen, which plans the motion
+between its constraint segments and inserts no interpolation.
 
 | Subject | In this repository | In the paper |
 |---|---|---|

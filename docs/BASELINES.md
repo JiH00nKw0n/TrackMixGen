@@ -35,8 +35,9 @@ make train    TASK=square SCENE=ours SELECTION=official METHOD=mininter GENERATI
 
 Generators: MimicGen only. The rule needs the whole attempt at its start (`AttemptPlan`), which the MimicGen runtime
 provides. The SoftMimicGen, DexMimicGen and CP-Gen runtimes refuse `method=mininter` when the chunk starts, before any
-attempt runs, with a message that names the missing plan (`check_plan_support`). Section 7 proposes a definition for
-CP-Gen; it is not implemented.
+attempt runs, with a message that names the missing plan (`check_plan_support`). MinInter is not used on CP-Gen
+(decision of 2026-11-30): CP-Gen plans the motion between its constraint segments and inserts no interpolation, so the
+paper's distance has nothing to measure there. The MinInter rows of the tables are MimicGen rows only.
 
 Two points about what is scored and recorded:
 
@@ -147,7 +148,7 @@ message when `rollouts.record=true`.
 |---|---|---|
 | MinInter | The generator's own source selection still runs and its segments are replaced one by one. | The mixer hook is the one place a method changes a generator. The executed trajectory is the one MinInter defines. |
 | MinInter | The authors released no code; this is written from the paper (Eq. 3 to 7). A tie goes to the lowest source index. | The paper does not state a tie rule. |
-| MinInter | Implemented for MimicGen only. | The paper's distance is defined on the interpolation between replayed segments. Section 7 proposes the CP-Gen counterpart. |
+| MinInter | Implemented for MimicGen only. | The paper's distance is defined on the interpolation between replayed segments, and the paper evaluates MimicGen only. CP-Gen has no such interpolation, so MinInter is not run on it (decision of 2026-11-30). |
 | DemInf | PyTorch instead of JAX; uniform random batches instead of the authors' shuffle buffer. | The images have torch, not JAX. |
 | DemInf | Low-dimensional states for every policy. The authors' image pipeline trains image VAEs. | One scoring input for all policies of a task. |
 | DemInf | `keep.rule=top` with a fixed dataset size. The paper filters a chosen fraction. | The tables compare datasets of the same size. |
@@ -186,39 +187,3 @@ message when `rollouts.record=true`.
 - Not yet confirmed in a real run: that the evaluation observation holds the `object` key that `rollouts.state_groups`
   asks for. The robosuite evaluation environments are built with object observations on (`ROBOSUITE_EVAL_KWARGS`). If
   the key is missing, the episode ends with an error that names it.
-
-## 7. MinInter on CP-Gen: proposed definition (not implemented)
-
-MinInter measures the interpolation that a replay generator inserts between two segments. CP-Gen has no such
-interpolation: for every constraint (subtask) it solves an end-effector pose sequence for the current object poses and
-then plans a motion with cuRobo from where the robot is to the first pose of that sequence. This planned motion is the
-counterpart of MimicGen's interpolation, so the proposal applies the same Eq. 4 and Eq. 5 to it.
-
-**Definition.** At the start of an attempt, for every source `j`:
-
-1. Solve every constraint `k` of source `j` for the object poses of the sampled scene, with CP-Gen's own
-   `solve_constraint`. This gives a pose sequence with first pose `S_k^j` and last pose `E_k^j`.
-2. `Bridge(j) = delta(current end-effector pose, S_0^j) + sum over k >= 1 of delta(E_(k-1)^j, S_k^j)`, with the `delta`
-   of Eq. 4 and the same `mixing.rotation_weight`.
-3. The source with the smallest `Bridge` is used for every constraint of the attempt.
-
-**Example.** CP-Gen Coffee has 10 sources and 2 constraints (grasp the pod, insert the pod). Each attempt would solve
-20 constraints before it starts, compute 10 sums of 2 distances, and run the source with the smallest sum.
-
-**What it reuses.** The rule class `MinInterpolation` is unchanged. The CP-Gen runtime would build the `AttemptPlan`
-from the solved sequences (already in the world frame of the sampled scene) and `SourcePicker` would take the chosen
-sequence index in place of its uniform draw.
-
-**Points to decide before implementing.**
-
-- *Distance between end poses, or length of the planned motion.* The proposal uses the distance between the two end
-  poses, which is the paper's quantity. The alternative, the length of the cuRobo plan, needs one planning call per
-  source and constraint, and a later plan depends on the robot configuration the earlier ones leave. With Coffee's 10
-  sources that is 10 times the planning calls per attempt, and it is not what the paper defines.
-- *Constraints that carry an object.* The solved poses of a carrying constraint depend on how the object sits in the
-  hand, which is not known at the start of the attempt. The proposal solves them with the source's own in-hand pose,
-  which is what the attempt produces when one source does both the grasp and the carrying constraint.
-- *Cost.* Solving every source's constraints at the start is the cost SkillMix already pays per constraint on CP-Gen
-  (it solves every retained source). It was not measured for this rule.
-- *Check.* As for MimicGen, the predicted distance at each junction must be compared with the distance between the
-  executed poses in the attempt records before any pool is generated.
