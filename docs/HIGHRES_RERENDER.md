@@ -125,3 +125,39 @@ with the camera images rendered again at 224x224 instead of 84x84. One `<task>.h
 - **Use.** For policies with a 224x224 vision encoder (π0.5). Evaluate with cameras rendered at 224x224 with EGL.
   With TrackMixGen: `GENERATION=hub_baseline_highres OBSERVATION=image_highres`.
 ```
+
+## 5. Isaac Lab generators (SoftMimicGen, DexMimicGen)
+
+`make rerender GENERATOR=softmimicgen|dexmimicgen ... GENERATION=pool_isaac_highres OBSERVATION=image_highres ISAAC_GPU=<gpu>`
+runs the same command on the Isaac Lab datasets (`tmg/evaluation/isaaclab_replay.py`, `generator.replay` in
+`configs/experiment/generator/isaaclab_common.yaml`). Differences from the robosuite path:
+
+- **States.** The recorder's nested scene state, copied into the dataset by `tmg dataset`: `initial_state/...` (the state
+  at reset) and `states/...` (after every action): `articulation/<asset>/{root_pose, root_velocity, joint_position,
+  joint_velocity}`, `rigid_object/<asset>/{root_pose, root_velocity}`, `deformable_object/<asset>/{nodal_position,
+  nodal_velocity, nodal_kinematic_target}` (Towel: `deformable/<asset>/{nodal_position, nodal_velocity}`). The observation
+  of a step is recorded before its action, so frame `t` is drawn from the state step `t` started from: `initial_state` for
+  frame 0, `states[t - 1]` after (`replay.states.frame_state: before_step`). A dataset file without these groups is
+  refused (the files published before the groups were copied hold only observations and actions); nothing is replayed
+  from actions.
+- **Restore.** The state is written with the environment's `reset_to(state, env_ids, is_relative=True)` (Isaac Lab's own
+  replay call). No action is applied and no physics step is taken.
+- **Cameras** (`tmg.generation.simulators.isaaclab.apply_camera_size`, also used by `tmg eval` with
+  `OBSERVATION=image_highres`). A camera whose sensor renders exactly the stored size (`task.image_size`) was stored as
+  rendered and renders the new size directly (Rope's two cameras, Towel's wrist camera, Pick Place's two cameras:
+  128x128). A camera whose sensor renders another size was stored resized and keeps its sensor; its frames are resized
+  to the new size with the same function (Towel's agentview camera 300x300, Arena's head camera 512x512). The output's
+  `data.attrs["rerender"]["render"]` says which case each camera is.
+- **Check runs.** `OVERRIDES="chunk=5 max_chunks=1 verify.demos=5 verify.frames=null workers=1"` verifies 5 demonstrations
+  on every frame, renders the first 5 and stops before the merge (no dataset is written; the per-demonstration numbers
+  and seconds are in `<output stem>.rerender/verification.json`).
+
+Measured on the Isaac server, 2026-11-30 (128x128, stored states drawn at the stored size against the stored frames):
+
+| task | result | numbers |
+|---|---|---|
+| Rope (SkillMix dataset, demo 0, all 183 frames) | **not reproduced** | agentview mean abs diff 4.18 (35.6 % identical values), wrist 7.28 (18.1 %), worst frame 16.4; the same with two more renders (4.13 / 8.01). The written state reads back exactly (max error 0), robot and table are drawn right, but the rope is drawn in another shape from frame 0 on: the drawn mesh of a deformable object does not follow the written nodal state without a physics step. 2.3 s per frame. |
+| Microwave (SkillMix dataset, demo 0, 16 frames) | **not reproduced** | head camera 40.2 (12 % identical): on the DexMimicGen stack (Isaac Lab 3.0) `sim.render()` without a physics step draws nothing new (0.06 ms), so the camera returns the previous picture. For scale: the same state drawn twice differs by 1.7, consecutive stored frames by 4.65. 0.04 to 0.15 s per frame. |
+
+So the verification refuses these datasets and `tmg rerender` writes nothing for them. Rope and Towel (deformable
+objects) get their 224x224 datasets from a new generation that records both image sizes (decision 2026-11-30).

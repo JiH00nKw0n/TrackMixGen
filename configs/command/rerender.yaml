@@ -28,12 +28,15 @@ overrides: []
 robot: Panda                      # robosuite robot of the environment (as tmg eval)
 env_from_dataset: false           # false: the registered environment class of (task, scene), as tmg eval builds it for MimicGen
                                   # data; true: rebuilt from the source file's env_args (CP-Gen data; tmg eval dataset=...)
-renderer: egl                     # the renderer this run must use (TMG_RENDER of the container); recorded in the output
+renderer: ${oc.select:generator.replay.renderer,egl}   # the renderer this run must use, recorded in the output: egl for the
+                                  # robosuite generators (TMG_RENDER of the container), the Isaac Lab generators' own (generator.replay)
 workers: ${cluster.workers}       # render processes, one environment each; auto = cpu count capped at cluster.max_workers
 chunk: 20                         # demonstrations per chunk file of the resumable work folder (<output stem>.rerender/)
+max_chunks: null                  # check runs: verify, render at most this many chunks and stop before the merge (no output
+                                  # file; the chunks stay in the work folder and a later run with the same plan continues)
 verify:                           # before anything is written: stored states rendered at the SOURCE size vs the stored frames
   demos: null                     # evenly spaced demos checked per group (with / without model_file); null = every demo
-  frames: 4                       # evenly spaced steps compared per checked demo
+  frames: 4                       # evenly spaced steps compared per checked demo; null = every step
   max_mean_abs_diff: 3.0          # per camera, mean absolute pixel difference (0-255) over the checked demos; measured
                                   # 2026-11-28 on the EGL datasets: about 0.5 (agentview) and 1.9 (wrist)
   max_demo_mean_abs_diff: 8.0     # per camera, the same for any single demo (a demo restored without its fixtures or

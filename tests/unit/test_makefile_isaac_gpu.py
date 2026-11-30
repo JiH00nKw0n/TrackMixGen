@@ -19,7 +19,7 @@ def dry_run(*args, isaac_gpu=None):
     return subprocess.run(["make", "-n", "-C", str(REPO), *args], env=env, capture_output=True, text=True, check=True).stdout
 
 
-@pytest.mark.parametrize("target", ["generate", "resets", "eval", "check-scene", "validate", "evaluate"])
+@pytest.mark.parametrize("target", ["generate", "rerender", "resets", "eval", "check-scene", "validate", "evaluate"])
 @pytest.mark.parametrize("generator", ["softmimicgen", "dexmimicgen"])
 def test_isaac_sim_targets_on_the_isaac_server_need_isaac_gpu(target, generator):
     refused = dry_run(target, "CLUSTER=isaac", f"GENERATOR={generator}")

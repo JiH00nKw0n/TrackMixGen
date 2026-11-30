@@ -43,3 +43,16 @@ record_checks:
   max_scene_error_rate: 0.05
   max_unreached_success_rate: 0.05
   confidence: 0.999
+
+# How `tmg rerender` draws a stored step again (tmg/data/rerender.py, tmg/evaluation/isaaclab_replay.py).
+# states: Isaac Lab's recorder keeps the scene state as nested groups (articulation / rigid_object / deformable_object or
+#   deformable / <asset> / <field>): `initial_state` at reset and `states` after every action. The observation of a step
+#   is recorded before its action, so frame t shows the state step t started from (frame_state: before_step): initial_state
+#   for frame 0, states[t - 1] after. No scene description is stored per demo (the environment builds the scene).
+# renderer: the name recorded in the output (Isaac Sim's RTX renderer; there is no other in these images).
+# settle_renders: extra render calls after a state is written, before the cameras are read (0: the one render of the
+#   environment's reset_to).
+replay:
+  renderer: rtx
+  states: {steps: states, initial: initial_state, frame_state: before_step, scene_attr: null}
+  settle_renders: 0

@@ -68,7 +68,7 @@ comma  := ,
 # On a machine whose GPUs are shared (cluster config `shared_gpus: true`: the Isaac server) an empty ISAAC_GPU would put Isaac
 # Sim on host GPU 0, which other users hold. A generator whose simulator container takes one GPU names the make variable that
 # chooses it (generator config `gpu_variable`: ISAAC_GPU for the Isaac Lab generators), and the targets that start the
-# simulator (generate and with it coefficients, resets, eval, validate, evaluate, check-scene) refuse to run on such a machine
+# simulator (generate and with it coefficients, rerender, resets, eval, validate, evaluate, check-scene) refuse to run on such a machine
 # without it (GPU_CHOICE_CHECK, the first line of their recipes; validate and evaluate stop before the policy server starts).
 # The machine is the one CLUSTER names, or the one whose cluster config declares this host's name (`hostname`, compared with
 # `hostname -s`): a run that forgot CLUSTER and got the default, local, is still on that machine.
@@ -237,7 +237,8 @@ coefficients:  ## build TASK's SkillMix rule file from scratch when missing (the
 dataset:  ## write a training dataset from the finished pool (TASK, SCENE, METHOD, GENERATION, OBSERVATION=image|low_dim; OVERRIDES: size=... seed=...)
 	$(PREP) && $(CONTAINER_RUN) dataset $(GEN_ARGS) observation=$(OBSERVATION)
 
-rerender:  ## render a dataset's camera images again from its stored states at OBSERVATION's image size (OBSERVATION=image_highres: 224x224; TASK, SCENE, SELECTION, METHOD, GENERATION name the source dataset; OVERRIDES: workers=... verify.demos=...)
+rerender:  ## render a dataset's camera images again from its stored states at OBSERVATION's image size (OBSERVATION=image_highres: 224x224; GENERATOR, TASK, SCENE, SELECTION, METHOD, GENERATION name the dataset to write; OVERRIDES: workers=... verify.demos=... max_chunks=...)
+	$(GPU_CHOICE_CHECK)
 	$(PREP) && $(CONTAINER_RUN) rerender $(GEN_ARGS) observation=$(OBSERVATION)
 
 resets:  ## draw the fixed evaluation scenes of (TASK, SCENE) in the simulator image

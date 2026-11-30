@@ -93,7 +93,8 @@ See `tmg/generation/method/README.md`: the hook interface, the current values, a
 |---|---|
 | `resets.py` | `tmg resets`: draws and stores the fixed validation and test scenes of a (task, scene) with their model xml. |
 | `rollout.py` | `tmg eval` for robosuite: restores each stored scene, asks the policy server for an action every step, records success per episode; appends the validation row the checkpoint selection reads. |
-| `isaaclab_rollout.py` | `tmg eval` for the Isaac Lab tasks, with the same session code and output files as `rollout.py`. |
+| `isaaclab_rollout.py` | `tmg eval` for the Isaac Lab tasks, with the same session code and output files as `rollout.py`. An observation of another image size than the task stores (`image_highres`) sizes the cameras through `simulators/isaaclab.apply_camera_size`. |
+| `isaaclab_replay.py` | Isaac Lab side of `tmg rerender`: a stored scene state (the recorder's nested `initial_state` / `states` groups) is written into the evaluation environment with its `reset_to`, no action and no physics step, and the cameras are read back; `generator.replay` (`isaaclab_common.yaml`) names the state layout. The verification of `rerender.py` decides whether a dataset is reproduced (docs/HIGHRES_RERENDER.md section 5). |
 | `session.py` | What both rollouts share: checking that the policy server matches the evaluation (cameras, state size), the per-scene loop, episode seeds, the Wilson interval and the summary. |
 | `envs.py` | Environment construction details shared by resets and rollouts (robosuite evaluation keyword arguments, Isaac Lab task id). |
 | `client.py` | Synchronous websocket client of the policy server. |
