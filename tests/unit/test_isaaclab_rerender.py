@@ -282,7 +282,8 @@ class FakeIsaacEnv:
     def __init__(self, plain):
         self.plain, self.calls = plain, []
         self.cfg = types.SimpleNamespace(rerender_on_reset=False, **vars(env_cfg(table_cam=tuple(plain["observation"]["image_size"]), head_cam=(512, 512))))
-        self.sim = types.SimpleNamespace(render=lambda: self.calls.append("render"))
+        self.sim = types.SimpleNamespace(render=lambda: self.calls.append("render"), forward=lambda: self.calls.append("forward"),
+                                         render_context=types.SimpleNamespace(_last_scene_state_step=7))
         self.scene = types.SimpleNamespace(update=lambda dt: self.calls.append(("update", dt)))
         self.observation_manager = types.SimpleNamespace(compute=lambda: self._obs("settled"))
         self.obs_buf = None
@@ -304,7 +305,7 @@ class FakeIsaacEnv:
         self.obs_buf = self._obs("reset_to")
 
 
-def isaac_renderer(monkeypatch, settle_renders, image_size=(224, 224), cameras=("agentview", "pov")):
+def isaac_renderer(monkeypatch, settle_renders, image_size=(224, 224), cameras=("agentview", "pov"), sync=None):
     from tmg.evaluation import isaaclab_replay, isaaclab_rollout
 
     started = []
@@ -314,7 +315,7 @@ def isaac_renderer(monkeypatch, settle_renders, image_size=(224, 224), cameras=(
     monkeypatch.setattr(isaaclab_rollout, "import_task_modules", lambda generator, task: started.append("modules"))
     monkeypatch.setattr(isaaclab_rollout, "build_env", lambda plain, device: (FakeIsaacEnv(plain), None, "Fake-v0"))
     plain = {"task": {"name": "fake", "env_name": "fake_env", "external_callback": "pkg.callback", "image_size": [128, 128]},
-             "generator": {"name": "dexmimicgen", "simulator": "isaaclab", "replay": {"renderer": "rtx", "settle_renders": settle_renders}},
+             "generator": {"name": "dexmimicgen", "simulator": "isaaclab", "replay": {"renderer": "rtx", "settle_renders": settle_renders, "sync_physics_seconds": sync}},
              "observation": {"cameras": list(cameras), "image_size": [128, 128]}, "cluster": {"device": "cuda:0"}}
     return isaaclab_replay.IsaacLabRendererFactory(plain)(image_size), started
 
@@ -325,7 +326,8 @@ def test_isaaclab_renderer_writes_the_state_with_reset_to_and_reads_the_cameras_
     assert started == [("app", "cuda:0"), ("arena", "fake_env"), "modules"]
     assert renderer.env.plain["observation"]["image_size"] == [224, 224]               # the environment is built for the new size
     assert renderer.describe() == {"cameras": {"agentview": {"sensor": "table_cam", "rendered": [224, 224], "resized": False},
-                                               "pov": {"sensor": "head_cam", "rendered": [512, 512], "resized": True}}, "settle_renders": 0}
+                                               "pov": {"sensor": "head_cam", "rendered": [512, 512], "resized": True}}, "settle_renders": 0,
+                                   "sync_physics_seconds": None}
     renderer.start_demo(None, [])
     state = {"articulation": {"robot": {"joint_position": np.full((1, 9), 7.0, np.float32)}}}
     frames = renderer.render(state)
@@ -339,8 +341,69 @@ def test_isaaclab_renderer_writes_the_state_with_reset_to_and_reads_the_cameras_
 def test_settle_renders_render_again_before_the_cameras_are_read(monkeypatch):
     renderer, _ = isaac_renderer(monkeypatch, settle_renders=2, image_size=(128, 128), cameras=("agentview",))
     renderer.render({"articulation": {"robot": {"joint_position": np.zeros((1, 9), np.float32)}}})
-    assert renderer.env.calls == ["reset", "reset_to", ("obs", "reset_to"), "render", ("update", 0.01), ("obs", "settled"),
-                                  "render", ("update", 0.01), ("obs", "settled")]
+    again = ["forward", "render", ("update", 0.01), ("obs", "settled")]
+    assert renderer.env.calls == ["reset", "reset_to", ("obs", "reset_to"), *again, *again]
+    assert renderer.env.sim.render_context._last_scene_state_step is None      # the render context is told its scene state is stale
+
+
+def test_sync_physics_seconds_makes_one_physics_call_of_that_duration_after_the_state_write(monkeypatch):
+    physx_calls = []
+    physx = types.SimpleNamespace(simulate=lambda dt, t: physx_calls.append(("simulate", dt, t)), fetch_results=lambda: physx_calls.append("fetch"))
+    omni = types.ModuleType("omni")
+    omni.physx = types.SimpleNamespace(get_physx_simulation_interface=lambda: physx)
+    monkeypatch.setitem(sys.modules, "omni", omni)
+    monkeypatch.setitem(sys.modules, "omni.physx", omni.physx)
+    renderer, _ = isaac_renderer(monkeypatch, settle_renders=1, image_size=(128, 128), cameras=("agentview",), sync=1e-6)
+    frames = renderer.render({"articulation": {"robot": {"joint_position": np.full((1, 9), 5.0, np.float32)}}})
+    assert physx_calls == [("simulate", 1e-6, 0.0), "fetch"]                 # one call, no environment step, no action
+    again = ["forward", "render", ("update", 0.01), ("obs", "settled")]
+    assert renderer.env.calls == ["reset", "reset_to", ("obs", "reset_to"), *again, *again]      # once after the call, once to settle
+    assert int(frames["agentview"][0, 0, 0]) == 5 and renderer.describe()["sync_physics_seconds"] == 1e-6
+
+
+def test_stale_stored_frames_are_left_out_of_the_verification_and_noted_in_the_output(tmp_path, monkeypatch):
+    source = make_isaac_source(tmp_path / "image" / "n4_seed0.hdf5")
+    with h5py.File(source, "a") as f:                       # frame 0 of every demo shows something else (the previous attempt)
+        for key in f["data"]:
+            for cam in CAMERAS:
+                f["data"][key]["obs"][cam][0] = 255 - f["data"][key]["obs"][cam][0]
+    output = tmp_path / "image_highres" / "n4_seed0.hdf5"
+    with pytest.raises(rr.RerenderError, match="does not reproduce the stored images"):
+        run(source, output, limits=rr.VerifyLimits(frames=None))
+    note = {"stale_source_frames": {"frames": [0], "reason": "previous attempt's picture"}}
+    run(source, output, limits=rr.VerifyLimits(frames=None, skip_frames=(0,)), notes=note, overwrite=True)
+    with h5py.File(output, "r") as out:
+        record = json.loads(out["data"].attrs["rerender"])
+        assert np.array_equal(out["data"]["demo_1"]["obs"][CAMERAS[0]][0], picture(20 * joint_of(1, 0) + 1, 0, (32, 32)))   # drawn from initial_state
+    assert record["notes"] == note and record["verification"]["skip_frames"] == [0]
+    assert rr.VerifyLimits().as_plan().get("skip_frames") is None and rr.VerifyLimits(skip_frames=(0,)).as_plan()["skip_frames"] == [0]
+    with pytest.raises(rr.RerenderError, match="no frame left to verify"):
+        rr.verify_source(rr.read_source(source, LAYOUT), rr.VerifyLimits(skip_frames=tuple(range(5))), factory=NestedFactory(), workers=1, chunk=2, in_process=True)
+    # the command takes the frames and the reason from the task (task.replay.stale_frames); tasks without the block skip nothing
+    monkeypatch.setenv("TMG_DATA_ROOT", str(tmp_path))
+    seen = {}
+    monkeypatch.setattr(rr, "rerender_file", lambda src, out, **kw: seen.update(kw) or {"path": None})
+    for task, frames in (("microwave", (0,)), ("bottle_door", (0,)), ("pick_place", ())):
+        cfg = compose("rerender", ["generator=dexmimicgen", f"task={task}", "selection=ours", "method=skillmix", "generation=pool_isaac_highres"])
+        make_isaac_source(Path(resolved(cfg)["source"]), demos=1)
+        with h5py.File(resolved(cfg)["source"], "a") as f:
+            f["data"].attrs["cameras"] = json.dumps(resolved(cfg)["observation"]["cameras"])
+        rr.rerender(cfg)
+        assert seen["limits"].skip_frames == frames
+        assert (seen["notes"]["stale_source_frames"]["frames"] == [0] and "previous attempt" in seen["notes"]["stale_source_frames"]["reason"]) if frames else seen["notes"] is None
+    dex = resolved(compose("rerender", ["generator=dexmimicgen", "task=microwave", "selection=ours", "method=skillmix", "generation=pool_isaac_highres"]))
+    assert dex["generator"]["replay"]["sync_physics_seconds"] == 1e-6 and dex["generator"]["replay"]["settle_renders"] == 1
+    soft = resolved(compose("rerender", ["generator=softmimicgen", "task=rope", "selection=ours", "method=skillmix", "generation=pool_isaac_highres"]))
+    assert soft["generator"]["replay"]["sync_physics_seconds"] is None
+
+
+def test_task_replay_block_is_not_part_of_the_chunk_identity():
+    from tmg.generation.base import NON_IDENTITY_TASK_KEYS, ChunkSpec
+
+    assert "replay" in NON_IDENTITY_TASK_KEYS
+    def spec(task):
+        return ChunkSpec(generator="dexmimicgen", chunk={"index": 0}, folder="/f", records_dir="/r", task=task, scene={}, method={}, protocol={}, generator_config="")
+    assert spec({"name": "microwave"}).identity() == spec({"name": "microwave", "replay": {"stale_frames": {"frames": [0]}}}).identity()
 
 
 # ---- the command ---------------------------------------------------------------------------------------------------------

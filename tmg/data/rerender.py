@@ -305,13 +305,24 @@ class VerifyLimits:
     frames: int | None = 4               # evenly spaced steps compared per verified demo; None = every step
     max_mean_abs_diff: float = 3.0       # per camera, mean over the verified demos (0-255 scale)
     max_demo_mean_abs_diff: float = 8.0  # per camera, any single demo
+    skip_frames: tuple[int, ...] = ()    # frame indices never compared (a stored frame known not to show its state)
 
     @classmethod
     def from_mapping(cls, m: dict | None) -> VerifyLimits:
         m = dict(m or {})
         return cls(demos=None if m.get("demos") is None else int(m["demos"]), frames=None if m.get("frames", cls.frames) is None else int(m["frames"]) if "frames" in m else cls.frames,
                    max_mean_abs_diff=float(m.get("max_mean_abs_diff", cls.max_mean_abs_diff)),
-                   max_demo_mean_abs_diff=float(m.get("max_demo_mean_abs_diff", cls.max_demo_mean_abs_diff)))
+                   max_demo_mean_abs_diff=float(m.get("max_demo_mean_abs_diff", cls.max_demo_mean_abs_diff)),
+                   skip_frames=tuple(int(t) for t in (m.get("skip_frames") or ())))
+
+    def as_plan(self) -> dict:
+        """The limits as the plan and the verdict record them; ``skip_frames`` only when set, so plans made before it
+        existed stay valid."""
+        out = asdict(self)
+        out["skip_frames"] = list(self.skip_frames)
+        if not self.skip_frames:
+            del out["skip_frames"]
+        return out
 
 
 def read_source(path: Path, layout: StateLayout | None = None) -> Source:
@@ -398,9 +409,9 @@ def _start_worker(factory: RendererFactory, image_size: tuple[int, int]) -> None
 
 
 def _verify_demos(source: str, keys: list[str], cameras: list[str], image_keys: dict[str, str], frames: int | None,
-                  layout: StateLayout) -> list[dict]:
+                  layout: StateLayout, skip_frames: tuple[int, ...] = ()) -> list[dict]:
     """Render ``frames`` evenly spaced frame states of each demo (None: every one) with this worker's renderer and compare
-    them with the stored frames; one row per demo: ``{"demo", "has_model", "frames", "mean_abs_diff": {camera: value},
+    them with the stored frames (never the ``skip_frames``); one row per demo: ``{"demo", "has_model", "frames", "mean_abs_diff": {camera: value},
     "identical_fraction": {camera: value}, "worst_frame": {camera: [step, mean abs diff]}, "seconds"}``."""
     rows = []
     with h5py.File(source, "r") as f:
@@ -409,7 +420,9 @@ def _verify_demos(source: str, keys: list[str], cameras: list[str], image_keys: 
             started = time.monotonic()
             model, states = layout.scene(g), layout.states(g, key)
             _RENDERER.start_demo(model, states)
-            steps = evenly_spaced(list(range(len(states))), frames)
+            steps = evenly_spaced([t for t in range(len(states)) if t not in skip_frames], frames)
+            if not steps:
+                raise RerenderError(f"{source}: {key} has no frame left to verify ({len(states)} frames, skip_frames {list(skip_frames)})")
             diffs, same = {cam: [] for cam in cameras}, {cam: [] for cam in cameras}
             for t in steps:
                 rendered = _RENDERER.render(states[t])
@@ -510,7 +523,7 @@ def judge_verification(rows: list[dict], cameras: Iterable[str], limits: VerifyL
     passed = not failed and all(c["mean"] <= limits.max_mean_abs_diff for c in by_camera.values()) \
         and all(v <= limits.max_mean_abs_diff for g in by_group.values() for v in g.values())
     verdict = {"passed": passed, "demos": len(rows), "demos_without_model_file": sum(1 for r in rows if not r["has_model"]),
-               "frames_per_demo": limits.frames, "by_camera": by_camera, "failed_demos": failed, "limits": asdict(limits)}
+               "frames_per_demo": limits.frames, "by_camera": by_camera, "failed_demos": failed, "limits": limits.as_plan()}
     return {**verdict, "by_group": by_group} if by_group else verdict
 
 
@@ -538,7 +551,7 @@ def verify_source(source: Source, limits: VerifyLimits, *, factory: RendererFact
         RerenderError: the differences exceed the limits; the message carries the numbers.
     """
     keys = verification_demos(source, limits.demos)
-    tasks = [(str(source.path), batch, list(source.cameras), source.image_keys, limits.frames, source.layout) for batch in batches(keys, chunk)]
+    tasks = [(str(source.path), batch, list(source.cameras), source.image_keys, limits.frames, source.layout, limits.skip_frames) for batch in batches(keys, chunk)]
     rows = [row for result in run_tasks(_verify_demos, tasks, factory=factory, image_size=source.image_size, workers=workers,
                                         in_process=in_process) for row in result]
     rows.sort(key=lambda r: source.demos.index(r["demo"]))
@@ -568,7 +581,7 @@ def make_plan(source: Source, image_size, renderer: str, chunk: int, limits: Ver
     not the default one, so plans made without them stay valid."""
     plan = {"source": {"file": source.path.name, "md5": source.md5, "bytes": source.bytes, "image_size": list(source.image_size)},
             "image_size": [int(v) for v in image_size], "renderer": str(renderer), "cameras": list(source.cameras),
-            "verify": asdict(limits), "chunks": [{"name": chunk_name(i), "demos": keys} for i, keys in enumerate(batches(list(source.demos), chunk))]}
+            "verify": limits.as_plan(), "chunks": [{"name": chunk_name(i), "demos": keys} for i, keys in enumerate(batches(list(source.demos), chunk))]}
     if source.layout != StateLayout():
         plan["states"] = asdict(source.layout)
     return {**plan, "scene_model": scene_model} if scene_model else plan
@@ -623,7 +636,8 @@ def source_hub(source: Path) -> dict | None:
 def rerender_file(source_path: Path, output: Path, *, image_size, renderer: str, factory: RendererFactory, workers: int = 1,
                   chunk: int = 20, limits: VerifyLimits | None = None, overwrite: bool = False, keep_chunks: bool = False,
                   in_process: bool = False, scene_model: dict | None = None, layout: StateLayout | None = None,
-                  env_args_of: EnvArgsOf | None = resized_env_meta, max_chunks: int | None = None) -> dict:
+                  env_args_of: EnvArgsOf | None = resized_env_meta, max_chunks: int | None = None,
+                  notes: dict | None = None) -> dict:
     """Verify, render and merge (module docstring).
 
     Args:
@@ -643,6 +657,8 @@ def rerender_file(source_path: Path, output: Path, *, image_size, renderer: str,
         layout: where the source keeps the state of each frame (default: the robosuite layout).
         env_args_of: the output's ``env_args`` from the source's and the new image size (default: robosuite's camera
             size in ``env_kwargs``); None copies them.
+        notes: what a reader of the output must know beyond the numbers (e.g. stored frames that were not verified and
+            why); written as ``notes`` of the output's ``rerender`` record.
         max_chunks: check runs: verify, render at most this many of the missing chunks and stop before the merge (the
             chunks stay in the work folder and a later run continues with the rest); None renders all and merges.
 
@@ -709,10 +725,11 @@ def rerender_file(source_path: Path, output: Path, *, image_size, renderer: str,
 
     render_info = read_json(work / RENDER_INFO) if (work / RENDER_INFO).exists() else None
     record = {**{k: plan[k] for k in ("image_size", "renderer", "cameras", "scene_model", "states") if k in plan},
-              **({"render": render_info} if render_info else {}),
+              **({"render": render_info} if render_info else {}), **({"notes": notes} if notes else {}),
               "source": {**plan["source"], "hub": source_hub(source.path)},
-              "verification": {k: verdict[k] for k in ("demos", "demos_without_model_file", "frames_per_demo", "by_camera", "by_group")
-                               if k in verdict},
+              "verification": {**{k: verdict[k] for k in ("demos", "demos_without_model_file", "frames_per_demo", "by_camera", "by_group")
+                                  if k in verdict},
+                               **({"skip_frames": list(limits.skip_frames)} if limits.skip_frames else {})},
               "revision": code_revision()}
     stats = merge(source, work, plan, output, record, env_args_of)
     summary = {"path": str(output), **stats, "rerender": {**record, "source": {**record["source"], "path": str(source.path)}}}
@@ -794,9 +811,14 @@ def rerender(cfg) -> dict:
     workers, explained = cap_simulator_workers(workers, explained, str(generator.get("simulator") or ""), cluster,
                                                requested=plain.get("workers"), default_cap=generator.get("default_max_workers"))
     print(f"[tmg] rerender workers: {explained}", flush=True)
+    # a task whose stored frames do not all show their state says which and why (task.replay.stale_frames): those frames are
+    # left out of the verification, drawn from their state like every other frame, and the output's record says so
+    stale = dict((plain["task"].get("replay") or {}).get("stale_frames") or {})
+    verify = {**(plain.get("verify") or {}), **({"skip_frames": stale["frames"]} if stale.get("frames") else {})}
+    notes = {"stale_source_frames": stale} if stale.get("frames") else None
     summary = rerender_file(source, output, image_size=observation["image_size"], renderer=backend.renderer,
                             factory=backend.factory, workers=workers, chunk=int(plain["chunk"]),
-                            limits=VerifyLimits.from_mapping(plain.get("verify")), overwrite=bool(plain.get("overwrite", False)),
+                            limits=VerifyLimits.from_mapping(verify), notes=notes, overwrite=bool(plain.get("overwrite", False)),
                             keep_chunks=bool(plain.get("keep_chunks", False)),
                             scene_model=scene_model.as_dict() if scene_model else None, layout=backend.layout,
                             env_args_of=backend.env_args_of, max_chunks=plain.get("max_chunks"))

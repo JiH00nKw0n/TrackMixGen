@@ -55,3 +55,11 @@ method_overrides:
   skillmix_sample: *closure_events
   skillmix_randmix:             # the randmix pools of the SkillMix fit (method skillmix, rule randmix)
     mixing: {gripper_events: {type: closure, columns: [0, 1, 2, 3]}}
+# tmg rerender on this stack (Isaac Lab 3.0; the shared `replay` block is in isaaclab_common.yaml): the RTX renderer draws the
+# USD scene, which takes the simulator's state only at a physics call, so a written state is followed by one PhysX call of
+# one microsecond and one more render (measured 2026-11-30 on Microwave: without it the cameras return the previous picture,
+# mean absolute difference 40; with it 1.3 to 3.0 per frame, the renderer's own noise, joints moved by at most 0.003 rad).
+# User decision 2026-11-30.
+replay:
+  sync_physics_seconds: 1.0e-6
+  settle_renders: 1

@@ -169,7 +169,26 @@ Measured for reference only, never used to write data (2026-11-30, Microwave, 12
 | one PhysX call of 1 microsecond (no action, not an environment step) | 2.39 over all 97 frames of demo 0; 2.7 to 3.3 on every 2nd frame of demos 1 to 4 | frames 4 and later: 1.3 to 3.0 each, the level of the renderer's own noise (the same state drawn twice differs by 1.8; consecutive stored frames by 4.65). Joint positions move by at most 0.003 rad, the microwave door by 4e-6 rad. 0.2 s per frame. |
 | frame 0 of every demo, same call | 45 to 66 | the STORED first frame does not show the demo's initial state (other microwave pose, door and hands): generation and evaluation read the camera at reset without a render (`num_rerenders_on_reset: 0`), so the first observation of an episode is the picture from before the reset (inferred from the pictures and the config; the same happens at evaluation). A state replay cannot reproduce that frame. |
 
-Using the 1 microsecond call would need a decision: it is a physics call, however short, and frame 0 would have to be
-excused or kept from the source. Rope and Towel (deformable objects) get their 224x224 datasets from a new generation that
+Decision 2026-11-30 (user): the DexMimicGen datasets are rendered again with the 1 microsecond call
+(`generator.replay.sync_physics_seconds: 1.0e-6` and one settle render, `dexmimicgen.yaml`); the 128x128 verification stays
+the gate.
+
+**Stored first frame of the Arena tasks** (Microwave, Bottle Door), checked 2026-11-30 on the files themselves. Frame 0 of a
+stored demonstration is the last picture of the previous attempt of the same chunk process, because the environment reads
+its camera at reset without rendering (`num_rerenders_on_reset: 0`). Microwave SkillMix dataset, 1,000 demos: frame 0
+against frame 1 differs by 51.8 (median) where frame 1 against frame 2 differs by 7.2, in 998 demos; frame 0 against the
+last stored frame of the previous attempt of the same chunk: 3.7 (670 pairs), against a random demo's last frame: 36.7;
+the nearest last frame among all 1,000 demos is that previous attempt for 38 of 40 demos checked, a demo of another chunk
+for 1 (so pictures are not mixed between the chunk processes). The published baseline files show the same (Microwave 50.9 /
+7.1 / 2.1; Bottle Door 19.1 / 3.5 / 2.0). Rope, Towel (the SoftMimicGen environments render at reset) and Pick Place are
+continuous from frame 0 (0.33, 0.17 and 1.16 against 0.36, 0.24 and 1.63 for the next pair). Only images are affected: the
+recorded scene of subtask 0 (`cur_obj_pose`) equals the attempt's own `initial_state` to 1e-6 m in the unmix, randmix and
+full pools of all three DexMimicGen tasks. `task.replay.stale_frames` (microwave.yaml, bottle_door.yaml) names frame 0:
+`tmg rerender` leaves it out of the verification, draws it from the initial state like every other frame, and writes the
+block into the output's record (`rerender.notes.stale_source_frames`), so the 224x224 frame 0 shows the demonstration's
+real initial scene and differs from the 128x128 file's. The evaluation environment is built the same way, so a policy's
+first observation of an episode is presumably also the previous episode's last picture (read from the code, not measured).
+
+Rope and Towel (deformable objects) get their 224x224 datasets from a new generation that
 records both image sizes instead (decision 2026-11-30). The dataset files published before `tmg dataset` copied the state
 groups (the five `Mayfull/<task>` baselines) hold no states at all and are refused at once.
