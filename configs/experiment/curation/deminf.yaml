@@ -4,12 +4,13 @@
 name: deminf
 enabled: true
 type: deminf
-candidates: ???                     # successes drawn uniformly from the pool as the candidate set (null: every success);
+candidates: ???                     # successes drawn uniformly from the pool as the candidate set (required, dataset seed);
                                     # must exceed the dataset size, e.g. candidates=1500 size=1000
 state_groups: [robot_state, object_state]   # task keys whose observation keys form the state columns
 keep: {rule: top}                   # the `size` highest scores (DemInf has no threshold of its own)
 tag: _${.name}_c${.candidates}      # appended to the dataset file name and the run's policy folder
 device: auto                        # auto: cuda when available, else cpu
+threads: 8                          # CPU threads torch may use (null: torch's default, every core of the machine)
 vae:
   hidden: [512, 512]
   state_z_dim: 12
@@ -21,5 +22,7 @@ vae:
 ksg:
   ks: [5, 6, 7]
   batch_size: 1024
-  passes: 4
-  discard_fraction: 0.5
+  passes: 4                         # passes over the steps (official: repeat 4)
+  discard_fraction: 0.0             # share of the steps left out of each pass (official robomimic config: cache=True sets 0)
+  drop_remainder: true              # a last batch shorter than batch_size is not scored (the estimate depends on the batch size)
+  clip_percentiles: [1, 99]         # step scores are clipped to these percentiles, then standardized (official estimate_quality)

@@ -30,7 +30,7 @@ from tmg.core.records import AttemptRecorder
 from tmg.generation.execution import TrajectoryExecution, WaypointView
 from tmg.generation.generators._shared import record_error_guard
 from tmg.generation.graft import Graft, Installed, install_grafts
-from tmg.generation.method.interfaces import AttemptPlan, Method, MixContext
+from tmg.generation.method.interfaces import AttemptPlan, Method, MixContext, check_plan_support
 from tmg.generation.simulators.robosuite import SCENE_META_ATTR
 
 EEF = "robot0"                      # MimicGen's robosuite tasks have one arm
@@ -39,12 +39,15 @@ _INSTALLED: Installed | None = None  # the grafts of this process (apply install
 
 class MimicGenRuntime:
     """The ``_tmg`` object the grafted MimicGen functions call (see the module docstring for the anchors)."""
+    provides_plan = True                               # fills MixContext.plan on the first subtask (attempt_plan)
+
     def __init__(self, method: Method, chunk_seed: int, records_dir: Path | None):
         """Args:
             method: configured method.
             chunk_seed: seed of the chunk (kept for the entrypoint's call signature).
             records_dir: records folder, or None to record nothing.
         """
+        check_plan_support(method, provides_plan=self.provides_plan, runtime="the MimicGen runtime")
         self.method = method
         self.rec = AttemptRecorder()
         self.rec.configure(records_dir)
@@ -52,6 +55,7 @@ class MimicGenRuntime:
         self.exec = TrajectoryExecution(method, self.rec)
         self._last_mix = None
         self._traj = None
+        self._replaced: dict[int, int] = {}
 
     # generate() -----------------------------------------------------------------------------------
     def begin_attempt(self, env):
@@ -64,6 +68,7 @@ class MimicGenRuntime:
         self._last_mix = None
         self._traj = None
         self._carried = None
+        self._replaced: dict[int, int] = {}                # subtask -> source a mixer replayed instead of the generator's pick
 
     def scene_extra(self, local_vars: dict, infos, all_inds, subtask_ind: int, object_name) -> dict:
         """What SkillMix needs of the current scene: the reference object's pose the segment is moved to and,
@@ -138,6 +143,8 @@ class MimicGenRuntime:
             context.plan = self.attempt_plan(generator, local_vars)
         mixed = self.method.mixer.mix(context)
         self._last_mix = mixed.record
+        if mixed.source is not None:
+            self._replaced[subtask_ind] = int(mixed.source)
         if not mixed.record.get("mixed"):
             return eef, targets, grippers
         new_eef = np.concatenate([np.asarray(mixed.eef_start)[None], np.asarray(eef)[1:]], axis=0)
@@ -182,7 +189,17 @@ class MimicGenRuntime:
             results["actions"] = labels
         self.rec.add_extra(labels=self.method.labels)
         with record_error_guard(self.records_dir, self.rec):
-            self.rec.flush(success=bool(results["success"]), src_demo_inds=results["src_demo_inds"])
+            self.rec.flush(success=bool(results["success"]), src_demo_inds=self.replayed_sources(results["src_demo_inds"]))
+
+    def replayed_sources(self, selected) -> list[int]:
+        """The source every subtask was replayed from: the generator's picks ``selected``, with those a mixer replaced
+        by another whole source (``MixedSegment.source``). When they differ the generator's picks are kept in the attempt
+        record as ``selected_src_demo_inds``."""
+        selected = [int(i) for i in selected]
+        replayed = [self._replaced.get(k, j) for k, j in enumerate(selected)]
+        if replayed != selected:
+            self.rec.add_extra(selected_src_demo_inds=selected)
+        return replayed
 
     # execute() ------------------------------------------------------------------------------------
     @staticmethod

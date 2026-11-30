@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import shutil
 import statistics
 import sys
@@ -83,6 +84,12 @@ def parse_job(job: str) -> tuple[Condition, str]:
     """``<generator>/<task>/<scene>/<selection>/<method>/<generation>/<observation>`` as a condition and the observation."""
     gen, task, scene, selection, method, generation, observation = job.split("/")
     return Condition(gen, task, scene, selection, method, generation), observation
+
+
+def dataset_tag(sidecar_name: str) -> str:
+    """The curation tag in a dataset sidecar's file name ``n<size>_seed<seed><tag>.<sidecar>`` ("" for an uncurated file)."""
+    m = re.match(r"n\d+_seed\d+([^.]*)\.", sidecar_name)
+    return m.group(1) if m else ""
 
 
 def collect_generation(pool: Path, out: Path) -> dict:
@@ -144,12 +151,14 @@ def main() -> int:
     ap.add_argument("--policy", default="diffusion_policy")
     ap.add_argument("--seeds", nargs="+", type=int, default=[202601, 202602, 202603])
     ap.add_argument("--job", action="append", required=True, help="<generator>/<task>/<scene>/<selection>/<method>/<generation>/<observation>")
+    ap.add_argument("--tag", default="", help="curation tag of the dataset and run folders (curation.tag, e.g. _deminf_c1400); "
+                                             "empty: the uncurated dataset")
     ap.add_argument("--logs", default=None, help="driver log folder to include")
     ap.add_argument("--no-tar", action="store_true")
     a = ap.parse_args()
     root, out = Path(a.data_root), Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
-    summary = {"data_root": str(root), "policy": a.policy, "seeds": a.seeds, "jobs": {}}
+    summary = {"data_root": str(root), "policy": a.policy, "curation_tag": a.tag, "seeds": a.seeds, "jobs": {}}
     lines = ["# Results", "", "| generator/task | generation success | seed | validated checkpoints | best validation | selected | test success (95% CI) |", "|---|---|---|---|---|---|---|"]
     for job in a.job:
         cond, observation = parse_job(job)
@@ -158,14 +167,15 @@ def main() -> int:
         g = collect_generation(pool_dir(root / POOLS_DIR, cond), jo / "generation")
         ds_dir = dataset_dir(root / DATASETS_DIR, cond, observation)
         for f in list(ds_dir.glob("*.json")) + list(ds_dir.glob("*.yaml")) if ds_dir.exists() else []:
-            copy(f, jo / "dataset" / f.name)
+            if dataset_tag(f.name) == a.tag:                  # sidecars of this curation's dataset files only
+                copy(f, jo / "dataset" / f.name)
         resets = resets_dir(root / RESETS_DIR, gen, task, cond.scene)
         for f in resets.glob("*") if resets.exists() else []:
             if f.suffix in (".json", ".yaml"):
                 copy(f, jo / "resets" / f.name)
         seeds = {}
         for seed in a.seeds:
-            seeds[str(seed)] = collect_run(run_dir(root / RUNS_DIR, cond, observation, a.policy, seed), jo / f"seed{seed}")
+            seeds[str(seed)] = collect_run(run_dir(root / RUNS_DIR, cond, observation, a.policy, seed, a.tag), jo / f"seed{seed}")
         rates = [s["test"]["success_rate"] for s in seeds.values() if s["test"] and s["test"]["success_rate"] is not None]
         agg = {"mean": (statistics.mean(rates) if rates else None), "std": (statistics.stdev(rates) if len(rates) > 1 else None), "n_seeds": len(rates)}
         summary["jobs"][job] = {"generation": g, "seeds": seeds, "test_over_seeds": agg}

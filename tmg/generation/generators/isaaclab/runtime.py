@@ -44,7 +44,7 @@ import numpy as np
 
 from tmg.core.records import LABELS_FORMAT, AttemptRecorder, record_file
 from tmg.generation.graft import Graft
-from tmg.generation.method.interfaces import Method, MixContext
+from tmg.generation.method.interfaces import Method, MixContext, check_plan_support
 from tmg.generation.simulators.isaaclab import HandLayout, measured_eef_poses, observed_eef_poses
 
 RECORD_ERROR = "RECORD_ERROR.json"
@@ -118,6 +118,7 @@ class IsaacLabRuntime:
     boundary_var = "selected_src_subtask_boundary"       # the builder's local holding the selected source boundary
 
     def __init__(self, method: Method, layout: IsaacLabLayout, records_dir: Path | None):
+        check_plan_support(method, provides_plan=False, runtime="the Isaac Lab runtime")
         self.method = method
         self.layout = layout
         self.rec = AttemptRecorder()

@@ -10,11 +10,14 @@ and the same training and evaluation as the uniform draw.
                  uniform draw of the same seed and ``size=<candidates>`` is that same set.
     scores       one number per candidate from the curator (higher: keep), from the candidates' low-dimensional states
                  (the task's ``curation.state_groups`` keys, concatenated) and actions (``DemoTable``).
-    keep         ``curation.keep.rule``: ``top`` keeps the ``size`` highest scores; ``threshold`` drops the candidates
-                 at or below the curator's own threshold and draws ``size`` of the rest uniformly with the dataset seed.
+    keep         ``curation.keep.rule``, always exactly ``size`` candidates: ``top`` keeps the ``size`` highest scores;
+                 ``threshold`` draws ``size`` uniformly (dataset seed) among the candidates above the curator's own
+                 threshold, and when fewer than ``size`` are above it keeps the ``size`` highest scores instead
+                 (``filled`` in the record, with the count kept from below the threshold).
 
 Curators (``curation.type``, one class each, imported when used since they need torch): ``CURATORS``. A curator is a
-class with ``from_config(cfg, *, seed)``, ``scores(table) -> Scores`` and ``describe()``. Adding one: write the class in
+class with ``from_config(cfg, *, seed, context)``, ``scores(table) -> Scores`` and ``describe()``; ``context`` holds what
+the dataset step knows and a curator may need (``base_dataset``: the path of the uncurated dataset of the candidate set). Adding one: write the class in
 this folder, register it in ``CURATORS``, and add ``configs/experiment/curation/<name>.yaml`` with its own ``name`` and
 ``tag`` (the tag names the dataset file and the run folder, so curated results never share a path with uncurated ones).
 """
@@ -67,6 +70,41 @@ class Curator(Protocol):
         ...
 
 
+RUNTIME_KEYS = ("device", "threads")               # how a curator runs, not what it chooses
+
+
+def settings(cfg: Mapping | None) -> dict:
+    """The part of a ``curation`` block that decides which demonstrations are kept (everything but ``RUNTIME_KEYS``);
+    no block reads as ``curation=none``."""
+    block = dict(cfg or {"name": "none"})
+    return {k: v for k, v in block.items() if k not in RUNTIME_KEYS}
+
+
+def check_same_settings(saved: Mapping | None, current: Mapping | None, where: str) -> None:
+    """Refuse to reuse a result made with other curation settings.
+
+    Raises:
+        CurationError: ``where`` (a dataset file or a run folder) was made with a ``curation`` block that differs from
+            the current one in a key that changes the choice. The message lists the keys.
+    """
+    old, new = settings(saved), settings(current)
+    changed = sorted(k for k in set(old) | set(new) if old.get(k) != new.get(k))
+    if changed:
+        raise CurationError(f"{where} was made with other curation settings ({', '.join(f'{k}: {old.get(k)!r} -> {new.get(k)!r}' for k in changed)}); "
+                            f"it is not reused. Rebuild it (overwrite=true) or write to another path")
+
+
+def torch_setup(device: str, threads: int | None):
+    """The torch device of a curator and its CPU thread limit: ``device`` ``auto`` is cuda when available, else cpu;
+    ``threads`` caps torch's intra-op threads (``curation.threads``; None leaves torch's default, every core of the
+    machine, which on a shared server takes far more cores than these small networks can use)."""
+    import torch
+
+    if threads is not None:
+        torch.set_num_threads(int(threads))
+    return torch.device(("cuda" if torch.cuda.is_available() else "cpu") if str(device) == "auto" else str(device))
+
+
 def curator_class(kind: str):
     """The class registered under ``curation.type``."""
     if kind not in CURATORS:
@@ -75,21 +113,31 @@ def curator_class(kind: str):
     return getattr(import_module(module), name)
 
 
-def build_curator(cfg: Mapping | None, *, seed: int) -> Curator | None:
+def enabled(cfg: Mapping | None) -> bool:
+    """True when the ``curation`` block chooses a curator (``enabled: true``); false is the uniform draw."""
+    return bool(dict(cfg or {}).get("enabled", False))
+
+
+def build_curator(cfg: Mapping | None, *, seed: int, context: Mapping | None = None) -> Curator | None:
     """The curator of a ``curation`` config block, or None when curation is off (``enabled: false``, the uniform draw).
-    ``seed`` is the dataset seed; a curator seeds every random choice from it."""
+    ``seed`` is the dataset seed; a curator seeds every random choice from it. ``context``: module docstring."""
     cfg = dict(cfg or {})
-    if not cfg.get("enabled", False):
+    if not enabled(cfg):
         return None
-    return curator_class(str(cfg.get("type"))).from_config(cfg, seed=int(seed))
+    if cfg.get("candidates") is None:
+        raise CurationError(f"curation {cfg.get('name')!r} needs curation.candidates (the size of the candidate set)")
+    return curator_class(str(cfg.get("type"))).from_config(cfg, seed=int(seed), context=dict(context or {}))
 
 
-def keep(scores: Scores, size: int, seed: int, rule: str) -> np.ndarray:
-    """Indices (ascending) of the ``size`` candidates the dataset keeps (module docstring, ``keep``).
+def keep(scores: Scores, size: int, seed: int, rule: str) -> tuple[np.ndarray, dict]:
+    """Indices (ascending) of exactly ``size`` candidates the dataset keeps, and what the record says about the choice
+    (module docstring, ``keep``): ``above_threshold`` (candidates above the curator's threshold, when it has one),
+    ``below_threshold_kept`` (kept candidates at or below it) and ``filled`` (the ``threshold`` rule had fewer than
+    ``size`` candidates above the threshold and filled the rest by score).
 
     Raises:
-        CurationError: unknown rule, non-finite scores, too few candidates, a ``threshold`` rule without a curator
-            threshold, or fewer than ``size`` candidates above the threshold.
+        CurationError: unknown rule, non-finite scores, too few candidates, or a ``threshold`` rule without a curator
+            threshold.
     """
     values = np.asarray(scores.values, dtype=float)
     if rule not in KEEP_RULES:
@@ -98,14 +146,19 @@ def keep(scores: Scores, size: int, seed: int, rule: str) -> np.ndarray:
         raise CurationError(f"{int(np.sum(~np.isfinite(values)))} of {len(values)} candidates have no finite score")
     if len(values) < size:
         raise CurationError(f"{len(values)} candidates, dataset needs {size}")
-    if rule == "top":
-        order = np.argsort(-values, kind="stable")                # ties: the earlier candidate
-        return np.sort(order[:size])
-    if scores.threshold is None:
+    order = np.argsort(-values, kind="stable")                    # ties: the earlier candidate
+    if rule == "threshold" and scores.threshold is None:
         raise CurationError("curation.keep.rule=threshold needs a curator that gives a threshold; this one does not")
-    above = np.flatnonzero(values > float(scores.threshold))
-    if len(above) < size:
-        raise CurationError(f"{len(above)} of {len(values)} candidates score above the threshold {scores.threshold:.4f}, "
-                            f"dataset needs {size}; raise curation.candidates or use curation.keep.rule=top")
-    rng = np.random.default_rng(int(seed))
-    return np.sort(rng.choice(above, size=size, replace=False))
+    info: dict = {}
+    above = None if scores.threshold is None else np.flatnonzero(values > float(scores.threshold))
+    if rule == "top" or len(above) < size:
+        kept = np.sort(order[:size])                              # top, or threshold with too few above: by score
+        info["filled"] = rule == "threshold"
+    else:
+        rng = np.random.default_rng(int(seed))
+        kept = np.sort(rng.choice(above, size=size, replace=False))
+        info["filled"] = False
+    if above is not None:
+        info["above_threshold"] = len(above)
+        info["below_threshold_kept"] = int(np.sum(values[kept] <= float(scores.threshold)))
+    return kept, info

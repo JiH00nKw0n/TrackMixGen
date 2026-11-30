@@ -48,13 +48,13 @@ from typing import TypedDict
 import h5py
 import numpy as np
 
-from tmg.config import dump_yaml, resolved
+from tmg.config import dump_yaml, load_plain, resolved
 from tmg.core.chunks import CHUNKS_DIR, POOL_DONE, chunk_is_done, read_json, write_json
-from tmg.core.layout import DATASET_SIDECAR, RESOLVED_CONFIG, indexed_keys, part_file, sidecar
+from tmg.core.layout import DATASET_SIDECAR, RESOLVED_CONFIG, dataset_name, indexed_keys, part_file, sidecar
 from tmg.core.provenance import write_provenance
 from tmg.core.records import IMAGES_FORMAT, LABELS_FORMAT, NPZ_FORMAT, RECORDS_DIR, read_attempts, record_file
 from tmg.core.rollouts import task_state_keys
-from tmg.data.curation import DemoTable, build_curator, keep
+from tmg.data.curation import CurationError, DemoTable, build_curator, check_same_settings, enabled, keep
 from tmg.data.images import camera_obs_key, resize_frames
 
 SIDECAR = DATASET_SIDECAR
@@ -178,31 +178,61 @@ def demo_table(cands: list[Candidate], layout: DemoLayout, state_keys: list[str]
     return DemoTable(states=states, actions=actions, state_keys=list(state_keys))
 
 
+def base_dataset_path(plain: dict) -> str:
+    """The uncurated dataset of a curation's candidate set: ``curation.base_dataset`` when given, else the file of
+    ``size=<curation.candidates>`` and the same seed next to ``output``. A base policy whose rollouts a curator reads
+    (Demo-SCORE) must have been trained on it."""
+    curation = plain["curation"]
+    if curation.get("base_dataset"):
+        return str(curation["base_dataset"])
+    return str(Path(plain["output"]).parent / dataset_name(int(curation["candidates"]), int(plain["seed"])))
+
+
 def choose(cands: list[Candidate], plain: dict, layout: DemoLayout) -> tuple[list[Candidate], dict | None]:
     """The candidates the dataset keeps and, with a curation, its record for the sidecar.
 
     ``curation`` off: ``select`` (the uniform draw), record None. Otherwise (``tmg.data.curation``): the candidate set is
-    the uniform draw of ``curation.candidates`` successes with the dataset seed (null: all), the curator scores it from
-    the task's ``curation.state_groups`` keys and the actions, and ``curation.keep.rule`` picks ``size`` of them.
+    the uniform draw of ``curation.candidates`` successes with the dataset seed, the curator scores it from the task's
+    ``curation.state_groups`` keys and the actions, and ``curation.keep.rule`` picks exactly ``size`` of them. A
+    ``threshold`` rule that had to fill the dataset from below the curator's threshold prints a warning and marks the
+    record ``filled``.
     """
     size, seed = int(plain["size"]), int(plain["seed"])
     curation = dict(plain.get("curation") or {})
-    curator = build_curator(curation, seed=seed)
-    if curator is None:
+    if not enabled(curation):
         return select(cands, size, seed), None
-    wanted = curation.get("candidates")
-    considered = select(cands, len(cands) if wanted is None else int(wanted), seed)
-    if len(considered) <= size:
-        raise DatasetError(f"curation {curation.get('name')!r}: {len(considered)} candidates for a dataset of {size}; the "
-                           f"candidate set must be larger than the dataset (curation.candidates)")
+    if curation.get("candidates") is None:
+        raise DatasetError(f"curation {curation.get('name')!r} needs curation.candidates (the size of the candidate set)")
+    wanted = int(curation["candidates"])
+    if wanted <= size or wanted > len(cands):
+        raise DatasetError(f"curation {curation.get('name')!r}: curation.candidates={wanted} must be larger than the dataset "
+                           f"size {size} and at most the {len(cands)} successes of the pool")
+    curator = build_curator(curation, seed=seed, context={"base_dataset": base_dataset_path(plain)})
+    considered = select(cands, wanted, seed)
     scores = curator.scores(demo_table(considered, layout, task_state_keys(plain["task"], curation.get("state_groups"))))
     rule = str((curation.get("keep") or {}).get("rule"))
-    kept = keep(scores, size, seed, rule)
+    kept, info = keep(scores, size, seed, rule)
+    if info.get("below_threshold_kept"):
+        print(f"[tmg] WARNING curation {curation.get('name')!r}: {info['above_threshold']} of {len(considered)} candidates "
+              f"score above the curator's threshold, the dataset needs {size}; {info['below_threshold_kept']} kept "
+              f"demonstrations are at or below the threshold (rule {rule!r})", flush=True)
     record = {"name": curation.get("name"), **curator.describe(), "keep": rule, "candidates": len(considered),
-              "threshold": scores.threshold, **scores.about,
+              "threshold": scores.threshold, **info, **scores.about,
               "scores": [{"chunk": c["chunk"], "attempt": c["attempt"], "score": round(float(v), 6)}
                          for c, v in zip(considered, scores.values)]}
-    return [considered[i] for i in kept], record
+    return [considered[int(i)] for i in kept], record
+
+
+def check_reuse(output: Path, plain: dict) -> None:
+    """An existing dataset file is kept only when it was made with the current curation settings
+    (``tmg.data.curation.check_same_settings`` against the file's ``resolved_config.yaml`` sidecar; a file without that
+    sidecar counts as uncurated)."""
+    saved = sidecar(output, RESOLVED_CONFIG)
+    try:
+        check_same_settings(load_plain(saved).get("curation") if saved.exists() else None, plain.get("curation"),
+                            f"dataset {output}")
+    except CurationError as error:
+        raise DatasetError(str(error)) from error
 
 
 def _subtask_of_step(z) -> np.ndarray:
@@ -408,9 +438,13 @@ def build_dataset(cfg) -> dict:
     pool, output = Path(plain["pool"]), Path(plain["output"])
     summary_path = sidecar(output, SIDECAR)
     if output.exists() and not plain.get("overwrite", False):
+        check_reuse(output, plain)
         print(f"[tmg] dataset exists, keeping it: {output}")
         return read_json(summary_path) if summary_path.exists() else {"path": str(output)}
     if (plain.get("generation") or {}).get("hub"):
+        if enabled(plain.get("curation")):
+            raise DatasetError(f"generation {plain['generation']['name']!r} downloads a published dataset file; a curation "
+                               f"({plain['curation'].get('name')!r}) needs a pool to choose from. Use curation=none")
         return fetch_hub_dataset(plain, output)
     if not (pool / POOL_DONE).exists():
         raise DatasetError(f"pool {pool} is not finished (no {POOL_DONE}); finished chunks would be used only partially")

@@ -19,7 +19,9 @@
 # Variables: CLUSTER (aws), GENERATOR (dexmimicgen), IMAGE (isaaclab-dex), GENERATION (pool_isaac), GPUS ("0 1 2 3"),
 #   TASKS ("microwave bottle_door pick_place"), SEEDS ("202601 202602 202603"), SIZE (1000), PER_GPU (2),
 #   PER_GPU_DURING_GEN (1), DP_ONLY_DURING_GEN (1), GEN_PATTERN ("run_dex_generation_multigpu[.]sh"), MIN_FREE_GB (40),
-#   VAL_PARALLEL (1), TEST_SHARDS (2), PORT_BASE (8800), DP_OVERRIDES ("training.amp=true"), BC_OVERRIDES (""), GPU_WAIT ("").
+#   VAL_PARALLEL (1), TEST_SHARDS (2), PORT_BASE (8800), DP_OVERRIDES ("training.amp=true"), BC_OVERRIDES (""), GPU_WAIT (""),
+#   SELECTION (official), METHOD (none), and for a curated dataset CURATION, CANDIDATES, CURATION_TAG
+#   (scripts/task_policy_pipeline.sh; e.g. METHOD=mininter, or CURATION=deminf CANDIDATES=1400 CURATION_TAG=_deminf_c1400).
 set -uo pipefail
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 CLUSTER=${CLUSTER:-aws}; GPUS=${GPUS:-"0 1 2 3"}; TASKS=${TASKS:-"microwave bottle_door pick_place"}
@@ -28,15 +30,17 @@ GEN_PATTERN=${GEN_PATTERN:-"run_dex_generation_multigpu[.]sh"}; DP_ONLY_DURING_G
 SEEDS=${SEEDS:-"202601 202602 202603"}; SIZE=${SIZE:-1000}; PER_GPU=${PER_GPU:-2}; PER_GPU_DURING_GEN=${PER_GPU_DURING_GEN:-1}
 MIN_FREE_GB=${MIN_FREE_GB:-40}; VAL_PARALLEL=${VAL_PARALLEL:-1}; TEST_SHARDS=${TEST_SHARDS:-2}; PORT_BASE=${PORT_BASE:-8800}
 DP_OVERRIDES=${DP_OVERRIDES-"training.amp=true"}; BC_OVERRIDES=${BC_OVERRIDES-""}
-SCENE=ours; SELECTION=official; METHOD=none; OBSERVATION=image
+SCENE=ours; SELECTION=${SELECTION:-official}; METHOD=${METHOD:-none}; OBSERVATION=image
+CURATION=${CURATION:-none}; CANDIDATES=${CANDIDATES:-}; CURATION_TAG=${CURATION_TAG:-}
 DATA_ROOT=$(make -s -C "$REPO" print-data-root CLUSTER="$CLUSTER")
-LOG=$DATA_ROOT/logs/${GEN}_policies; mkdir -p "$LOG"
+SUFFIX=$CURATION_TAG; [ "$METHOD" = none ] || SUFFIX=_$METHOD$SUFFIX      # the baseline keeps its log folder name
+LOG=$DATA_ROOT/logs/${GEN}_policies$SUFFIX; mkdir -p "$LOG"
 log() { echo "[driver $(date -u '+%F %T')] $*" | tee -a "$LOG/driver.log"; }
-dataset_of() { echo "$DATA_ROOT/datasets/$GEN/$1/$SCENE/$SELECTION/$METHOD/$GENERATION/$OBSERVATION/n${SIZE}_seed0.hdf5"; }
+dataset_of() { echo "$DATA_ROOT/datasets/$GEN/$1/$SCENE/$SELECTION/$METHOD/$GENERATION/$OBSERVATION/n${SIZE}_seed0$CURATION_TAG.hdf5"; }
 resets_of() {   # robosuite resets store states (.hdf5); the Isaac Lab ones are a seed list (.json)
   local f=$DATA_ROOT/resets/$GEN/$1/$SCENE/val25_test300_seed202600
   [ -f "$f.hdf5" ] && echo "$f.hdf5" || echo "$f.json"; }
-run_of() { echo "$DATA_ROOT/runs/$GEN/$1/$SCENE/$SELECTION/$METHOD/$GENERATION/$OBSERVATION/$2/seed$3"; }
+run_of() { echo "$DATA_ROOT/runs/$GEN/$1/$SCENE/$SELECTION/$METHOD/$GENERATION/$OBSERVATION/$2$CURATION_TAG/seed$3"; }
 gen_running() { pgrep -f "$GEN_PATTERN" > /dev/null; }
 gpu_ready() {   # GPU_WAIT entries "gpu:file:text": that GPU only once the file holds the text
   local e g f txt
@@ -58,7 +62,7 @@ start_job() {   # index gpu
   log "[$t $p seed $s] start on GPU $g (ports $((PORT_BASE + 40 * k))..$((PORT_BASE + 40 * k + 39)), skip train $skip, overrides '$overrides')"
   CLUSTER=$CLUSTER GPU=$g ISAAC_GPU=$g GENERATOR=$GEN IMAGE=$IMAGE SCENE=$SCENE SELECTION=$SELECTION METHOD=$METHOD \
     GENERATION=$GENERATION OBSERVATION=$OBSERVATION POLICY=$p SEED=$s SIZE=$SIZE VAL_PARALLEL=$VAL_PARALLEL TEST_SHARDS=$TEST_SHARDS \
-    SKIP_TRAIN=$skip TRAIN_OVERRIDES="$overrides" EXTRA="" \
+    SKIP_TRAIN=$skip TRAIN_OVERRIDES="$overrides" EXTRA="" CURATION=$CURATION CANDIDATES=$CANDIDATES CURATION_TAG=$CURATION_TAG \
     "$REPO/scripts/task_policy_pipeline.sh" $t $((PORT_BASE + 40 * k)) > "${LOGF[$k]}" 2>&1 &
   PID_GPU[$!]=$g; PID_JOB[$!]=$k; STARTED[$k]=1
 }

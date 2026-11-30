@@ -65,6 +65,9 @@ class MixedSegment:
     targets: np.ndarray
     gripper: np.ndarray
     record: dict                                   # written to the attempt record (mixed, donor, ...)
+    source: int | None = None                      # the one source the segment is taken from when the mixer replaces the
+                                                   # generator's pick by another whole source (the attempt record's
+                                                   # src_demo_inds then lists it); None: the generator's pick stands
 
 
 class SegmentMixer(Protocol):
@@ -90,6 +93,19 @@ class Method:
     def is_identity(self) -> bool:
         """True when the method changes nothing (no mixer, executed labels)."""
         return self.mixer is None and self.labels == "executed"
+
+
+def check_plan_support(method: Method, *, provides_plan: bool, runtime: str) -> None:
+    """Called when a generator runtime is built. A mixer that decides once per attempt (``wants_plan``) needs a runtime
+    that fills ``MixContext.plan`` on the first subtask (``provides_plan``).
+
+    Raises:
+        ValueError: the method's mixer wants the attempt plan and ``runtime`` does not provide it. Raised before any
+            attempt starts, so a chunk never runs with a mixer the generator cannot serve.
+    """
+    if method.mixer is not None and getattr(method.mixer, "wants_plan", False) and not provides_plan:
+        raise ValueError(f"method {method.name!r}: its mixer decides once per attempt from the attempt plan "
+                         f"(MixContext.plan), which {runtime} does not provide")
 
 
 class MixerType(Protocol):

@@ -23,8 +23,13 @@ no random draw.
 
 A rule that decides once per attempt reads ``MixContext.plan`` (``tmg.generation.method.interfaces.AttemptPlan``), which
 a generator runtime fills on the first subtask for mixers with ``wants_plan``. MimicGen's runtime does. A runtime that
-does not (SoftMimicGen, DexMimicGen) gets an error that says so, and CP-Gen, which re-solves constraints and plans the
-free-space motion between them instead of interpolating, has no interpolation for this rule to minimize.
+does not (SoftMimicGen, DexMimicGen, CP-Gen) refuses the method when it is built
+(``tmg.generation.method.interfaces.check_plan_support``), before any attempt runs. CP-Gen re-solves constraints and
+plans the free-space motion between them instead of interpolating, so Eq. 4 has no interpolation to measure there; a
+CP-Gen rule would be another class of ``RULES`` over another plan (``docs/BASELINES.md``, section 5).
+
+The attempt record's ``src_demo_inds`` lists the source every subtask was replayed from, so with this mixer the chosen
+source; the generator's own picks stay in ``selected_src_demo_inds`` and in each subtask's ``src_demo_ind``.
 
 Adding a rule: a class with ``from_config(cfg)``, ``choose(plan) -> (source index, record dict)`` and ``describe()``,
 registered in ``RULES``, plus a method file that names it under its own ``name``.
@@ -138,12 +143,6 @@ class SourceSelectMixer:
         """Called by the runtime when an attempt starts: the next first subtask chooses anew."""
         self._chosen, self._about = None, {}
 
-    def decide(self, *_args, **_kwargs):
-        """CP-Gen's entry point (``tmg.generation.generators.cpgen.mixing.decide``). CP-Gen re-solves constraints and
-        plans the motion between them, so it has no interpolation segments and no attempt plan for these rules."""
-        raise NotImplementedError("mixing.type=source_select is not available for CP-Gen: it selects by the interpolation "
-                                  "between replayed segments, and CP-Gen plans those motions instead of interpolating")
-
     def _choose(self, context: MixContext) -> None:
         if context.plan is None:
             raise RuntimeError("mixing.type=source_select needs the attempt plan (MixContext.plan) on the first subtask; "
@@ -164,7 +163,8 @@ class SourceSelectMixer:
                   "mixed": chosen != primary, **self.rule.describe(), **self._about}
         self.calls += 1
         if chosen == primary:
-            return MixedSegment(context.primary_eef_start, context.primary_targets, context.primary_gripper, record)
+            return MixedSegment(context.primary_eef_start, context.primary_targets, context.primary_gripper, record,
+                                source=chosen)
         eef, targets, gripper = context.src_segments[chosen]
         eef, targets = np.asarray(eef, dtype=float), np.asarray(targets, dtype=float)
         if context.has_reference_object:
@@ -173,4 +173,4 @@ class SourceSelectMixer:
             frame = (np.asarray(context.src_object_poses[primary], dtype=float)
                      @ invert(np.asarray(context.src_object_poses[chosen], dtype=float)))
             eef, targets = frame @ eef, transform_all(frame, targets)
-        return MixedSegment(eef, targets, np.asarray(gripper), record)
+        return MixedSegment(eef, targets, np.asarray(gripper), record, source=chosen)

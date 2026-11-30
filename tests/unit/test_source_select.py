@@ -9,7 +9,7 @@ import yaml
 from tmg.config import CONFIGS_ROOT
 from tmg.core.poses import invert
 from tmg.generation.generators.mimicgen.runtime import MimicGenRuntime
-from tmg.generation.method.interfaces import AttemptPlan, MixContext, build_method
+from tmg.generation.method.interfaces import AttemptPlan, Method, MixContext, build_method, check_plan_support
 from tmg.generation.method.source_select import (
     RULES,
     MinInterpolation,
@@ -142,8 +142,28 @@ def test_mixer_errors_name_what_is_missing():
         mixer.mix(context(plan, 0, 0, with_plan=False))
     with pytest.raises(RuntimeError, match="reached subtask 1 without a choice"):
         mixer.mix(context(plan, 1, 0))
-    with pytest.raises(NotImplementedError, match="not available for CP-Gen"):
-        mixer.decide(0, 0, None, None, [])
+
+
+def test_a_runtime_without_the_attempt_plan_refuses_the_method_when_it_is_built():
+    cfg = yaml.safe_load((Path(CONFIGS_ROOT) / "experiment" / "method" / "mininter.yaml").read_text())
+    method = build_method(cfg, chunk_seed=0)
+    check_plan_support(method, provides_plan=True, runtime="the MimicGen runtime")
+    check_plan_support(Method(name="none", mixer=None), provides_plan=False, runtime="the CP-Gen runtime")
+    with pytest.raises(ValueError, match="method 'mininter': .* which the CP-Gen runtime does not provide"):
+        check_plan_support(method, provides_plan=False, runtime="the CP-Gen runtime")
+    assert MimicGenRuntime.provides_plan is True
+
+
+def test_the_attempt_record_lists_the_sources_the_mixer_replayed():
+    plan = two_subtask_plan()
+    mixer = SourceSelectMixer(MinInterpolation(0.5))
+    mixer.begin_attempt()
+    assert [mixer.mix(context(plan, k, 2 * k)).source for k in range(2)] == [1, 1]   # the generator picked 0, then 2
+    runtime = MimicGenRuntime(Method(name="mininter", mixer=mixer), 0, None)
+    runtime.begin_attempt(SimpleNamespace())
+    assert runtime.replayed_sources([0, 2]) == [0, 2] and "selected_src_demo_inds" not in runtime.rec.extra
+    runtime._replaced = {0: 1, 1: 1}
+    assert runtime.replayed_sources([0, 2]) == [1, 1] and runtime.rec.extra["selected_src_demo_inds"] == [0, 2]
 
 
 def test_the_mininter_method_file_builds_the_mixer_with_the_papers_weight():
