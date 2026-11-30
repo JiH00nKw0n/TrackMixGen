@@ -8,12 +8,13 @@
 #   with the vision encoder and the language model trained there is no reason to hold the projector between them fixed.
 # - optimizer: AdamW, lr 5e-5 (decision 2026-12-01; LeRobot's and openpi's preset is 2.5e-5), betas (0.9, 0.95),
 #   eps 1e-8, weight decay 0.01.
-# - learning-rate schedule (decision 2026-12-01), LeRobot's CosineDecayWithWarmupSchedulerConfig: 3,000 linear warmup
-#   updates (a tenth of the budget) to 5e-5, then the cosine from 5e-5 at update 0 to 1e-6 at update 30,000. LeRobot
-#   runs the cosine over all 30,000 updates, not over the 27,000 after the warmup, so the rate steps from 5.0e-5 to
-#   4.88e-5 at update 3,000, is 2.55e-5 at 15,000 and 1e-6 at 30,000.
-#   scheduler_decay_steps must equal the training budget: LeRobot shrinks warmup AND decay by updates/decay_steps when
-#   the budget is shorter (20,000 updates under 30,000 decay steps would turn the 3,000 warmup updates into 2,000).
+# - learning-rate schedule (decision 2026-12-01), `schedule: warmup_then_cosine` (tmg.policy.schedules, openpi's
+#   CosineDecaySchedule = optax.warmup_cosine_decay_schedule): 3,000 linear warmup updates (a tenth of the budget) from
+#   5e-5/3001 to 5e-5, then half a cosine over the remaining 27,000 updates to 1e-6 at update 30,000 (2.55e-5 at
+#   16,500). LeRobot's own scheduler (`schedule: preset`) is not used: it counts the cosine from update 0, which drops
+#   the rate from 5.0e-5 to 4.88e-5 at the end of the warmup, and it rescales the warmup and the decay when the budget
+#   is shorter than scheduler_decay_steps. scheduler_decay_steps is the update at which the rate reaches
+#   scheduler_decay_lr and must equal the training budget.
 # - gradient-norm clip 1.0, batch 16, 30,000 updates (decision 2026-11-30; 20,000 before), final checkpoint: configs/experiment/training/default.yaml
 #   (by_policy.pi05). Tested on all 300 test scenes like the other policies (configs/experiment/evaluation/default.yaml;
 #   100 until 2026-11-29).
@@ -50,7 +51,7 @@ params:
   freeze_vision_encoder: false
   train_expert_only: false
   scheduler_warmup_steps: 3000   # a tenth of the training budget
-  scheduler_decay_steps: 30000   # = training.by_policy.pi05.image.updates
+  scheduler_decay_steps: 30000   # update at which the rate reaches scheduler_decay_lr; = training.by_policy.pi05.image.updates
   scheduler_decay_lr: 1.0e-6
   optimizer_lr: 5.0e-5
   optimizer_betas: [0.9, 0.95]
@@ -63,6 +64,8 @@ params:
 # model.time_mlp_in., model.time_mlp_out., model.paligemma_with_expert.paligemma.model.multi_modal_projector.,
 # model.paligemma_with_expert.paligemma.lm_head.
 freeze: []
+schedule: warmup_then_cosine      # preset (the LeRobot config's scheduler) | a name of tmg.policy.schedules.SCHEDULES;
+                                  # the numbers are params.scheduler_* and params.optimizer_lr
 by_observation:
   image: {}
   low_dim: null                  # π0.5 is a vision-language policy; observation=low_dim is an error

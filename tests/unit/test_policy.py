@@ -400,10 +400,33 @@ def test_uses_pipeline_only_for_pi0_and_pi05():
         policy_spec("unknown")
 
 
-def test_pi05_recipe_starts_from_the_base_weights_and_spans_the_training_budget(tmp_path, monkeypatch):
+def test_warmup_then_cosine_is_the_openpi_schedule():
+    """Linear warmup to the peak, then half a cosine over the REMAINING updates (optax.warmup_cosine_decay_schedule):
+    no step at the end of the warmup, the midpoint of the decay halfway between peak and end."""
+    from tmg.policy.schedules import SCHEDULES, WarmupThenCosine, warmup_then_cosine
+
+    def rate(update):
+        return warmup_then_cosine(update, warmup=3000, decay=30000, peak=5.0e-5, end=1.0e-6)
+
+    assert rate(0) == pytest.approx(5.0e-5 / 3001)
+    assert rate(2999) == pytest.approx(5.0e-5 / 3001 + (5.0e-5 - 5.0e-5 / 3001) * 2999 / 3000) and rate(2999) < 5.0e-5
+    assert rate(3000) == pytest.approx(5.0e-5, rel=1e-12)
+    assert rate(3001) == pytest.approx(5.0e-5, rel=1e-7) and rate(3001) < rate(3000)       # no step after the warmup
+    assert rate(16500) == pytest.approx(2.55e-5, rel=1e-9)                                  # half of the 27,000 decay updates
+    assert rate(30000) == pytest.approx(1.0e-6, rel=1e-9) and rate(40000) == pytest.approx(1.0e-6, rel=1e-9)
+    assert all(rate(u) < rate(u + 1) for u in range(0, 3000, 100)) and all(rate(u) > rate(u + 1) for u in range(3000, 30000, 100))
+    assert SCHEDULES == {"warmup_then_cosine": WarmupThenCosine}
+    for bad in ({"num_warmup_steps": 30000, "num_decay_steps": 30000}, {"num_warmup_steps": -1, "num_decay_steps": 10}):
+        with pytest.raises(ValueError, match="warmup"):
+            WarmupThenCosine(peak_lr=1e-4, decay_lr=1e-6, **bad)
+    with pytest.raises(ValueError, match="peak_lr"):
+        WarmupThenCosine(num_warmup_steps=1, num_decay_steps=2, peak_lr=0.0, decay_lr=0.0)
+
+
+def test_pi05_recipe_starts_from_the_base_weights_and_its_schedule_ends_with_the_budget(tmp_path, monkeypatch):
     """The π0.5 recipe of 2026-12-01 as the train command resolves it: pi05_base, 10 predicted actions with 5 executed,
-    and a schedule (3,000 warmup updates to 5e-5, cosine to 1e-6) whose length is the update budget, so LeRobot does
-    not rescale it."""
+    3,000 warmup updates to 5e-5 and then the cosine to 1e-6 at the last of the 30,000 updates, as the training loop
+    builds it (``build_scheduler``) and steps it."""
     from tmg.config import compose, resolved
 
     monkeypatch.setenv("TMG_DATA_ROOT", str(tmp_path))
@@ -412,6 +435,7 @@ def test_pi05_recipe_starts_from_the_base_weights_and_spans_the_training_budget(
     policy, params = train["policy"], train["policy"]["params"]
     budget = train["training"]["by_policy"]["pi05"]["image"]
     assert policy["pretrained_path"] == "lerobot/pi05_base" and policy["ema"] is False and policy["freeze"] == []
+    assert policy["schedule"] == "warmup_then_cosine"
     assert (params["chunk_size"], params["n_action_steps"], params["empty_cameras"]) == (10, 5, 1)
     assert (params["optimizer_lr"], params["scheduler_decay_lr"]) == (5.0e-5, 1.0e-6)
     assert params["scheduler_decay_steps"] == budget["updates"] == 30000 and budget["batch_size"] == 16
@@ -422,17 +446,33 @@ def test_pi05_recipe_starts_from_the_base_weights_and_spans_the_training_budget(
     import torch
     from lerobot.policies.pi05.configuration_pi05 import PI05Config
 
+    from tmg.policy.lerobot_policies import build_scheduler
+
     config = PI05Config(**{k: tuple(v) if k == "optimizer_betas" else v for k, v in params.items()})
-    optimizer = torch.optim.AdamW([torch.nn.Parameter(torch.zeros(1))], lr=config.optimizer_lr)
-    scheduler = config.get_scheduler_preset().build(optimizer, budget["updates"])
-    rates = {}
-    for update in range(1, budget["updates"] + 1):
-        optimizer.step()
-        scheduler.step()
-        rates[update] = scheduler.get_last_lr()[0]
-    assert max(rates.values()) == pytest.approx(5.0e-5, rel=1e-3) and rates[2999] == pytest.approx(5.0e-5, rel=1e-3)
-    assert rates[3000] == pytest.approx(4.88e-5, rel=1e-3)      # LeRobot's cosine counts from update 0
-    assert rates[15000] == pytest.approx(2.55e-5, rel=1e-3) and rates[30000] == pytest.approx(1.0e-6, rel=1e-6)
+
+    def rates(policy_cfg, updates=budget["updates"]):
+        """The rate the loop logs after every update: optimizer.param_groups[0]["lr"] once the scheduler has stepped."""
+        optimizer = torch.optim.AdamW([torch.nn.Parameter(torch.zeros(1))], lr=config.optimizer_lr)
+        scheduler = build_scheduler(policy_cfg, config, optimizer, updates)
+        out = {0: optimizer.param_groups[0]["lr"]}
+        for update in range(1, updates + 1):
+            optimizer.step()
+            scheduler.step()
+            out[update] = optimizer.param_groups[0]["lr"]
+        return out
+
+    ours = rates(policy)
+    assert ours[0] == pytest.approx(5.0e-5 / 3001) and ours[2999] == pytest.approx(4.99833e-5, rel=1e-5)
+    assert ours[3000] == pytest.approx(5.0e-5, rel=1e-9) == max(ours.values())
+    assert ours[3001] == pytest.approx(5.0e-5, rel=1e-7) and ours[3001] < ours[3000]
+    assert ours[16500] == pytest.approx(2.55e-5, rel=1e-9) and ours[30000] == pytest.approx(1.0e-6, rel=1e-9)
+    # a shorter training walks the same schedule and stops part-way (LeRobot's preset would rescale it)
+    assert rates(policy, updates=300)[300] == pytest.approx(ours[300], rel=1e-12)
+    # `schedule: preset` is LeRobot's scheduler, whose cosine counts from update 0: a step at the end of the warmup
+    preset = rates({**policy, "schedule": "preset"})
+    assert preset[2999] == pytest.approx(5.0e-5, rel=1e-3) and preset[3000] == pytest.approx(4.88e-5, rel=1e-3)
+    with pytest.raises(ValueError, match="unknown schedule"):
+        build_scheduler({**policy, "schedule": "linear"}, config, torch.optim.AdamW([torch.nn.Parameter(torch.zeros(1))]), 10)
 
 
 def test_policy_setting_prefers_the_policy_block():

@@ -9,6 +9,7 @@
 - ``normalize.py``: per-key normalization (identity, mean/std, min/max) applied before ``forward`` and
   ``select_action``, with the statistics saved next to every checkpoint.
 - ``ema.py``: exponential moving average of the weights (Diffusion Policy evaluates the EMA copy).
+- ``schedules.py``: learning-rate schedules of our own (π0.5: linear warmup, then the cosine, as openpi).
 - ``trainer.py``: the one training loop (update budget, epochs of 500 updates, periodic checkpoints with
   rollout validation, gradient-norm clipping and logging, resume, checkpoint selection).
 - ``server.py``: websocket + msgpack policy server that the evaluation loop in the simulator image calls.

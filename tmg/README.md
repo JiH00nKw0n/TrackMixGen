@@ -88,6 +88,7 @@ See `tmg/generation/method/README.md`: the hook interface, the current values, a
 | `bc_rnn.py`, `nets.py` | BC-RNN in LeRobot's `PreTrainedPolicy` format (robomimic `BC_RNN_GMM` port: image encoders, LSTM, Gaussian mixture head; low-dim form without encoders). |
 | `normalize.py`, `io.py` | Per-key normalization outside the policies (`Normalizer`) and the `PolicyIO` that prepares batches and post-processes actions: our normalizer for BC-RNN and Diffusion Policy, LeRobot's processor pipelines for π0 and π0.5. |
 | `ema.py` | Exponential moving average of the weights (Diffusion Policy evaluates the EMA copy). |
+| `schedules.py` | Learning-rate schedules of our own, picked by a policy config's `schedule` (π0.5: `warmup_then_cosine`, openpi's schedule; `preset` is the LeRobot config's). |
 | `trainer.py` | `tmg train`: the one loop for every policy (budget per policy and observation, gradient clip, checkpoints with resume, validation command hook) and `tmg select_checkpoint` (`select_checkpoint_cmd`). |
 | `server.py` | `tmg serve`: websocket server around one checkpoint (`info`, `reset`, `act`). |
 

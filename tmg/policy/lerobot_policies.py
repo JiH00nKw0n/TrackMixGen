@@ -274,6 +274,31 @@ def build_optimizer(name: str, config, policy):
                              weight_decay=preset.weight_decay)
 
 
+def build_scheduler(policy_cfg: dict, config, optimizer, updates: int):
+    """The learning-rate scheduler of a policy, or None when it has none (BC-RNN).
+
+    ``policy_cfg['schedule']`` names it: ``preset`` (the default) is the scheduler of the LeRobot config
+    (``config.get_scheduler_preset()``); a name of ``tmg.policy.schedules.SCHEDULES`` (``warmup_then_cosine``) builds that
+    class from the preset's numbers (warmup and decay updates, peak and final rate: the config's ``scheduler_*`` and
+    ``optimizer_lr`` values), so the policy config states them once.
+
+    Raises:
+        ValueError: an unknown schedule name, or a named schedule for a config without a scheduler preset.
+    """
+    from tmg.policy.schedules import SCHEDULES
+
+    preset = config.get_scheduler_preset()
+    name = str(policy_cfg.get("schedule") or "preset")
+    if name == "preset":
+        return preset.build(optimizer, updates) if preset is not None else None
+    if name not in SCHEDULES:
+        raise ValueError(f"unknown schedule {name!r} of policy {policy_cfg.get('name')!r}; known: preset, {', '.join(SCHEDULES)}")
+    if preset is None:
+        raise ValueError(f"schedule {name!r} takes its numbers from the scheduler preset, which policy {policy_cfg.get('name')!r} has not")
+    return SCHEDULES[name](num_warmup_steps=int(preset.num_warmup_steps), num_decay_steps=int(preset.num_decay_steps),
+                           peak_lr=float(preset.peak_lr), decay_lr=float(preset.decay_lr)).build(optimizer, updates)
+
+
 def normalization_modes(config: PreTrainedConfig) -> dict[str, str]:
     """``{"VISUAL"|"STATE"|"ENV"|"ACTION": "identity"|"mean_std"|"min_max"}`` from a LeRobot config's mapping
     (``ENV``, the object state, falls back to the ``STATE`` mode in ``tmg.policy.normalize`` when the mapping has none)."""
