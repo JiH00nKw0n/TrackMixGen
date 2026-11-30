@@ -83,7 +83,14 @@ MimicGen Stack Three 풀은 어느 서버에도 없었다.
 `ours`는 우리 규칙(MimicGen은 하위작업별 무작위, CP-Gen은 원본 전부. CP-Gen 쪽은 시범별 제약 구간이 생기기 전까지 오류를 낸다)이다. 어느 풀
 설정(영상, 저차원, 순위, 시험용)과도 조합할 수 있고 기본값은 `official`이다. 풀·데이터셋·실행 폴더는 장면 다음에 선택 규칙 이름이 들어간다
 (`pools/<생성기>/<과제>/<장면>/<선택 규칙>/<방법>/<생성 설정>`). 2026-10에 만든 MimicGen 풀(순위 풀, 저차원 탐색 풀)은 모두 `ours` 규칙이고
-그 폴더로 옮겼으며, Isaac Lab과 CP-Gen 풀은 `official` 폴더로 옮겼다. 둘째 작업(공식 값으로 기준 풀 생성)은 MimicGen 기준선 실행
+그 폴더로 옮겼으며, Isaac Lab과 CP-Gen 풀은 `official` 폴더로 옮겼다. 2026-11-30에 셋째 규칙 `nearest`를 더했다. MimicGen의
+`nearest_neighbor_object`(`nn_k: 3`)를 모든 하위작업에 적어 넣은 규칙으로, 원본을 시도마다 한 번 고르는지 하위작업마다 다시 고르는지는
+과제의 공식 값을 따른다(Square는 한 번, Stack Three는 하위작업마다). 그래서 Square와 Stack Three에서는 `official`과 같은 원본을
+고른다. 거리는 MimicGen `NearestNeighborObjectStrategy`의 값으로, 하위작업 기준 물체의 현재 자세와 각 원본 구간 첫 걸음의 자세 사이
+위치 거리(m)와 회전각(rad)을 가중치 1씩으로 더한 것이다. SkillMix에서 선택된 원본은 혼합의 기준 원본(호환 원본을 정하고 결과를 그
+원본의 좌표로 표현한다)이므로, 기준 원본을 무작위로 뽑은 풀(`ours`)에 맞춘 규칙 파일을 쓰지 않도록 `nearest`는 자기 규칙 파일
+(`coefficients/nearest/<과제>.yaml`, 선택 설정의 `coefficients`)을 갖고 `make coefficients SELECTION=nearest`가 같은 규칙의 unmix·randmix
+풀로 맞춘다. `official`은 지금까지처럼 `ours`의 규칙 파일을 읽는다(`fit_selection: ours`). 둘째 작업(공식 값으로 기준 풀 생성)은 MimicGen 기준선 실행
 (`scripts/run_mimicgen_baseline.sh`, 기본 `SELECTION=official`)이 한다.
 
 선택 규칙을 `official`로 두어도 MimicGen 생성 설정 전체가 공식 값이 되지는 않는다. `config_builder.py`는 모든 풀에 생성

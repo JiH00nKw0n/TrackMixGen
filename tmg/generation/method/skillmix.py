@@ -2,7 +2,8 @@
 that maximize the task success predicted by a mixed-effects logistic model of the mixing weights.
 
 The model (fitted by ``tmg fit_coefficients``, one block per subtask k in the rule file
-``configs/experiment/generator/<generator>/coefficients/<task>.yaml``, ``mixing.coefficients``):
+``configs/experiment/generator/<generator>/coefficients/[<folder>/]<task>.yaml``, ``mixing.coefficients``; the
+source-selection rule names the file, ``selection.coefficients``, because the selected source anchors the mix):
 
     P(task succeeds | reached k, weights w) = sigmoid( c0 + sum_j w_j s_j + d * H(w) ),   s_j = a_j + g . phi_j
 
@@ -138,19 +139,20 @@ class SkillMixRule:
 
 
 def rule_path(name: str, root: Path | None = None) -> Path:
-    """``configs/experiment/generator/<generator>/coefficients/<task>.yaml`` for a ``<generator>/<task>`` name."""
-    generator, _, task = str(name).partition("/")
-    if not task:
-        raise ValueError(f"rule name must be <generator>/<task>, got {name!r}")
-    return generator_config_dir(generator, root) / COEFFICIENTS_DIR / f"{task}.yaml"
+    """``configs/experiment/generator/<generator>/coefficients/[<folder>/]<task>.yaml`` for a ``<generator>/<task>`` or
+    ``<generator>/<folder>/<task>`` name (``<folder>``: the rule files fitted for one source-selection rule)."""
+    generator, *below = str(name).split("/")
+    if len(below) not in (1, 2) or not all([generator, *below]):
+        raise ValueError(f"rule name must be <generator>/<task> or <generator>/<folder>/<task>, got {name!r}")
+    return generator_config_dir(generator, root).joinpath(COEFFICIENTS_DIR, *below[:-1], f"{below[-1]}.yaml")
 
 
 def load_rule(name: str, root: Path | None = None) -> SkillMixRule:
-    """Read a rule file by its ``<generator>/<task>`` name (or a path ending in .yaml)."""
+    """Read a rule file by its name (``rule_path``) or by a path ending in .yaml."""
     path = Path(name) if str(name).endswith(".yaml") else rule_path(name, root)
     if not path.exists():
         raise FileNotFoundError(
-            f"SkillMix rule file {path} not found. Build it with `make coefficients GENERATOR=<gen> TASK=<task>` (a "
+            f"SkillMix rule file {path} not found. Build it with `make coefficients GENERATOR=<gen> TASK=<task> SELECTION=<selection>` (a "
             f"randmix pool and an unmix pool, then tmg fit_coefficients); `make generate` does this by itself for "
             f"method skillmix.")
     return SkillMixRule.from_mapping(yaml.safe_load(path.read_text()) or {}, name=str(name), path=str(path))
@@ -351,7 +353,7 @@ class SkillMixer:
 
     @classmethod
     def from_config(cls, cfg: Mapping, *, chunk_seed: int, method_name: str) -> SkillMixer:
-        """``mixing.coefficients``: ``<generator>/<task>`` or a path to a rule file; ``mixing.rule``: softmax | randmix.
+        """``mixing.coefficients``: a rule name (``rule_path``) or a path to a rule file; ``mixing.rule``: softmax | randmix.
         The randmix rule needs no rule file (it draws the weights). Random weights are randmix data, not SkillMix,
         so that rule runs under the method name ``RANDMIX_METHOD`` and no other rule does: the name is the pool,
         dataset and run folder and the key of a generator's ``method_overrides``."""

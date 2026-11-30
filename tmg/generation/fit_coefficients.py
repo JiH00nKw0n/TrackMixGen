@@ -1,6 +1,6 @@
 """``tmg fit_coefficients``: fit the SkillMix model of a task and write its rule file.
 
-Input: finished pools of (generator, task, scene, selection=ours) made with the same code and settings:
+Input: finished pools of (generator, task, scene, selection) made with the same code and settings:
 
 - randmix pools (``randmix_pools``): method ``skillmix`` with ``mixing.rule: randmix`` under the method name
   ``skillmix_randmix``. Every subtask of every attempt is blended with random Dirichlet weights (recorded under
@@ -23,7 +23,8 @@ file keeps ``a``, ``g``, ``d`` and ``c0`` per subtask (``tmg.generation.method.s
 weights).
 
 Output: ``<output>/coefficients.yaml`` and ``<output>/FIT_COEFFICIENTS.json`` (summary), and when ``write_config`` is true
-``configs/experiment/generator/<generator>/coefficients/<task>.yaml``, the file ``method.mixing.coefficients`` names.
+the rule file ``rule`` names (``selection.coefficients``, the name ``method.mixing.coefficients`` reads for pools of
+that selection rule): ``configs/experiment/generator/<generator>/coefficients/[<folder>/]<task>.yaml``.
 """
 from __future__ import annotations
 
@@ -333,7 +334,7 @@ def fit_coefficients(cfg) -> dict:
     kwargs = dict(generator=generator["name"], task=task["name"], basis=basis, num_sources=num_sources, blocks=blocks)
     written = [str(write_rule(output / COEFFICIENT_FILE, **kwargs))]
     if plain.get("write_config", True):
-        written.append(str(write_rule(rule_path(f"{generator['name']}/{task['name']}"), **kwargs)))
+        written.append(str(write_rule(rule_path(str(plain["rule"])), **kwargs)))
     summary = {"randmix_pools": pools["randmix"], "unmix_pools": pools["unmix"],
                "randmix_attempts": len(attempts["randmix"]), "unmix_attempts": len(attempts["unmix"]),
                "subtasks": {k: {key: b[key] for key in ("d", "penalty", "rows", "successes", "cv_log_loss_gain_percent")}

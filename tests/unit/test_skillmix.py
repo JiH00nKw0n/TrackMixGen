@@ -165,6 +165,16 @@ def test_committed_rule_files_load_and_give_weights():
     assert all(b.d > 0 for t in COMMITTED["mimicgen"] for b in load_rule(f"mimicgen/{t}").subtasks.values())
 
 
+def test_rule_names_with_a_folder_are_the_rule_files_of_one_selection_rule(tmp_path):
+    from tmg.generation.method.skillmix import rule_path
+    base = rule_path("mimicgen/square", tmp_path).parent
+    assert rule_path("mimicgen/square", tmp_path) == base / "square.yaml" and base.name == "coefficients"
+    assert rule_path("mimicgen/nearest/square", tmp_path) == base / "nearest" / "square.yaml"
+    for bad in ("square", "mimicgen/", "mimicgen//square", "mimicgen/a/b/square"):
+        with pytest.raises(ValueError, match="rule name"):
+            rule_path(bad, tmp_path)
+
+
 def test_a_coefficient_file_of_the_removed_above_mean_rule_is_refused(tmp_path):
     old = tmp_path / "old.yaml"
     old.write_text(yaml.safe_dump({"generator": "g", "task": "t", "num_sources": 2, "subtasks": {

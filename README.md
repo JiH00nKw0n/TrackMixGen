@@ -68,7 +68,7 @@ Everything that depends on the generator lives under it:
 configs/experiment/generator/mimicgen.yaml        the generator package: pinned commit, graft hashes, source repo, method_overrides
 configs/experiment/generator/mimicgen/task/        one file per task: environment class, subtasks, cameras, source file
 configs/experiment/generator/mimicgen/scene/       placement ranges per task for each scene condition (official_d1, ours)
-configs/experiment/generator/mimicgen/coefficients/ SkillMix rule file per task, written by `tmg fit_coefficients`
+configs/experiment/generator/mimicgen/coefficients/ SkillMix rule file per task, written by `tmg fit_coefficients` (`nearest/`: the files fitted for selection=nearest)
 ```
 
 You select a file of a group on the command line with `group=name`. The generator's folder joins the search path,
@@ -223,7 +223,8 @@ same five commands with that name. The name is part of every output path, so not
    record keys.
 
 2. Check the composed config, then run the pool. SkillMix reads the task's rule file
-   (`configs/experiment/generator/<generator>/coefficients/<task>.yaml`); `make generate` builds it first when it is
+   (`configs/experiment/generator/<generator>/coefficients/<task>.yaml`; the selection rule names it, and
+   `selection=nearest` has its own files under `coefficients/nearest/`); `make generate` builds it first when it is
    missing (`make coefficients`: an unmix and a randmix pool, then `tmg fit_coefficients`). Pools made on the servers before 2026-11-23 keep their folder names (`<method>/pool_calib`, `none/pool_ctrl`); to fit on them, name the folders: `make fit-coefficients GENERATOR=<g> TASK=<t> SCENE=ours SELECTION=ours GENERATION=pool_unmix OVERRIDES="randmix_pools=[/data/pools/<g>/<t>/ours/ours/mixup_only/pool_calib] unmix_pools=[/data/pools/<g>/<t>/ours/ours/none/pool_ctrl]"`.
    The commands:
 
