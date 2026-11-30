@@ -147,9 +147,46 @@ def test_skillmix_nearest_takes_k_from_the_selection_and_has_its_own_rule_file_a
     assert [p.split("/pools/")[1] for p in fit["randmix_pools"]] == ["mimicgen/stack_three/ours/nearest/skillmix_nearest_randmix/pool_randmix"]
     assert [p.split("/pools/")[1] for p in fit["unmix_pools"]] == ["mimicgen/stack_three/ours/nearest/none/pool_unmix"]
     assert fit["output"].endswith("/fit_coefficients/mimicgen/skillmix_nearest/stack_three/ours/nearest")
-    with pytest.raises(Exception):                                   # selection=ours has no nn_k to read
-        resolved(compose("generate", ["generator=mimicgen", "task=stack_three", "scene=ours", "selection=ours",
-                                      "method=skillmix_nearest", "generation=pool_unmix"]))
+    # MimicGen with selection=ours (random selection): neither the selection nor the generator names an nn_k, the
+    # config has none and the mixer refuses to be built
+    no_k = resolved(compose("generate", ["generator=mimicgen", "task=stack_three", "scene=ours", "selection=ours",
+                                         "method=skillmix_nearest", "generation=pool_unmix"]))
+    assert no_k["method"]["mixing"]["candidates"] == {"type": "nearest", "k": None}
+    from tmg.generation.method.skillmix import build_candidates
+    with pytest.raises(ValueError, match="candidates.k"):
+        build_candidates(no_k["method"]["mixing"]["candidates"])
+
+
+@pytest.mark.parametrize("generator, task", [("softmimicgen", "rope"), ("softmimicgen", "towel"), ("softmimicgen", "jenga"),
+                                             ("dexmimicgen", "microwave"), ("dexmimicgen", "bottle_door"), ("dexmimicgen", "pick_place")])
+def test_skillmix_nearest_of_the_isaac_lab_generators_takes_k_from_the_generator(monkeypatch, tmp_path, generator, task):
+    """SoftMimicGen and DexMimicGen keep their official source selection under selection=ours, so method=skillmix_nearest
+    reads k from the generator file (``selection_nn_k``, the official nn_k), ranks with the official strategy at run time,
+    and has its rule file and randmix pools next to those of skillmix; the fit reads the unmix pool both methods share."""
+    from tmg.generation.base import apply_method_overrides
+
+    monkeypatch.setenv("TMG_DATA_ROOT", str(tmp_path))
+    args = [f"generator={generator}", f"task={task}", "scene=ours", "selection=ours", "method=skillmix_nearest"]
+    cfg = resolved(compose("generate", [*args, "generation=pool_isaac"]))
+    mixing = cfg["method"]["mixing"]
+    assert cfg["generator"]["selection_nn_k"] == 3 and mixing["candidates"] == {"type": "nearest", "k": 3}
+    assert mixing["coefficients"] == f"{generator}/skillmix_nearest/{task}" and mixing["randmix_method"] == "skillmix_nearest_randmix"
+    assert cfg["output"].endswith(f"/{task}/ours/ours/skillmix_nearest/pool_isaac")
+    randmix = resolved(compose("generate", [*args, "generation=pool_unmix", "generation.name=pool_randmix",
+                                            "method.mixing.rule=randmix", "method.name=skillmix_nearest_randmix"]))
+    assert randmix["output"].endswith(f"/{task}/ours/ours/skillmix_nearest_randmix/pool_randmix")
+    fit = resolved(compose("fit_coefficients", [f"generator={generator}", f"task={task}", "scene=ours", "selection=ours",
+                                                f"rule={generator}/skillmix_nearest/{task}", "randmix_method=skillmix_nearest_randmix"]))
+    assert [p.split("/pools/")[1] for p in fit["randmix_pools"]] == [f"{generator}/{task}/ours/ours/skillmix_nearest_randmix/pool_randmix"]
+    assert [p.split("/pools/")[1] for p in fit["unmix_pools"]] == [f"{generator}/{task}/ours/ours/none/pool_unmix"]
+    # the generator's overrides reach both method names: the GR1 hands' closure events, as for skillmix
+    plain = resolved(compose("generate", [f"generator={generator}", f"task={task}", "scene=ours", "selection=ours",
+                                          "method=skillmix", "generation=pool_isaac"]))
+    events = apply_method_overrides(plain["method"], plain["generator"])["mixing"].get("gripper_events")
+    for made in (cfg, randmix):
+        assert apply_method_overrides(made["method"], made["generator"])["mixing"].get("gripper_events") == events
+    assert (events is not None) == (generator == "dexmimicgen")
+    assert "candidates" not in plain["method"]["mixing"]              # method skillmix is unchanged (chunk identities)
 
 
 def test_fit_pools_take_their_chunk_size_from_the_generator(monkeypatch, tmp_path):

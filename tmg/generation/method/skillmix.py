@@ -32,8 +32,12 @@ With ``d <= 0`` which source gets all the weight is ``mixing.single_source``:
   its source.
 
 ``mixing.candidates`` narrows the sources that may get weight (both rules): ``{type: nearest, k: K}`` keeps the selected
-source and the K sources whose reference-object pose is nearest to the current one (``NearestCandidates``, the distance of
-MimicGen's nearest-neighbour source selection), among the compatible ones; the record lists them under ``candidates``.
+source and the K sources nearest to the current scene (``NearestCandidates``), among the compatible ones. Nearest is
+measured as the generator's own source selection measures it for that subtask: the scene's ``source_distance`` where the
+runtime names one (the Isaac Lab generators: the official selection strategy of the subtask, i.e. the reference-object
+pose distance, or the registration cost of a deformable object), else the reference-object pose distance of MimicGen's
+nearest-neighbour selection. The record lists the result under ``candidates`` and ``nearest``, with the measure
+(``source_distance``) and every source's distance (``distances``) when a ranking was needed (more sources than K).
 Without it every compatible source is a candidate.
 
 Weights below ``MIN_WEIGHT`` are dropped and the rest renormalized. Nothing is set by hand: the scores, the spread effect
@@ -98,6 +102,7 @@ from tmg.generation.method.interfaces import (
     HeldRule,
     MixContext,
     MixedSegment,
+    SourceDistance,
     SubtaskId,
     SubtaskScene,
     register_mixer,
@@ -321,31 +326,74 @@ def randmix_weights(draw: tuple[float, np.ndarray, int], compatible: list[int]) 
     return _drop_small(w)
 
 
+def object_pose_distances(current_pose, source_poses, position_weight: float = 1.0, rotation_weight: float = 1.0) -> np.ndarray:
+    """The distance of the nearest-neighbour source selection (``NearestNeighborObjectStrategy`` of MimicGen and, with the
+    same formula, of Isaac Lab Mimic, SoftMimicGen and AutoData) from the current reference-object pose to every source's
+    (at the start of its segment): ``position_weight`` x the L2 distance of the positions (m) + ``rotation_weight`` x the
+    rotation angle (rad)."""
+    c = np.asarray(current_pose, dtype=float)
+    return np.array([position_weight * float(np.linalg.norm(np.asarray(s, dtype=float)[:3, 3] - c[:3, 3]))
+                     + rotation_weight * float(rotation_angle(np.asarray(s, dtype=float)[:3, :3], c[:3, :3]))
+                     for s in source_poses])
+
+
+@dataclass(frozen=True)
+class ObjectPoseDistance:
+    """The ``SourceDistance`` of a scene whose runtime names none: ``object_pose_distances`` of its reference object."""
+    current_pose: np.ndarray
+    source_poses: list
+    position_weight: float = 1.0
+    rotation_weight: float = 1.0
+
+    def describe(self) -> dict:
+        return {"measure": "object_pose", "position_weight": self.position_weight, "rotation_weight": self.rotation_weight}
+
+    def __call__(self) -> np.ndarray:
+        return object_pose_distances(self.current_pose, self.source_poses, self.position_weight, self.rotation_weight)
+
+
 class NearestCandidates:
-    """``mixing.candidates: {type: nearest, k: K}``: the ``k`` sources whose reference-object pose (at the start of their
-    segment) is nearest to the current one. The distance is that of MimicGen's ``NearestNeighborObjectStrategy``:
-    ``position_weight`` x the L2 distance of the positions (m) + ``rotation_weight`` x the rotation angle (rad), both 1
-    there; ties keep the source order (stable sort), as its ``argsort`` does. With the ``k`` of the source selection these
-    are the sources that selection draws from."""
+    """``mixing.candidates: {type: nearest, k: K}``: the ``k`` sources nearest to the current scene in the measure by which
+    the generator's own source selection ranks them for the subtask. That measure is the scene's ``source_distance`` (the
+    Isaac Lab runtimes: the official selection strategy of the subtask, a registration cost for a deformable object),
+    else the reference-object pose distance of MimicGen's ``NearestNeighborObjectStrategy`` (``object_pose_distances`` with
+    ``position_weight`` and ``rotation_weight``, both 1 there). Ties keep the source order (stable sort). With the ``k`` of
+    the source selection these are the sources that selection draws from. When there are no more than ``k`` sources all
+    of them are nearest and nothing is measured."""
     name = "nearest"
 
     def __init__(self, k: int, position_weight: float = 1.0, rotation_weight: float = 1.0):
-        if int(k) < 1:
-            raise ValueError(f"mixing.candidates.k must be >= 1, got {k!r}")
+        if k is None or int(k) < 1:
+            raise ValueError(f"mixing.candidates.k must be >= 1, got {k!r} (the nn_k of the source selection: "
+                             f"selection.selection_strategy_kwargs.nn_k, or the generator's selection_nn_k)")
         self.k, self.position_weight, self.rotation_weight = int(k), float(position_weight), float(rotation_weight)
 
     def describe(self) -> dict:
         return {"type": self.name, "k": self.k, "position_weight": self.position_weight, "rotation_weight": self.rotation_weight}
 
-    def distances(self, current_pose, source_poses) -> np.ndarray:
-        c = np.asarray(current_pose, dtype=float)
-        return np.array([self.position_weight * float(np.linalg.norm(np.asarray(s, dtype=float)[:3, 3] - c[:3, 3]))
-                         + self.rotation_weight * float(rotation_angle(np.asarray(s, dtype=float)[:3, :3], c[:3, :3]))
-                         for s in source_poses])
+    def measure(self, scene: SubtaskScene) -> SourceDistance:
+        """The distance the sources of ``scene`` are ranked by (class docstring)."""
+        if scene.source_distance is not None:
+            return scene.source_distance
+        if scene.object_frame is not None:
+            raise ValueError(f"mixing.candidates: subtask {scene.subtask} has a deformable reference object and the runtime "
+                             f"named no source distance for it (SubtaskScene.source_distance); the pose of its nodal frame "
+                             f"is not what a source selection ranks by")
+        return ObjectPoseDistance(scene.current_object_pose, scene.source_object_poses, self.position_weight, self.rotation_weight)
 
-    def sources(self, current_pose, source_poses) -> list[int]:
-        """Indices of the nearest ``k`` sources, nearest first."""
-        return [int(j) for j in np.argsort(self.distances(current_pose, source_poses), kind="stable")[:self.k]]
+    def nearest(self, scene: SubtaskScene) -> tuple[list[int], dict]:
+        """``(the nearest k sources, what the record keeps about the ranking)``: nearest first, with the measure and every
+        source's distance; all sources in source order, and nothing measured, when there are no more than ``k``."""
+        n = scene.num_sources
+        if self.k >= n:
+            return list(range(n)), {}
+        measure = self.measure(scene)
+        distances = np.asarray(measure(), dtype=float).reshape(-1)
+        if len(distances) != n:
+            raise ValueError(f"mixing.candidates: {len(distances)} source distances for {n} sources ({measure.describe()})")
+        near = [int(j) for j in np.argsort(distances, kind="stable")[:self.k]]
+        return near, {"source_distance": measure.describe(),
+                      "distances": [round(float(d), 6) if np.isfinite(d) else None for d in distances]}
 
 
 CANDIDATE_RULES = {NearestCandidates.name: NearestCandidates}   # mixing.candidates.type
@@ -530,7 +578,7 @@ class SkillMixer:
         compatible = compatible_sources(series, primary)
         candidates = compatible
         if self.candidates is not None:
-            near = self.candidates.sources(scene.current_object_pose, scene.source_object_poses)
+            near, ranking = self.candidates.nearest(scene)
             candidates = [j for j in compatible if j == primary or j in near]
         w, about = self.weights(subtask, scene, candidates)
         every = source_features(scene, FEATURES)
@@ -539,7 +587,7 @@ class SkillMixer:
                   "incompatible": [j for j in range(len(series)) if j not in compatible],
                   "scene_features": np.round(every[:, :len(SCENE_FEATURES)], 4).tolist()}
         if self.candidates is not None:
-            record.update(candidates=candidates, nearest=near)
+            record.update(candidates=candidates, nearest=near, **ranking)
         if scene.subtask >= 1:
             record["inhand_features"] = np.round(every[:, len(SCENE_FEATURES):len(SCENE_FEATURES) + len(INHAND_FEATURES)], 4).tolist()
         if scene.held is not None:

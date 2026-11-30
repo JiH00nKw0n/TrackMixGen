@@ -493,8 +493,14 @@ def test_nearest_candidates_are_the_sources_the_official_nearest_neighbour_selec
     for _ in range(50):
         current = pose(*rng.uniform(-0.3, 0.3, 3), yaw=rng.uniform(-3, 3))
         sources = [pose(*rng.uniform(-0.3, 0.3, 3), yaw=rng.uniform(-3, 3)) for _ in range(10)]
-        for k in (1, 3, 12):
-            assert NearestCandidates(k).sources(current, sources) == _official_nearest(current, sources, k)
+        ranked = SubtaskScene(subtask=0, reference_object="obj", current_object_pose=current, source_object_poses=sources)
+        for k in (1, 3):
+            near, about = NearestCandidates(k).nearest(ranked)
+            assert near == _official_nearest(current, sources, k)
+            assert about["source_distance"] == {"measure": "object_pose", "position_weight": 1.0, "rotation_weight": 1.0}
+            assert np.argsort(about["distances"], kind="stable")[:k].tolist() == near and len(about["distances"]) == 10
+        for k in (10, 12):                          # no more sources than k: all of them, in source order, nothing measured
+            assert NearestCandidates(k).nearest(ranked) == (list(range(10)), {})
     rule = build_candidates({"type": "nearest", "k": 3})
     assert rule.describe() == {"type": "nearest", "k": 3, "position_weight": 1.0, "rotation_weight": 1.0}
     assert build_candidates(None) is None
@@ -529,6 +535,59 @@ def test_skillmix_mixer_gives_weight_only_to_the_anchor_and_the_nearest_candidat
     mixed = SkillMixer(coefficients=_rule(5, d=0.5), candidates=near).mix(_context([*segs[:3], closing, segs[4]], objs, 1, pose(0.0)))
     assert mixed.record["incompatible"] == [3] and mixed.record["candidates"] == [1]
     assert "candidates" not in SkillMixer(coefficients=_rule(5, d=0.5)).mix(_context(segs, objs, 1, pose(0.0))).record
+
+
+class Distance:
+    """A runtime's source distance (``SubtaskScene.source_distance``): fixed values, counting how often it is asked."""
+
+    def __init__(self, values, about=None):
+        self.values, self.about, self.calls = list(values), about or {"strategy": "registration_cost", "nn_k": 3}, 0
+
+    def describe(self):
+        return dict(self.about)
+
+    def __call__(self):
+        self.calls += 1
+        return self.values
+
+
+def test_nearest_candidates_rank_by_the_distance_the_runtime_names_for_the_subtask():
+    """The Isaac Lab runtimes name the distance of the subtask's official source selection (``source_distance``); the
+    candidate rule ranks by it instead of the reference-object poses, records it, and asks for it only when it must."""
+    from tmg.generation.method.skillmix import NearestCandidates
+
+    segs = [_segment(0.0) for _ in range(5)]
+    objs = [pose(0.01 * j) for j in range(5)]                         # by pose the nearest two would be 0 and 1
+    costs = Distance([0.9, float("inf"), 0.2, 0.5, 0.1])               # by the runtime's distance they are 4 and 2
+    near = {"type": "nearest", "k": 2}
+    record = SkillMixer(coefficients=_rule(5, d=0.5), candidates=near).mix(
+        _context(segs, objs, 0, pose(0.0), source_distance=costs)).record
+    assert record["nearest"] == [4, 2] and record["candidates"] == [0, 2, 4] and costs.calls == 1
+    assert record["source_distance"] == {"strategy": "registration_cost", "nn_k": 3}
+    assert record["distances"] == [0.9, None, 0.2, 0.5, 0.1]            # a failed registration (inf) is recorded as null
+    assert record["weights"][1] == 0.0 == record["weights"][3] and sum(record["weights"]) == pytest.approx(1.0, abs=1e-3)
+    mixer = SkillMixer(rule="randmix", chunk_seed=3, candidates=near)   # the randmix pools draw over the same candidates
+    for _ in range(20):
+        mixer.begin_attempt()
+        w = np.array(mixer.mix(_context(segs, objs, 0, pose(0.0), source_distance=costs)).record["weights"])
+        assert w[[1, 3]].sum() == 0.0 and w.sum() == pytest.approx(1.0, abs=1e-3)
+    # no more sources than k (SoftMimicGen's three): every source is a candidate and the distance is never computed
+    unasked = Distance([3.0, 2.0, 1.0])
+    three = SkillMixer(coefficients=_rule(3, d=0.5), candidates={"type": "nearest", "k": 3}).mix(
+        _context(segs[:3], objs[:3], 0, pose(0.0), source_distance=unasked)).record
+    plain = SkillMixer(coefficients=_rule(3, d=0.5)).mix(_context(segs[:3], objs[:3], 0, pose(0.0))).record
+    assert unasked.calls == 0 and three["nearest"] == [0, 1, 2] == three["candidates"] and "distances" not in three
+    assert three["weights"] == plain["weights"]                         # the same weights as method skillmix
+    # a deformable reference object without a named distance is refused: its nodal-frame pose is not a selection distance
+    frame = {"version": "1", "reference_sha256": "x"}
+    with pytest.raises(ValueError, match="deformable reference object"):
+        NearestCandidates(2).nearest(SubtaskScene(subtask=0, reference_object="rope", current_object_pose=pose(),
+                                                  source_object_poses=objs, object_frame=frame))
+    with pytest.raises(ValueError, match="2 source distances for 5 sources"):
+        NearestCandidates(2).nearest(SubtaskScene(subtask=0, current_object_pose=pose(), source_object_poses=objs,
+                                                  source_distance=Distance([0.1, 0.2])))
+    with pytest.raises(ValueError, match="selection_nn_k"):             # neither the selection nor the generator gave k
+        NearestCandidates(None)
 
 
 def test_a_method_with_its_own_randmix_pools_names_their_method():

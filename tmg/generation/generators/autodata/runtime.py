@@ -128,6 +128,10 @@ class AutoDataRuntime(IsaacLabRuntime):
         signal = getattr(local_vars["subtasks"][subtask_ind], "subtask_term_signal", None)
         return None if signal is None else str(signal)
 
+    def subtask_selection(self, generator, local_vars: dict, eef_name: str, subtask_ind: int) -> tuple[str, dict]:
+        spec = local_vars["subtasks"][subtask_ind]
+        return str(spec.selection_strategy), dict(spec.selection_strategy_kwargs or {})
+
     def current_eef_pose(self, generator, env_id: int, eef_name: str) -> np.ndarray:
         return _np(generator.datastream.get_robot_eef_pose(env_ids=[env_id], eef_name=eef_name)[0])
 

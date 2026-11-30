@@ -34,4 +34,9 @@ noise_draw_shapes: [6]                  # target_eef_pose_to_action draws one 6-
 # FrankaTowelMimicEnv implements no get_subtask_term_signals, so its source signal grasp_1 is an annotation and
 # generation records none: towel.yaml declares fit: {reached: task_success} (every recorded subtask counts as reached and
 # the task-success label alone is used).
+# nn_k of the official source selection, the same in every subtask of the three tasks (softmimicgen/envs/
+# franka_{rope,towel,jenga}_ik_rel_mimic_env_cfg.py @ c9d146ba: selection_strategy_kwargs={"nn_k": 3}; the strategies are
+# registration_cost, and nearest_neighbor_object for Jenga's placement). Our selection group changes nothing for this
+# generator, so this is where method skillmix_nearest reads its number of nearest candidates (mixing.candidates.k).
+selection_nn_k: 3
 method_overrides: {}

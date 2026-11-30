@@ -990,3 +990,124 @@ def test_a_deformable_object_carried_to_another_reference_object_is_a_scene_erro
     assert out[0] is local_vars["src_subtask_eef_poses"] and len(mixer.contexts) == 1          # only the first subtask was mixed
     assert s1["scene_error"].startswith("scene: NotImplementedError") and "deformable" in s1["scene_error"]
     assert line["invalid"] == "scene_error" and s1["mix"]["mixed"] is False and "inhand_features" not in s1["mix"]
+
+
+# the distance of the official source selection, for the candidate rule ----------------------------------------------
+class OfficialRegistrationCost:
+    NAME = "registration_cost"
+
+    def select_source_demo(self, eef_pose, object_pose, object_nodal_positions, src_subtask_datagen_infos,
+                           bend_coef=0.1, rot_reg=1e-3, n_iter=30, nn_k=3, use_tps_rpm=False):
+        raise AssertionError("the runtime never calls the official selection (it draws from the generator's stream)")
+
+
+class OfficialNearestObject:
+    NAME = "nearest_neighbor_object"
+
+    def select_source_demo(self, eef_pose, object_pose, object_nodal_positions, src_subtask_datagen_infos,
+                           pos_weight=1.0, rot_weight=1.0, nn_k=3):
+        raise AssertionError("the runtime never calls the official selection")
+
+
+def official_module(monkeypatch, name="fake_official_datagen"):
+    """A module shaped like the official ``data_generator``: the ``DataGenerator`` class next to the strategy factory its
+    builder selects sources with."""
+    module = types.ModuleType(name)
+    module.make_selection_strategy = lambda strategy: {c.NAME: c for c in (OfficialRegistrationCost, OfficialNearestObject)}[strategy]()
+    module.DataGenerator = type("DataGenerator", (), {"__module__": name})
+    monkeypatch.setitem(sys.modules, name, module)
+    return module
+
+
+def fake_tps(monkeypatch):
+    """``rapprentice.tps`` whose cost is the distance between the clouds' centroids."""
+    module = types.ModuleType("rapprentice.tps")
+    module.tps_fit = lambda x_na, y_ng, bend_coef, rot_coef: (x_na.mean(axis=0), y_ng.mean(axis=0), None)
+    module.tps_cost = lambda lin_ag, trans_g, w_ng, x_na, y_ng, bend_coef: float(np.linalg.norm(lin_ag - trans_g))
+    monkeypatch.setitem(sys.modules, "rapprentice", types.ModuleType("rapprentice"))
+    monkeypatch.setitem(sys.modules, "rapprentice.tps", module)
+
+
+def selecting_generator(infos, strategies, eef_pose=None):
+    """``rope_generator`` whose subtask configs name their official selection strategy (nn_k 3)."""
+    gen = rope_generator(infos, eef_pose=eef_pose)
+    for cfg, strategy in zip(gen.env_cfg.subtask_configs["robot0"], strategies):
+        cfg.selection_strategy, cfg.selection_strategy_kwargs = strategy, {"nn_k": 3}
+    return gen
+
+
+def test_the_scene_names_the_official_selection_distance_only_for_a_mixer_bound_to_the_official_module(torch, monkeypatch):
+    from tmg.generation.generators.isaaclab import runtime as rt
+    from tmg.generation.generators.isaaclab.selection import OfficialSelectionDistance
+
+    module = official_module(monkeypatch)
+    infos = [rope_info(6, 0), rope_info(6, 10)]
+    gen = selecting_generator(infos, ("registration_cost", "nearest_neighbor_object"))
+    runtime = rt.IsaacLabRuntime(Method0(RecordingMixer()), soft_layout(), None)
+    assert runtime.make_selection_strategy is None                      # nothing is read from the official code before install
+    local_vars = soft_locals(infos, subtask=1)
+    assert runtime.subtask_scene(gen, local_vars).source_distance is None
+    runtime.bind_official(module.DataGenerator)                         # install does this for a method with a mixer
+    assert runtime.make_selection_strategy is module.make_selection_strategy
+    distance = runtime.subtask_scene(gen, local_vars).source_distance  # subtask 1, a rigid object: its pose distance
+    assert isinstance(distance, OfficialSelectionDistance)
+    assert distance.describe() == {"strategy": "nearest_neighbor_object", "pos_weight": 1.0, "rot_weight": 1.0, "nn_k": 3}
+    np.testing.assert_array_equal(distance.current_pose, pose(105.0))   # the pose the official builder selected with
+    assert [p[0, 3] for p in distance.source_poses] == [104.0, 114.0] and distance.current_nodes is None
+    np.testing.assert_allclose(distance(), [1.0, 9.0])
+    no_object = dict(local_vars, subtask_object_name=None)
+    assert runtime.subtask_scene(gen, no_object).source_distance is None
+    rt.IsaacLabRuntime(Method0(None), soft_layout(), None).bind_official(object)       # a class of a module without the factory
+    assert rt.IsaacLabRuntime(Method0(None), soft_layout(), None).make_selection_strategy is None
+
+
+def test_rope_candidates_are_the_anchor_and_the_sources_of_lowest_official_registration_cost(torch, tmp_path, monkeypatch):
+    """SoftMimicGen with more sources than k: the real SkillMixer with ``candidates: {type: nearest, k: 2}`` gives weight
+    only to the selected source and the two sources whose node cloud registers to the current one at the lowest cost
+    (the subtask's official ``registration_cost`` with its official settings), in the randmix pools as in generation."""
+    import json
+
+    from tmg.generation.method.interfaces import Arms
+    from tmg.generation.method.skillmix import SkillMixer
+
+    torch.Tensor = T
+    install_fake_registration(monkeypatch, lambda **kw: kw["src_eef_poses"])
+    fake_tps(monkeypatch)
+    module = official_module(monkeypatch)
+    infos = hand_on_rope([rope_info(6, offset, yaw_step=0.0) for offset in (0.0, 0.5, 0.1, 0.9, 0.3)])
+    for info in infos:
+        info.gripper_action = {"robot0": T(np.full((6, 1), -1.0))}       # open throughout: every source compatible
+    now = rope_cloud(0.12)                                              # nearest by cost: source 2 (0.02), then 0 (0.12), 4 (0.18)
+    gen = selecting_generator(infos, ("registration_cost", "registration_cost"), eef_pose=node_pose(now))
+    mixer = SkillMixer(rule="randmix", chunk_seed=4, arms=Arms(("robot0",)), candidates={"type": "nearest", "k": 2})
+    rt = make_runtime(Method0(mixer), records_dir=tmp_path)
+    rt.bind_official(official_builder(f"{REGISTER}({DATA}, use_rotation_transform=True, bend_coef=0.1, rot_coef=1e-3)"))
+    rt.make_selection_strategy = module.make_selection_strategy        # the builder class above lives in no module
+    for attempt in range(6):
+        rt.begin_attempt(gen, 0)
+        for k in (0, 1):                                                # one source per attempt: subtask 1 keeps the anchor
+            rope_subtask(rt, gen, infos, k, 3, now)
+        rt.end_attempt(gen, 0, {"success": True})
+    lines = [json.loads(text) for text in (tmp_path / "attempts.jsonl").read_text().splitlines()]
+    assert len(lines) == 6 and all("invalid" not in line and line["scene_errors"] == 0 for line in lines)
+    for line in lines:
+        for sub in line["subtasks"]:
+            mix = sub["mix"]
+            assert mix["nearest"] == [2, 0] and mix["candidates"] == [0, 2, 3]       # the anchor (3) is far, and stays
+            assert mix["source_distance"] == {"strategy": "registration_cost", "bend_coef": 0.1, "rot_reg": 1e-3, "n_iter": 30,
+                                              "nn_k": 3, "use_tps_rpm": False}
+            np.testing.assert_allclose(mix["distances"], [0.12, 0.38, 0.02, 0.78, 0.18], atol=1e-5)
+            w = np.array(mix["weights"])
+            assert w[1] == 0.0 == w[4] and w.sum() == pytest.approx(1.0, abs=1e-3)
+    assert len({tuple(line["subtasks"][0]["mix"]["weights"]) for line in lines}) > 1          # drawn anew per attempt
+    # with k = the number of sources (the official tasks: 3 sources, nn_k 3) nothing is ranked or computed
+    monkeypatch.setitem(sys.modules, "rapprentice.tps", types.ModuleType("rapprentice.tps"))    # would fail if it were asked
+    all_three = SkillMixer(rule="randmix", chunk_seed=4, arms=Arms(("robot0",)), candidates={"type": "nearest", "k": 3})
+    rt3 = make_runtime(Method0(all_three))
+    rt3.make_selection_strategy = module.make_selection_strategy
+    rt3.begin_attempt(gen, 0)
+    three = infos[:3]
+    gen3 = selecting_generator(three, ("registration_cost", "registration_cost"), eef_pose=node_pose(now))
+    rope_subtask(rt3, gen3, three, 0, 1, now)
+    record = rt3.rec.subtasks[0]["mix"]
+    assert record["candidates"] == [0, 1, 2] == record["nearest"] and "distances" not in record

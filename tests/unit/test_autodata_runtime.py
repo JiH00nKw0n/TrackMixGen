@@ -477,3 +477,52 @@ def test_two_arms_whose_builder_calls_interleave_keep_their_own_scene_and_mix_re
     np.testing.assert_allclose(np.asarray(by_arm["right"]["eef_pose"])[:3], pose(1.0)[:3, 3])
     np.testing.assert_allclose(np.asarray(by_arm["left"]["eef_pose"])[:3], pose(-1.0)[:3, 3])
     assert rt.last_mix("right") is None and rt.last_mix("left") is None      # consumed by their records
+
+
+# the distance of the official source selection, for the candidate rule ----------------------------------------------
+def test_autodata_candidates_are_the_anchor_and_the_nearest_sources_of_the_task_descriptors_strategy(torch, tmp_path, monkeypatch):
+    """AutoData names a subtask's selection strategy in the task descriptor's subtask list (``nearest_neighbor_object``,
+    nn_k 3 in the three GR1 tasks). With ``candidates: {type: nearest, k: 2}`` the real SkillMixer weighs only the
+    selected source and the two sources whose reference-object pose is nearest to the current one, per arm."""
+    import json
+
+    from tmg.generation.method.interfaces import Arms
+    from tmg.generation.method.skillmix import SkillMixer
+
+    class NearestNeighborObjectStrategy:             # the signature of autodata_core.selection_strategy @ 835f4aab
+        def select_source_demo(self, eef_pose, object_pose, src_subtask_datagen_infos, pos_weight=1.0, rot_weight=1.0, nn_k=3):
+            raise AssertionError("the runtime never calls the official selection")
+
+    torch.Tensor = T
+    offsets = (0.0, 0.5, 0.1, 0.9, 0.3)
+    infos = [datagen_info(6, offset) for offset in offsets]             # object poses at the segment start: 100 + offset
+    for info in infos:                                                  # targets that are poses (the mixer blends them)
+        info.target_eef_pose = {eef: T(p.a.copy()) for eef, p in info.eef_pose.items()}
+    gen = dex_generator(infos, torch)
+    mixer = SkillMixer(rule="randmix", chunk_seed=2, arms=Arms(("left", "right")), candidates={"type": "nearest", "k": 2},
+                       gripper_events={"type": "closure", "columns": [0, 1]})
+    rt = make_runtime(Method0(mixer), records_dir=tmp_path)
+    rt.make_selection_strategy = lambda name: {"nearest_neighbor_object": NearestNeighborObjectStrategy}[name]()
+    spec = types.SimpleNamespace(subtask_term_signal=None, selection_strategy="nearest_neighbor_object",
+                                 selection_strategy_kwargs={"nn_k": 3})
+    assert rt.subtask_selection(gen, {"subtasks": [spec]}, "right", 0) == ("nearest_neighbor_object", {"nn_k": 3})
+    rt.begin_attempt(gen, 0)
+    for eef in ("right", "left"):
+        bounds = T(np.array([[[0, 4], [4, 6]]] * len(infos)))
+        info = infos[3]
+        lv = {"src_subtask_eef_poses": info.eef_pose[eef][0:4], "src_subtask_target_poses": info.target_eef_pose[eef][0:4],
+              "src_subtask_passthrough_actions": {eef: info.passthrough_action[eef][0:4]}, "eef_name": eef, "subtask_ind": 0,
+              "selected_src_demo_ind": 3, "all_randomized_subtask_boundaries": {eef: bounds}, "subtask_object_name": "object",
+              "env_id": 0, "subtask_object_pose": T(pose(100.12)), "self": gen, "subtasks": [spec], "selected_boundary": T([0, 4])}
+        rt.mix_segment(gen, lv)
+        rt.record_subtask(lv)
+    rt.end_attempt(gen, 0, {"success": True})
+    line = json.loads((tmp_path / "attempts.jsonl").read_text().splitlines()[0])
+    assert "invalid" not in line and [s["eef"] for s in line["subtasks"]] == ["right", "left"]
+    for sub in line["subtasks"]:
+        mix = sub["mix"]
+        assert mix["nearest"] == [2, 0] and mix["candidates"] == [0, 2, 3]
+        assert mix["source_distance"] == {"strategy": "nearest_neighbor_object", "pos_weight": 1.0, "rot_weight": 1.0, "nn_k": 3}
+        np.testing.assert_allclose(mix["distances"], [0.12, 0.38, 0.02, 0.78, 0.18], atol=1e-6)
+        w = np.array(mix["weights"])
+        assert w[1] == 0.0 == w[4] and w.sum() == pytest.approx(1.0, abs=1e-3)

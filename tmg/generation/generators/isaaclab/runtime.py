@@ -38,7 +38,11 @@ into the attempt record (``SubtaskScene.record``: ``cur_obj_pose``, ``src_obj_po
 builders make a subtask when the end effector's previous one is exhausted), which is what ``tmg fit_coefficients`` reads.
 The record is written for every method, the unmixed baseline included; the values are read from the simulation and the
 source demonstrations and change nothing in the generation. A deformable reference object (SoftMimicGen's rope and
-towel) has the nodal frame of ``tmg.generation.method.soft_frame`` (also recorded: ``object_frame``).
+towel) has the nodal frame of ``tmg.generation.method.soft_frame`` (also recorded: ``object_frame``). For a mixer the
+scene also names the distance by which the official source selection of the subtask ranks the sources
+(``SubtaskScene.source_distance``, ``.selection``: the subtask's official strategy and settings, on the values the
+official builder itself selected with), which a candidate rule (``mixing.candidates``) ranks by; it is computed only
+when that rule asks.
 
 A scene that cannot be read (for example a towel folded so far that its nodal frame has no yaw) never stops the chunk:
 the subtask record says why (``scene_error``), the attempt counts its errors (``scene_errors``) and the generation goes
@@ -60,6 +64,7 @@ noise. The official recorder writes the executed actions to the hdf5; the labels
 from __future__ import annotations
 
 import importlib
+import inspect
 import json
 import time
 import traceback
@@ -71,6 +76,11 @@ import numpy as np
 
 from tmg.core.poses import as_array as _np
 from tmg.core.records import LABELS_FORMAT, AttemptRecorder, record_file
+from tmg.generation.generators.isaaclab.selection import (
+    OfficialSelectionDistance,
+    official_arguments,
+    official_array,
+)
 from tmg.generation.graft import Graft
 from tmg.generation.method.interfaces import HeldRule, HeldTest, Method, MixContext, SubtaskScene
 from tmg.generation.simulators.isaaclab import HandLayout, measured_eef_poses, observed_eef_poses
@@ -187,6 +197,8 @@ class IsaacLabRuntime:
         self._action_owner = None                     # object whose target_eef_pose_to_action is wrapped
         self._original_action_fn = None
         self._hand_layout: HandLayout | None = None
+        # the official factory of selection strategies (``bind_official``); None until then: no source distance is named
+        self.make_selection_strategy = None
 
     # package hooks -------------------------------------------------------------------------------
     def action_owner(self, generator):
@@ -231,6 +243,11 @@ class IsaacLabRuntime:
         signal = getattr(cfg, "subtask_term_signal", None)
         return None if signal is None else str(signal)
 
+    def subtask_selection(self, generator, local_vars: dict, eef_name: str, subtask_ind: int) -> tuple[str, dict]:
+        """``(selection_strategy, selection_strategy_kwargs)`` of the subtask (the environment config here)."""
+        cfg = generator.env_cfg.subtask_configs[eef_name][subtask_ind]
+        return str(cfg.selection_strategy), dict(cfg.selection_strategy_kwargs or {})
+
     def current_eef_pose(self, generator, env_id: int, eef_name: str) -> np.ndarray:
         """The end effector's pose now, in the frame of the sources' ``eef_pose`` (the controller's eef frame)."""
         return _np(generator.env.get_robot_eef_pose(eef_name=eef_name, env_ids=[env_id])[0])
@@ -244,12 +261,29 @@ class IsaacLabRuntime:
         raise NotImplementedError(f"{type(self).__name__}: no deformable objects")
 
     def bind_official(self, DataGenerator) -> None:
-        """Read what the mixing takes from the official generator class itself (nothing here). ``install`` calls it only
-        for a method with a mixer, so an unmixed run never depends on it."""
+        """Read what the mixing takes from the official generator class itself: the factory of selection strategies its
+        module selects sources with (``make_selection_strategy``). ``install`` calls it only for a method with a mixer,
+        so an unmixed run never depends on it."""
+        self.make_selection_strategy = getattr(inspect.getmodule(DataGenerator), "make_selection_strategy", None)
 
     def official_settings(self) -> dict:
         """What ``bind_official`` read, for the graft log (nothing here)."""
         return {}
+
+    def source_distance(self, generator, local_vars: dict, scene: SubtaskScene, infos, starts: list, soft: bool):
+        """The distance of the subtask's official source selection (``selection.OfficialSelectionDistance``) on what the
+        official builder selects with: the reference object's pose now and in every source at its segment start, or for
+        a deformable object its node clouds. None for a subtask without a reference object, and before the official
+        factory was read (``bind_official``)."""
+        if self.make_selection_strategy is None or scene.reference_object is None:
+            return None
+        name, kwargs = self.subtask_selection(generator, local_vars, str(scene.eef), scene.subtask)
+        arguments = official_arguments(self.make_selection_strategy(name), kwargs)
+        if not soft:
+            return OfficialSelectionDistance(name, arguments, current_pose=scene.current_object_pose,
+                                             source_poses=scene.source_object_poses)
+        current, sources = self.object_nodes(local_vars, infos, scene.reference_object, starts, official_array)
+        return OfficialSelectionDistance(name, arguments, current_nodes=current, source_nodes=sources)
 
     def donor_registration(self, soft: bool) -> dict | None:
         """The settings with which the donors of a subtask are registered into the selected source's geometry before the
@@ -320,6 +354,7 @@ class IsaacLabRuntime:
                              eef_pose=self.current_eef_pose(generator, env_id, eef),
                              source_eef_poses=[_np(info.eef_pose[eef][t]) for info, t in zip(infos, starts)],
                              object_frame=frame, held_rule=self.held_rule, donor_registration=self.donor_registration(soft))
+        scene.source_distance = self.source_distance(generator, local_vars, scene, infos, starts, soft)
         carried, carried_soft = self._carried.get(eef, (None, False))
         if carried is not None:
             scene.carried_object = carried
@@ -327,7 +362,7 @@ class IsaacLabRuntime:
             if carried == scene.reference_object:              # the same object (Rope, Towel, Microwave): its poses above
                 now_pose, src_poses = current, sources
                 if soft:
-                    nodes_now, nodes_src = self.held_nodes(local_vars, infos, str(carried), starts)
+                    nodes_now, nodes_src = self.object_nodes(local_vars, infos, str(carried), starts)
             elif not carried_soft:                             # a rigid object carried to another one (Bottle to the fridge)
                 now_pose = self.current_object_poses(generator, env_id)[carried]
                 src_poses = [_np(info.object_poses[carried][t]) for info, t in zip(infos, starts)]
@@ -338,8 +373,9 @@ class IsaacLabRuntime:
             self._hold(scene, now_pose, src_poses, nodes_now, nodes_src, soft and carried == scene.reference_object)
         return scene
 
-    def held_nodes(self, local_vars: dict, infos, object_name: str, starts: list) -> tuple:
-        """``(nodes now, per-source nodes)`` of a deformable object for the hold test (SoftMimicGen only)."""
+    def object_nodes(self, local_vars: dict, infos, object_name: str, starts: list, array=_np) -> tuple:
+        """``(nodes now, per-source nodes at the segment starts)`` of a deformable object, converted with ``array``
+        (SoftMimicGen only): what the hold test and the registration-cost source distance read."""
         raise NotImplementedError(f"{type(self).__name__}: no deformable objects")
 
     def _hold(self, scene: SubtaskScene, now_pose, src_poses, nodes_now, nodes_src, deformable: bool) -> None:
@@ -551,6 +587,7 @@ class SoftMimicGenRuntime(IsaacLabRuntime):
         self.registration_kwargs: dict | None = None
 
     def bind_official(self, DataGenerator) -> None:
+        super().bind_official(DataGenerator)
         self.registration_kwargs = literal_call_keywords(getattr(DataGenerator, self.builder_name), self.registration_function,
                                                          passed=self.registration_data)
 
@@ -578,9 +615,9 @@ class SoftMimicGenRuntime(IsaacLabRuntime):
         sources = [nodal_frame(_np(info.object_nodal_positions[object_name][t]), reference) for info, t in zip(infos, starts)]
         return current, sources, {"version": FRAME_VERSION, "reference_sha256": reference_hash(reference)}
 
-    def held_nodes(self, local_vars: dict, infos, object_name: str, starts: list) -> tuple:
-        return (_np(local_vars[self.current_nodes_var]),
-                [_np(info.object_nodal_positions[object_name][t]) for info, t in zip(infos, starts)])
+    def object_nodes(self, local_vars: dict, infos, object_name: str, starts: list, array=_np) -> tuple:
+        return (array(local_vars[self.current_nodes_var]),
+                [array(info.object_nodal_positions[object_name][t]) for info, t in zip(infos, starts)])
 
     def source_segment(self, local_vars: dict, info, index: int, eef_name: str, object_name, start: int, end: int,
                        soft: bool) -> tuple:

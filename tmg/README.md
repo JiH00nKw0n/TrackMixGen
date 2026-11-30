@@ -58,7 +58,7 @@ Each adapter folder has the same four files:
 
 `mimicgen/` also has `config_builder.py` (the official json config from the task template and our protocol). `cpgen/` also has
 `windows.py` (per-demonstration constraint windows of the source demonstrations) and `checkout.py` (puts CP-Gen's checkout on the path).
-`isaaclab/` is the Isaac Lab base (SoftMimicGen on its Isaac Lab fork; the chunk entrypoint and the mixing runtime, whose package-specific steps are hooks), `autodata/` the DexMimicGen generator (NVIDIA AutoData's `autodata_core` on Isaac Lab 3.0 with Arena: Pick Place, Microwave, Bottle Door). `cpgen/` is CP-Gen.
+`isaaclab/` is the Isaac Lab base (SoftMimicGen on its Isaac Lab fork; the chunk entrypoint and the mixing runtime, whose package-specific steps are hooks; `selection.py`: the distance of a subtask's official source selection, which the candidate rule of method `skillmix_nearest` ranks by), `autodata/` the DexMimicGen generator (NVIDIA AutoData's `autodata_core` on Isaac Lab 3.0 with Arena: Pick Place, Microwave, Bottle Door). `cpgen/` is CP-Gen.
 
 ### Adding a method variant
 

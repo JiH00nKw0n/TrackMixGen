@@ -49,9 +49,15 @@ noise_draw_shapes: [3, 4, 3, 4]
 # implemented) publish any; the released datasets carry annotated signals. Generation never checks a subtask end online,
 # only the task success, so every task of this generator declares fit: {reached: task_success} (every recorded subtask
 # counts as reached and the task-success label alone is used).
+# nn_k of the official source selection, the same in every subtask of the three tasks (autodata_examples/tasks/
+# gr1_open_microwave.yaml, gr1_put_and_close_door.yaml, gr1_pick_place.yaml @ 835f4aab: nearest_neighbor_object with
+# selection_strategy_kwargs {nn_k: 3}). Our selection group changes nothing for this generator, so this is where method
+# skillmix_nearest reads its number of nearest candidates (mixing.candidates.k).
+selection_nn_k: 3
 method_overrides:
   skillmix: &closure_events        # the mixer aligns segments by the hands' closure events (a hand's 11 commands:
     mixing: {gripper_events: {type: closure, columns: [0, 1, 2, 3]}}   # proximal index, middle, pinky, ring first)
   skillmix_sample: *closure_events
-  skillmix_randmix:             # the randmix pools of the SkillMix fit (method skillmix, rule randmix)
-    mixing: {gripper_events: {type: closure, columns: [0, 1, 2, 3]}}
+  skillmix_nearest: *closure_events
+  skillmix_randmix: *closure_events            # the randmix pools of the SkillMix fit (method skillmix, rule randmix)
+  skillmix_nearest_randmix: *closure_events    # those of method skillmix_nearest

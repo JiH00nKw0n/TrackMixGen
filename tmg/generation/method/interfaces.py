@@ -148,6 +148,20 @@ class HeldTest:
         return [self.rule.holds(d, self.deformable) for d in self.sources_m]
 
 
+class SourceDistance(Protocol):
+    """How far every source is from the current scene of one subtask, in the measure by which the generator's own source
+    selection ranks the sources for that subtask (smaller is nearer). A runtime whose generator ranks by something other
+    than the reference-object pose (a deformable object's registration cost) hands one to the mixer
+    (``SubtaskScene.source_distance``); a candidate rule (``mixing.candidates``) calls it only when it needs a ranking."""
+    def describe(self) -> dict:
+        """What is measured and with which settings, for the mix record."""
+        ...
+
+    def __call__(self) -> Sequence[float]:
+        """One distance per source, in source order."""
+        ...
+
+
 @dataclass
 class SubtaskScene:
     """The scene of one subtask of one end effector as SkillMix scores it. Poses are 4x4 world poses (or the 12-number
@@ -173,6 +187,9 @@ class SubtaskScene:
     # deformable reference object: the settings with which the runtime registered the other sources (the donors) into the
     # selected source's geometry before handing them to the mixer; None when it registered none
     donor_registration: dict | None = None
+    # the distance of the generator's own source selection for this subtask (``SourceDistance``); None: the runtime
+    # names none, and a candidate rule measures the reference-object poses above
+    source_distance: SourceDistance | None = None
 
     @property
     def num_sources(self) -> int:
