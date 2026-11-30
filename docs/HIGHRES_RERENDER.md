@@ -217,3 +217,18 @@ drawn again for them.
   (`.../pool_isaac_twosize/image/` and `.../pool_isaac_twosize/image_highres/`), each with the state groups.
 - Policies trained or evaluated on Dex data from before this change saw the previous episode's last picture as their first
   observation; results on the new data are comparable only with policies trained on the new data.
+
+Smoke on the Isaac server, 2026-11-30 (code 245abc8; official settings, chunk seed 30001, the fix on against off; mean
+absolute difference of frame 0 against frame 1, in brackets frame 1 against frame 2, attempts after the first success):
+
+| task | on | off | states on against off | 224x224 |
+|---|---|---|---|---|
+| Microwave (8 attempts, 6 successes) | 8.9 (5.3) | 54.2 (6.1) | identical: attempt records, `initial_state`, `states` differ by 0.0 | recorded; resized to 128 against the 128 frames 0.6 |
+| Bottle Door (8, 6) | 2.4 (2.9) | 19.4 (4.6) | differ from attempt 0 on (0.04), like two runs of the identical off settings (0.33): the simulation is not reproducible between runs | recorded; 0.4 |
+| Pick Place (6, 2) | 0.90 (1.30) | 0.89 (1.29) | identical (0.0) with the twin sensors | twin sensors; 2.3 to 4.6 |
+| Rope (4, 3) | 1.02 (1.42) | 1.06 (1.44) | robot identical at reset, deformable nodes differ (0.05 to 2 mm), actions by 0.02 to 0.04 | twin sensors; 2.1 to 3.7 |
+| Towel (4, 2) | 3.44 (3.67) | 3.44 (3.67) | as Rope (actions by 0.02 to 0.09) | wrist twin sensor, agentview (300x300) resized; 1.8 to 4.2 |
+
+`num_rerenders: 1` alone corrects frame 0. `sync_physics_seconds: 1.0e-6` at a generation reset made no attempt in 27
+minutes (the PhysX call from inside AutoData's reset loop does not return) and is not used for resets; it stays the
+setting of `tmg rerender` (`generator.replay`).
