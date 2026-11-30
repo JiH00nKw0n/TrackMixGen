@@ -58,7 +58,7 @@ result from run to run on the GPU, so this check does not apply to them.
 
 | Folder | Layer | Content |
 |---|---|---|
-| `configs/command/` | What command runs | One file per command (`generate`, `sources`, `verify_baseline`, `check_scene`, `fit_coefficients`, `dataset`, `train`, `select_checkpoint`, `resets`, `serve`, `eval`). It names a default for each group and holds the values of that command only. |
+| `configs/command/` | What command runs | One file per command (`generate`, `sources`, `verify_baseline`, `check_scene`, `fit_coefficients`, `check_pool`, `dataset`, `train`, `select_checkpoint`, `resets`, `serve`, `eval`). It names a default for each group and holds the values of that command only. |
 | `configs/machine/` | Where it runs | `cluster/` (container runtime, worker count, data root per machine) and `paths/` (data layout). |
 | `configs/experiment/` | What experiment | Generator-independent groups `method/`, `generation/`, `policy/`, `training/`, `evaluation/`, and one folder per generator. |
 
