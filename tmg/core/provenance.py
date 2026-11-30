@@ -1,6 +1,7 @@
 """What produced a result folder: code revision, installed packages, machine, image, time."""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import platform
@@ -40,6 +41,15 @@ def package_versions() -> dict:
         except metadata.PackageNotFoundError:
             continue
     return out
+
+
+def file_md5(path: Path, block_bytes: int = 1 << 22) -> str:
+    """md5 hex digest of a file's bytes, read in blocks (identifies the input file a derived result was made from)."""
+    digest = hashlib.md5()
+    with open(path, "rb") as f:
+        while block := f.read(block_bytes):
+            digest.update(block)
+    return digest.hexdigest()
 
 
 def provenance(extra: dict | None = None) -> dict:

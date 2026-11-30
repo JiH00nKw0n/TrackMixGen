@@ -84,6 +84,19 @@ def check_policy_matches(info: dict, obs_cfg: dict) -> None:
                            "evaluate with the observation the checkpoint was trained with")
 
 
+def camera_frames(obs: dict, cameras, *, image_key: str = "{cam}_image") -> dict[str, np.ndarray]:
+    """``{camera: (3, H, W) uint8 frame}`` of an environment observation dict, for either form the environments return
+    (see ``policy_input``). The one conversion from a simulator observation to the frames a dataset stores and a policy
+    is fed: the evaluators and ``tmg rerender`` both go through it."""
+    out = {}
+    for cam in cameras:
+        img = to_uint8_frame(obs[image_key.format(cam=cam)])
+        if not (img.ndim == 3 and img.shape[0] == 3 and img.shape[-1] != 3):     # (H, W, 3) -> (3, H, W)
+            img = img.transpose(2, 0, 1)
+        out[str(cam)] = np.ascontiguousarray(img)
+    return out
+
+
 def policy_input(obs: dict, observation: dict, *, image_key: str = "{cam}_image") -> dict:
     """Policy input from an observation dict (images -> CHW uint8; state keys concatenated).
 
@@ -93,12 +106,8 @@ def policy_input(obs: dict, observation: dict, *, image_key: str = "{cam}_image"
     (3, H, W) uint8 the datasets store. ``image_key`` is the observation key pattern of a camera: ``{cam}_image`` for
     the robosuite generators, ``{cam}`` for the Isaac Lab generators (same pattern as the dataset layout).
     """
-    out = {}
-    for cam in observation.get("cameras") or []:
-        img = to_uint8_frame(obs[image_key.format(cam=cam)])
-        if not (img.ndim == 3 and img.shape[0] == 3 and img.shape[-1] != 3):     # (H, W, 3) -> (3, H, W)
-            img = img.transpose(2, 0, 1)
-        out[image_feature(cam)] = np.ascontiguousarray(img)
+    out = {image_feature(cam): frame
+           for cam, frame in camera_frames(obs, observation.get("cameras") or [], image_key=image_key).items()}
     out[STATE] = np.concatenate([np.asarray(obs[k], dtype=np.float32).reshape(-1) for k in observation["robot_state"]])
     object_keys = list(observation.get("object_state") or [])
     if object_keys:

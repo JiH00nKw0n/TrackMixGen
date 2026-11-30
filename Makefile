@@ -191,7 +191,10 @@ CONTAINER_RUN = $(SINGULARITY_RUN)
 TRAIN_RUN = $(SINGULARITY_TRAIN)
 else ifeq ($(RUNTIME),native)
 NATIVE = python3 $(REPO)/scripts/native_runtime.py
-CONTAINER_RUN = $(NATIVE) run --image $(IMAGE) --data-root "$(DATA_ROOT)" --
+# kakao (2026-11-26): the simulator images get the same variables the containers get (TMG_RENDER, MUJOCO_EGL_DEVICE_ID,
+# CUDA_VISIBLE_DEVICES of the rendering GPU); the native checkouts are writable, so no writable copies are made
+CONTAINER_RUN = env $(CONTAINER_ENV) $(if $(CONTAINER_CUDA_SET),CUDA_VISIBLE_DEVICES=$(CONTAINER_CUDA),) $(NATIVE) run --image $(IMAGE) --data-root "$(DATA_ROOT)" --
+WRITABLE_COPIES =
 TRAIN_RUN = $(NATIVE) run --image train --data-root "$(DATA_ROOT)" --
 export TMG_DATA_ROOT := $(DATA_ROOT)
 export TMG_NATIVE_ROOT
@@ -201,7 +204,7 @@ TRAIN_RUN = $(DOCKER_TRAIN)
 endif
 CONTAINER_RUN_HOSTNET = true
 
-.PHONY: help build sif sources generate verify-baseline fit-coefficients coefficients dataset resets train validate evaluate eval serve-detached serve-stop serve-ready print-data-root check-scene check-pool show shell test test-local lint
+.PHONY: help build sif sources generate verify-baseline fit-coefficients coefficients dataset rerender resets train validate evaluate eval serve-detached serve-stop serve-ready print-data-root check-scene check-pool show shell test test-local lint
 
 help:  ## this help
 	@awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' $(firstword $(MAKEFILE_LIST))
@@ -233,6 +236,9 @@ coefficients:  ## build TASK's SkillMix rule file from scratch when missing (the
 
 dataset:  ## write a training dataset from the finished pool (TASK, SCENE, METHOD, GENERATION, OBSERVATION=image|low_dim; OVERRIDES: size=... seed=...)
 	$(PREP) && $(CONTAINER_RUN) dataset $(GEN_ARGS) observation=$(OBSERVATION)
+
+rerender:  ## render a dataset's camera images again from its stored states at OBSERVATION's image size (OBSERVATION=image_highres: 224x224; TASK, SCENE, SELECTION, METHOD, GENERATION name the source dataset; OVERRIDES: workers=... verify.demos=...)
+	$(PREP) && $(CONTAINER_RUN) rerender $(GEN_ARGS) observation=$(OBSERVATION)
 
 resets:  ## draw the fixed evaluation scenes of (TASK, SCENE) in the simulator image
 	$(GPU_CHOICE_CHECK)

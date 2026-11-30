@@ -24,6 +24,7 @@ DISPATCH = {
     "fit_coefficients": ("tmg.generation.fit_coefficients:fit_coefficients", None),
     "check_pool": ("tmg.data.pool_check:check_pool", "ok"),
     "dataset": ("tmg.data.dataset:build_dataset", None),
+    "rerender": ("tmg.data.rerender:rerender", None),
     "train": ("tmg.policy.trainer:train", None),
     "select_checkpoint": ("tmg.policy.trainer:select_checkpoint_cmd", None),
     "serve": ("tmg.policy.server:serve", None),
@@ -45,6 +46,7 @@ HELP_LINES = {
     "check_pool": "read a finished pool as the dataset step would and report its records and camera frames",
     "check_scene": "reset a (task, scene) environment many times and report edge overhang, contacts, falls, reach",
     "sources": "download and prepare the human source demonstrations of a task",
+    "rerender": "render a dataset's camera images again from its stored states at another image size (simulator image)",
 }
 
 

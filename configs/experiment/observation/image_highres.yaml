@@ -1,0 +1,14 @@
+# High-resolution image observations for the vision-language-action policies: the task's cameras at 224x224, the input
+# size of π0.5's vision encoder, so the policy takes the frames as rendered instead of upsampling 84x84 ones (LeRobot's
+# PI05Policy resizes with padding to 224x224 only when the size differs; docs/HIGHRES_RERENDER.md). The robot state is
+# that of `image`. Datasets of this choice are made by `tmg rerender` from an `image` dataset's stored simulator states
+# (same demonstrations, states and actions; only the camera frames are rendered again) or fetched from the Hub
+# (`generation=hub_highres`, `generation=hub_baseline_highres`); evaluation renders its cameras at the same size.
+# An image observation like `image` (`kind`), so the policies and the training budget use their image values; datasets
+# and runs live under `.../image_highres/`, apart from the 84x84 ones.
+name: image_highres
+kind: image                         # image | low_dim: picks the policy's `by_observation` block and the `training.by_policy` budget
+cameras: ${task.cameras}            # cameras stored in the dataset and fed to the policy
+image_size: [224, 224]              # (height, width) of every camera, in the dataset and in evaluation
+robot_state: ${task.robot_state}    # keys concatenated into observation.state
+object_state: []                    # no object state: the policy must read the scene from the images

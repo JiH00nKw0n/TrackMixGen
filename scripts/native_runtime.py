@@ -21,7 +21,7 @@ def runtime_environment(image: str, data_root: str) -> tuple[Path, dict[str, str
     if image == "isaaclab-dex":
         raise ValueError("native runtime: 'isaaclab-dex' now means the AutoData stack (Isaac Lab 3.0 with Arena, see "
                          "docker/isaaclab-dex.Dockerfile); scripts/bootstrap_native.py has no stage for it yet, run the docker image")
-    if image not in {"isaaclab-soft", "train"}:
+    if image not in {"isaaclab-soft", "train", "robosuite", "cpgen"}:
         raise ValueError(f"native runtime does not support {image!r}")
     root = Path(os.environ.get("TMG_NATIVE_ROOT") or "~/.local/share/tmg-native").expanduser().resolve()
     venv = root / "envs" / image
@@ -43,7 +43,20 @@ def runtime_environment(image: str, data_root: str) -> tuple[Path, dict[str, str
             if key == "LD_LIBRARY_PATH" and env.get(key):
                 value += ":" + env[key]
             env[key] = value
-    if image != "train":
+    if image in {"robosuite", "cpgen"}:
+        # kakao (2026-11-26): MuJoCo offscreen rendering through libglvnd from the sysgl conda env; NVIDIA's EGL vendor
+        # of the host driver (render egl) or Mesa's (render mesa); checkouts of the image under <root>/src/<image>
+        sysgl = root / "envs/sysgl"
+        env["LD_LIBRARY_PATH"] = f"{sysgl / 'lib'}" + (":" + env["LD_LIBRARY_PATH"] if env.get("LD_LIBRARY_PATH") else "")
+        mesa = env.get("TMG_RENDER") == "mesa"
+        env["__EGL_VENDOR_LIBRARY_FILENAMES"] = (str(sysgl / "share/glvnd/egl_vendor.d/50_mesa.json") if mesa
+                                                 else "/usr/share/glvnd/egl_vendor.d/10_nvidia.json")
+        env["MUJOCO_GL"] = env["PYOPENGL_PLATFORM"] = "egl"
+        env["TMG_MIMICGEN_SRC"] = str(root / "src" / image / "mimicgen")
+        if image == "cpgen":
+            env["TMG_CPGEN_SRC"] = str(root / "src/cpgen/cpgen")
+            env.setdefault("PYTORCH3D_NO_EXTENSION", "1")
+    if image.startswith("isaaclab"):
         env["TMG_ISAACLAB_SRC"] = str(root / "src" / image / "IsaacLab")
     if image == "isaaclab-soft":
         env["TMG_SOFTMIMICGEN_SRC"] = str(root / "src" / image / "SoftMimicGen")
