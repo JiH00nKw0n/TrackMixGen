@@ -30,6 +30,11 @@ With ``d <= 0`` which source gets all the weight is ``mixing.single_source``:
   seeded with ``(chunk seed, SOURCE_SEED)`` (``SourceDraws``), so a pool is reproducible and a re-solved constraint keeps
   its source.
 
+``mixing.candidates`` narrows the sources that may get weight (both rules): ``{type: nearest, k: K}`` keeps the selected
+source and the K sources whose reference-object pose is nearest to the current one (``NearestCandidates``, the distance of
+MimicGen's nearest-neighbour source selection), among the compatible ones; the record lists them under ``candidates``.
+Without it every compatible source is a candidate.
+
 Weights below ``MIN_WEIGHT`` are dropped and the rest renormalized. Nothing is set by hand: the scores, the spread effect
 (and with it the temperature) come from the fit. Sources whose gripper open/close events do not match those of the
 selected source cannot be time-aligned with it and get weight 0 (the record lists them under ``incompatible``).
@@ -71,7 +76,7 @@ import numpy as np
 import yaml
 from scipy.spatial.transform import Rotation
 
-from tmg.core.poses import invert, transform_all
+from tmg.core.poses import invert, rotation_angle, transform_all
 from tmg.generation.method.event_mix import _matching_events, events, mix_many
 from tmg.generation.method.grippers import SignGripper, build_detector
 from tmg.generation.method.interfaces import MixContext, MixedSegment
@@ -79,7 +84,8 @@ from tmg.generation.method.success_model import FEATURES, inhand_features, scene
 from tmg.generation.simulators.scenes import generator_config_dir
 
 RULES = ("softmax", "randmix")           # mixing.rule
-RANDMIX_METHOD = "skillmix_randmix"  # method name (pool, dataset and run folder) of the randmix rule
+RANDMIX_METHOD = "skillmix_randmix"  # method name (pool, dataset and run folder) of the randmix rule; a method with
+                                     # randmix pools of its own names it (mixing.randmix_method)
 COEFFICIENTS_DIR = "coefficients"
 MIN_WEIGHT = 1e-3                            # smaller weights are dropped and the rest renormalized
 RANDMIX_SEED = 727272                    # second seed word of the randmix draws (the chunk seed is the first)
@@ -242,6 +248,47 @@ def randmix_weights(draw: tuple[float, np.ndarray, int], compatible: list[int]) 
     return _drop_small(w)
 
 
+class NearestCandidates:
+    """``mixing.candidates: {type: nearest, k: K}``: the ``k`` sources whose reference-object pose (at the start of their
+    segment) is nearest to the current one. The distance is that of MimicGen's ``NearestNeighborObjectStrategy``:
+    ``position_weight`` x the L2 distance of the positions (m) + ``rotation_weight`` x the rotation angle (rad), both 1
+    there; ties keep the source order (stable sort), as its ``argsort`` does. With the ``k`` of the source selection these
+    are the sources that selection draws from."""
+    name = "nearest"
+
+    def __init__(self, k: int, position_weight: float = 1.0, rotation_weight: float = 1.0):
+        if int(k) < 1:
+            raise ValueError(f"mixing.candidates.k must be >= 1, got {k!r}")
+        self.k, self.position_weight, self.rotation_weight = int(k), float(position_weight), float(rotation_weight)
+
+    def describe(self) -> dict:
+        return {"type": self.name, "k": self.k, "position_weight": self.position_weight, "rotation_weight": self.rotation_weight}
+
+    def distances(self, current_pose, source_poses) -> np.ndarray:
+        c = np.asarray(current_pose, dtype=float)
+        return np.array([self.position_weight * float(np.linalg.norm(np.asarray(s, dtype=float)[:3, 3] - c[:3, 3]))
+                         + self.rotation_weight * float(rotation_angle(np.asarray(s, dtype=float)[:3, :3], c[:3, :3]))
+                         for s in source_poses])
+
+    def sources(self, current_pose, source_poses) -> list[int]:
+        """Indices of the nearest ``k`` sources, nearest first."""
+        return [int(j) for j in np.argsort(self.distances(current_pose, source_poses), kind="stable")[:self.k]]
+
+
+CANDIDATE_RULES = {NearestCandidates.name: NearestCandidates}   # mixing.candidates.type
+
+
+def build_candidates(cfg: Mapping | None):
+    """The candidate rule of a ``mixing.candidates`` block (None: every compatible source is a candidate)."""
+    if not cfg:
+        return None
+    options = dict(cfg)
+    kind = str(options.pop("type", ""))
+    if kind not in CANDIDATE_RULES:
+        raise ValueError(f"mixing.candidates.type must be one of {sorted(CANDIDATE_RULES)}, got {kind!r}")
+    return CANDIDATE_RULES[kind](**options)
+
+
 def compatible_sources(series: list, primary: int) -> list[int]:
     """The sources whose gripper events match the selected source's (the selected source always)."""
     return [j for j in range(len(series)) if j == primary or _matching_events(series[primary], series[j]) is not None]
@@ -334,7 +381,8 @@ class SkillMixer:
     """
 
     def __init__(self, *, rule: str = "softmax", coefficients: SkillMixRule | None = None, chunk_seed: int = 0,
-                 gripper_events: Mapping | None = None, symmetries: Mapping | None = None, single_source: str = "best"):
+                 gripper_events: Mapping | None = None, symmetries: Mapping | None = None, single_source: str = "best",
+                 candidates: Mapping | None = None):
         if rule not in RULES:
             raise ValueError(f"mixing.rule must be one of {RULES}, got {rule!r}")
         if rule == "softmax" and coefficients is None:
@@ -344,6 +392,7 @@ class SkillMixer:
         self.rule = rule
         self.coefficients = coefficients                   # the fitted rule file; None for the randmix rule
         self.single_source = single_source
+        self.candidates = build_candidates(candidates)     # None: every compatible source may get weight
         self.draws = RandmixDraws(chunk_seed)
         self.sources = SourceDraws(chunk_seed)
         self.detector = build_detector(gripper_events)
@@ -355,20 +404,24 @@ class SkillMixer:
     def from_config(cls, cfg: Mapping, *, chunk_seed: int, method_name: str) -> SkillMixer:
         """``mixing.coefficients``: a rule name (``rule_path``) or a path to a rule file; ``mixing.rule``: softmax | randmix.
         The randmix rule needs no rule file (it draws the weights). Random weights are randmix data, not SkillMix,
-        so that rule runs under the method name ``RANDMIX_METHOD`` and no other rule does: the name is the pool,
-        dataset and run folder and the key of a generator's ``method_overrides``."""
+        so that rule runs under the randmix method name (``mixing.randmix_method``, by default ``RANDMIX_METHOD``) and
+        no other rule does: the name is the pool, dataset and run folder and the key of a generator's
+        ``method_overrides``."""
         rule = str(cfg.get("rule", "softmax"))
-        if (rule == "randmix") != (method_name == RANDMIX_METHOD):
+        randmix_method = str(cfg.get("randmix_method") or RANDMIX_METHOD)
+        if (rule == "randmix") != (method_name == randmix_method):
             raise ValueError(f"method {method_name!r} with mixing.rule={rule}: the randmix rule and the method name "
-                             f"{RANDMIX_METHOD} go together (method.mixing.rule=randmix method.name={RANDMIX_METHOD})")
+                             f"{randmix_method} go together (method.mixing.rule=randmix method.name={randmix_method})")
         coefficients = None if rule == "randmix" else load_rule(str(cfg["coefficients"]))
         return cls(rule=rule, coefficients=coefficients, chunk_seed=chunk_seed, gripper_events=cfg.get("gripper_events"),
-                   symmetries=cfg.get("symmetries"), single_source=str(cfg.get("single_source", "best")))
+                   symmetries=cfg.get("symmetries"), single_source=str(cfg.get("single_source", "best")),
+                   candidates=cfg.get("candidates"))
 
     def describe(self) -> dict:
         return {"type": "skillmix", "rule": self.rule, "single_source": self.single_source,
                 "coefficients": None if self.coefficients is None else self.coefficients.describe(),
-                "gripper_events": self.detector.name, "symmetries": self.symmetries}
+                "gripper_events": self.detector.name, "symmetries": self.symmetries,
+                "candidates": None if self.candidates is None else self.candidates.describe()}
 
     def begin_attempt(self) -> None:
         """Called by the runtime when an attempt starts (forgets the draws of the previous attempt)."""
@@ -389,15 +442,25 @@ class SkillMixer:
             about["source_draw"] = round(u, 6)
         return softmax_weights(s, block.d, compatible, u), about
 
-    def decide(self, subtask: int, primary: int, scene, inhand, series: list) -> tuple[np.ndarray, dict]:
+    def decide(self, subtask: int, primary: int, scene, inhand, series: list, poses: tuple | None = None) -> tuple[np.ndarray, dict]:
         """The decision of one subtask, the same for every generator: ``(weights (J,), record)`` from the sources'
         features (``scene`` (J,3), ``inhand`` (J,2) or None) and gripper event series (``series``, one per source; only
-        sources whose events match the selected source ``primary`` can be blended with it)."""
+        sources whose events match the selected source ``primary`` can be blended with it). ``poses`` is ``(current
+        reference-object pose, the sources' reference-object poses)``, which a candidate rule (``mixing.candidates``)
+        needs: the weights then go only to the selected source and the rule's sources, among the compatible ones."""
         compatible = compatible_sources(series, primary)
-        w, about = self.weights(subtask, scene, inhand, compatible)
+        candidates = compatible
+        if self.candidates is not None:
+            if poses is None:
+                raise ValueError("mixing.candidates needs the reference-object poses, which this generator does not pass")
+            near = self.candidates.sources(*poses)
+            candidates = [j for j in compatible if j == primary or j in near]
+        w, about = self.weights(subtask, scene, inhand, candidates)
         record = {"rule": self.rule, **about, "weights": [round(float(v), 4) for v in w],
                   "incompatible": [j for j in range(len(series)) if j not in compatible],
                   "scene_features": np.round(scene, 4).tolist()}
+        if self.candidates is not None:
+            record.update(candidates=candidates, nearest=near)
         if inhand is not None:
             record["inhand_features"] = np.round(inhand, 4).tolist()
         return w, record
@@ -438,7 +501,8 @@ class SkillMixer:
         n = context.num_sources
         scene, inhand = self.features(context)
         series = [self._event_series(np.asarray(context.src_segments[j][2], dtype=float)) for j in range(n)]
-        w, decided = self.decide(int(context.subtask_ind), primary, scene, inhand, series)
+        w, decided = self.decide(int(context.subtask_ind), primary, scene, inhand, series,
+                                 poses=(context.extra["current_object_pose"], context.src_object_poses))
         record.update(decided)
         keep = [j for j in range(n) if w[j] > 0]
         obj = [np.asarray(context.src_object_poses[j], dtype=float) for j in keep]

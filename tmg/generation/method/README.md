@@ -76,6 +76,7 @@ reads `weights`, `scene_features` and `inhand_features` of the randmix pools.
 | `mixing` | `type` | `skillmix` | implementation (`SkillMixer`) |
 | | `rule` | `softmax` | `softmax`: the SkillMix weights; `randmix`: random Dirichlet weights for the randmix pools only |
 | | `coefficients` | `<generator>/<task>` | which rule file to read |
+| | `candidates` | none (every compatible source) | `{type: nearest, k: K}` (method `skillmix_nearest`): weight only for the selected source and the K sources nearest to the current reference-object pose; K is the selection's `nn_k`. Such a method has rule files (`rule_folder`) and a randmix method name (`randmix_method`) of its own |
 | | `symmetries` | `task.mixing_symmetries` | object symmetries the sources may be aligned with before blending |
 | | `gripper_events` | `{type: sign}` (default) | DexMimicGen: `{type: closure, columns: [0, 1, 2, 3]}` (`method_overrides` of its generator file) |
 | `labels` | | `executed` | the dataset stores what the simulator received (CP-Gen: `pre_noise`, its saved actions are noise-free) |

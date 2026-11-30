@@ -122,10 +122,34 @@ def test_nearest_selection_sets_the_strategy_and_names_its_own_pools_and_rule_fi
         other = resolved(compose("generate", [*args, f"selection={selection}", "generation=pool_robosuite_image"]))
         assert other["method"]["mixing"]["coefficients"] == "mimicgen/square"
     fit = resolved(compose("fit_coefficients", ["generator=mimicgen", "task=square", "scene=ours", "selection=nearest"]))
-    assert fit["rule"] == "mimicgen/nearest/square" and fit["output"].endswith("/fit_coefficients/mimicgen/square/ours/nearest")
+    assert fit["rule"] == "mimicgen/nearest/square" and fit["output"].endswith("/fit_coefficients/mimicgen/nearest/square/ours/nearest")
     assert [p.split("/pools/")[1] for p in fit["randmix_pools"]] == ["mimicgen/square/ours/nearest/skillmix_randmix/pool_randmix"]
     assert [p.split("/pools/")[1] for p in fit["unmix_pools"]] == ["mimicgen/square/ours/nearest/none/pool_unmix"]
     assert resolved(compose("fit_coefficients", ["generator=mimicgen", "task=square", "scene=ours"]))["rule"] == "mimicgen/square"
+
+
+def test_skillmix_nearest_takes_k_from_the_selection_and_has_its_own_rule_file_and_randmix_folder(monkeypatch, tmp_path):
+    """method=skillmix_nearest: candidates = the nn_k nearest sources of selection=nearest, a rule file and a randmix
+    method name of its own (the fit must read pools made with the same candidates); it needs a selection with nn_k."""
+    monkeypatch.setenv("TMG_DATA_ROOT", str(tmp_path))
+    args = ["generator=mimicgen", "task=stack_three", "scene=ours", "selection=nearest", "method=skillmix_nearest"]
+    cfg = resolved(compose("generate", [*args, "generation=pool_robosuite_image"]))
+    mixing = cfg["method"]["mixing"]
+    assert mixing["candidates"] == {"type": "nearest", "k": 3} and mixing["coefficients"] == "mimicgen/skillmix_nearest/stack_three"
+    assert cfg["output"].endswith("/stack_three/ours/nearest/skillmix_nearest/pool_robosuite_image")
+    wider = resolved(compose("generate", [*args, "generation=pool_unmix", "selection.selection_strategy_kwargs.nn_k=5"]))
+    assert wider["method"]["mixing"]["candidates"]["k"] == 5 == wider["generation"]["protocol"]["selection_strategy_kwargs"]["nn_k"]
+    randmix = resolved(compose("generate", [*args, "generation=pool_unmix", "generation.name=pool_randmix",
+                                            "method.mixing.rule=randmix", "method.name=skillmix_nearest_randmix"]))
+    assert randmix["output"].endswith("/stack_three/ours/nearest/skillmix_nearest_randmix/pool_randmix")
+    fit = resolved(compose("fit_coefficients", ["generator=mimicgen", "task=stack_three", "scene=ours", "selection=nearest",
+                                                "rule=mimicgen/skillmix_nearest/stack_three", "randmix_method=skillmix_nearest_randmix"]))
+    assert [p.split("/pools/")[1] for p in fit["randmix_pools"]] == ["mimicgen/stack_three/ours/nearest/skillmix_nearest_randmix/pool_randmix"]
+    assert [p.split("/pools/")[1] for p in fit["unmix_pools"]] == ["mimicgen/stack_three/ours/nearest/none/pool_unmix"]
+    assert fit["output"].endswith("/fit_coefficients/mimicgen/skillmix_nearest/stack_three/ours/nearest")
+    with pytest.raises(Exception):                                   # selection=ours has no nn_k to read
+        resolved(compose("generate", ["generator=mimicgen", "task=stack_three", "scene=ours", "selection=ours",
+                                      "method=skillmix_nearest", "generation=pool_unmix"]))
 
 
 def test_fit_pools_take_their_chunk_size_from_the_generator(monkeypatch, tmp_path):
