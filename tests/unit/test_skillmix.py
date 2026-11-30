@@ -477,6 +477,69 @@ def test_skillmix_randmix_mixer_draws_new_weights_per_attempt():
     assert second["dirichlet_c"] != first["dirichlet_c"]
 
 
+def _official_nearest(current, sources, nn_k):
+    """MimicGen NearestNeighborObjectStrategy.select_source_demo's ordering (pos_weight = rot_weight = 1), written out."""
+    src = np.array(sources)
+    pos = np.sqrt(((src[:, :3, 3] - current[:3, 3].reshape(-1, 3)) ** 2).sum(axis=-1))
+    delta = np.matmul(src[:, :3, :3], current[:3, :3].T.reshape(-1, 3, 3))
+    rot = np.arccos(np.clip((np.trace(delta, axis1=-2, axis2=-1) - 1.0) / 2.0, -1.0, 1.0))
+    return [int(j) for j in np.argsort(pos + rot)[:min(nn_k, len(src))]]
+
+
+def test_nearest_candidates_are_the_sources_the_official_nearest_neighbour_selection_draws_from():
+    from tmg.generation.method.skillmix import NearestCandidates, build_candidates
+
+    rng = np.random.default_rng(3)
+    for _ in range(50):
+        current = pose(*rng.uniform(-0.3, 0.3, 3), yaw=rng.uniform(-3, 3))
+        sources = [pose(*rng.uniform(-0.3, 0.3, 3), yaw=rng.uniform(-3, 3)) for _ in range(10)]
+        for k in (1, 3, 12):
+            assert NearestCandidates(k).sources(current, sources) == _official_nearest(current, sources, k)
+    rule = build_candidates({"type": "nearest", "k": 3})
+    assert rule.describe() == {"type": "nearest", "k": 3, "position_weight": 1.0, "rotation_weight": 1.0}
+    assert build_candidates(None) is None
+    with pytest.raises(ValueError, match="candidates.type"):
+        build_candidates({"type": "farthest", "k": 3})
+    with pytest.raises(ValueError, match="candidates.k"):
+        build_candidates({"type": "nearest", "k": 0})
+
+
+def test_skillmix_mixer_gives_weight_only_to_the_anchor_and_the_nearest_candidates():
+    """mixing.candidates {type: nearest, k}: softmax and randmix weights stay on the selected source and the k nearest
+    sources (among the compatible ones); the record lists them; with no other candidate the anchor is followed alone."""
+    segs = [_segment(0.0) for _ in range(5)]
+    objs = [pose(0.30), pose(0.02), pose(0.20), pose(0.05), pose(0.0, yaw=1.0)]        # distances 0.30, 0.02, 0.20, 0.05, 1.0
+    near = {"type": "nearest", "k": 2}
+    soft = SkillMixer(coefficients=_rule(5, d=0.5), candidates=near).mix(_context(segs, objs, 1, pose(0.0))).record
+    assert soft["nearest"] == [1, 3] and soft["candidates"] == [1, 3]
+    assert soft["weights"] == [0.0, 0.5, 0.0, 0.5, 0.0] and soft["mixed"] is True
+    # an anchor outside the nearest k (a subtask that keeps the attempt's source) stays a candidate
+    kept = SkillMixer(coefficients=_rule(5, d=0.5), candidates=near).mix(_context(segs, objs, 2, pose(0.0))).record
+    assert kept["nearest"] == [1, 3] and kept["candidates"] == [1, 2, 3] and kept["weights"][0] == 0.0 == kept["weights"][4]
+    alone = SkillMixer(coefficients=_rule(5, d=0.5), candidates={"type": "nearest", "k": 1}).mix(_context(segs, objs, 1, pose(0.0)))
+    assert alone.record["candidates"] == [1] and alone.record["weights"] == [0.0, 1.0, 0.0, 0.0, 0.0] and alone.record["mixed"] is False
+    assert np.allclose(alone.targets, segs[1][1])
+    mixer = SkillMixer(rule="randmix", chunk_seed=7, candidates=near)
+    for _ in range(20):
+        mixer.begin_attempt()
+        w = np.array(mixer.mix(_context(segs, objs, 1, pose(0.0))).record["weights"])
+        assert w[[0, 2, 4]].sum() == 0.0 and w.sum() == pytest.approx(1.0, abs=1e-3)
+    # incompatible sources stay out even when they are near
+    closing = (segs[3][0], segs[3][1], np.concatenate([np.full((3, 1), -1.0), np.full((3, 1), 1.0)]))
+    mixed = SkillMixer(coefficients=_rule(5, d=0.5), candidates=near).mix(_context([*segs[:3], closing, segs[4]], objs, 1, pose(0.0)))
+    assert mixed.record["incompatible"] == [3] and mixed.record["candidates"] == [1]
+    assert "candidates" not in SkillMixer(coefficients=_rule(5, d=0.5)).mix(_context(segs, objs, 1, pose(0.0))).record
+
+
+def test_a_method_with_its_own_randmix_pools_names_their_method():
+    cfg = {"enabled": True, "type": "skillmix", "rule": "randmix", "randmix_method": "skillmix_nearest_randmix",
+           "candidates": {"type": "nearest", "k": 3}}
+    m = build_method({"name": "skillmix_nearest_randmix", "mixing": cfg}, chunk_seed=0)
+    assert m.mixer.rule == "randmix" and m.mixer.describe()["candidates"]["k"] == 3
+    with pytest.raises(ValueError, match="skillmix_nearest_randmix"):       # not in the folder of the other randmix pools
+        build_method({"name": "skillmix_randmix", "mixing": cfg}, chunk_seed=0)
+
+
 def test_skillmix_mixer_blends_many_joint_hand_commands_with_the_closure_rule():
     """GR1 hands: events from the closure of four finger joints; the hand commands are time-warped and blended."""
     def hand(n, close_at, closed):

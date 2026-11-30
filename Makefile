@@ -228,8 +228,8 @@ verify-baseline:  ## official generator vs adapter with method=none on one chunk
 fit-coefficients:  ## fit TASK's SkillMix rule on the randmix pool (skillmix_randmix/pool_randmix) and unmix pool (none/GENERATION) of SELECTION (ours | nearest), GENERATION=pool_unmix; writes that selection's rule file coefficients/[nearest/]<task>.yaml
 	$(PREP) && $(CONTAINER_RUN) fit_coefficients generator=$(GENERATOR) task=$(TASK) scene=$(SCENE) selection=$(SELECTION) generation=$(GENERATION) cluster=$(CLUSTER) $(OVERRIDES)
 
-coefficients:  ## build the SkillMix rule file of (TASK, SELECTION) from scratch when missing (the unmix and randmix pools of GENERATION=pool_unmix, then fit-coefficients)
-	GENERATOR=$(GENERATOR) IMAGE=$(IMAGE) TASK=$(TASK) SCENE=$(strip $(SCENE)) CLUSTER=$(CLUSTER) SELECTION=$(strip $(SELECTION)) scripts/ensure_coefficients.sh
+coefficients:  ## build the SkillMix rule file of (TASK, SELECTION; METHOD when it has rule files of its own) from scratch when missing (the unmix and randmix pools of GENERATION=pool_unmix, then fit-coefficients)
+	METHOD=$(filter-out none,$(strip $(METHOD))) GENERATOR=$(GENERATOR) IMAGE=$(IMAGE) TASK=$(TASK) SCENE=$(strip $(SCENE)) CLUSTER=$(CLUSTER) SELECTION=$(strip $(SELECTION)) scripts/ensure_coefficients.sh
 
 dataset:  ## write a training dataset from the finished pool (TASK, SCENE, METHOD, GENERATION, OBSERVATION=image|low_dim; OVERRIDES: size=... seed=...)
 	$(PREP) && $(CONTAINER_RUN) dataset $(GEN_ARGS) observation=$(OBSERVATION)
