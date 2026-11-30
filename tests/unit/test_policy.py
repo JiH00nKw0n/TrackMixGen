@@ -407,7 +407,7 @@ def test_policy_setting_prefers_the_policy_block():
     from tmg.policy.trainer import policy_setting
 
     training = {"grad_clip_norm": 1000.0, "selection": "best_validation", "validation": {"command": "make validate"},
-                "by_policy": {"pi05": {"image": {"batch_size": 16, "updates": 20000}, "grad_clip_norm": 1.0,
+                "by_policy": {"pi05": {"image": {"batch_size": 16, "updates": 30000}, "grad_clip_norm": 1.0,
                                        "selection": "last", "validation": {"enabled": False, "command": None}},
                               "bc_rnn": {"image": {"batch_size": 16, "updates": 100000}}}}
     assert policy_setting(training, "pi05", "grad_clip_norm") == 1.0

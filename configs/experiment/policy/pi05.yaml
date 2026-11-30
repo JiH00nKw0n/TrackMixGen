@@ -7,10 +7,10 @@
 #   must train, and with the vision encoder and the language model trained there is no reason to hold the projector
 #   between them fixed.
 # - optimizer: LeRobot's PI05 preset = openpi's: AdamW, lr 2.5e-5, betas (0.9, 0.95), eps 1e-8, weight decay 0.01;
-#   cosine schedule with 1,000 linear warmup updates to 2.5e-5, then cosine decay to 2.5e-6 at update 20,000.
+#   cosine schedule with 1,000 linear warmup updates to 2.5e-5, then cosine decay to 2.5e-6 at update 30,000.
 #   scheduler_decay_steps must equal the training budget: LeRobot shrinks warmup AND decay by updates/decay_steps when
-#   the budget is shorter (20,000 / 30,000 would turn the 1,000 warmup updates into 667).
-# - gradient-norm clip 1.0, batch 16, 20,000 updates, final checkpoint: configs/experiment/training/default.yaml
+#   the budget is shorter (20,000 updates under 30,000 decay steps would turn the 1,000 warmup updates into 667).
+# - gradient-norm clip 1.0, batch 16, 30,000 updates (decision 2026-11-30; 20,000 before), final checkpoint: configs/experiment/training/default.yaml
 #   (by_policy.pi05). Tested on all 300 test scenes like the other policies (configs/experiment/evaluation/default.yaml;
 #   100 until 2026-11-29).
 # - bfloat16 weights and compute; images resized with padding to 224x224 inside the policy when they have another size
@@ -40,7 +40,7 @@ params:
   freeze_vision_encoder: false
   train_expert_only: false
   scheduler_warmup_steps: 1000
-  scheduler_decay_steps: 20000   # = training.by_policy.pi05.image.updates
+  scheduler_decay_steps: 30000   # = training.by_policy.pi05.image.updates
   scheduler_decay_lr: 2.5e-6
   optimizer_lr: 2.5e-5
   optimizer_betas: [0.9, 0.95]

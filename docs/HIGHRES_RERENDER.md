@@ -39,8 +39,9 @@ huggingface-cli upload Mayfull/Mimicgen-official-highresolution \
 # on a machine without the file, the same C fetches the published copy
 make dataset $C
 
-# (b) train π0.5 for 30,000 updates (the cosine schedule must span the budget, see configs/experiment/policy/pi05.yaml)
-make train $C CLUSTER=<cluster> POLICY=pi05 SEED=202601 OVERRIDES="updates=30000 policy.params.scheduler_decay_steps=30000"
+# (b) train π0.5: 30,000 updates, the default (training.by_policy.pi05; the cosine schedule spans the same 30,000,
+#     configs/experiment/policy/pi05.yaml)
+make train $C CLUSTER=<cluster> POLICY=pi05 SEED=202601
 
 # (c) evaluate with 224x224 cameras (the fixed scenes of `make resets TASK=stack_three SCENE=ours` are states: the same file as for 84x84)
 RUN=<data_root>/runs/mimicgen/stack_three/ours/official/none/hub_baseline_highres/image_highres/pi05/seed202601
