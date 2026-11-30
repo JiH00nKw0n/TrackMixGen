@@ -9,7 +9,8 @@ call Isaac Lab's ``replay_demos.py`` restores a recorded state with: root poses 
 velocities, nodal positions and velocities of deformable objects. No action is applied and no environment step is taken,
 so the scene drawn is the stored one. ``reset_to`` renders once after writing the state (``rerender_on_reset``, switched
 on here) and the camera terms are read back through ``isaaclab_rollout.camera_frames``, the function the evaluation
-reads its policy images with. ``generator.replay.settle_renders`` adds render calls before the cameras are read.
+reads its policy images with. ``generator.replay.settle_renders`` adds render calls before the cameras are read
+(``tmg.generation.simulators.isaaclab_render``: the physics call and the render-and-read pass the resets use too).
 
 ``generator.replay.sync_physics_seconds`` (DexMimicGen: 1e-6). On the DexMimicGen stack (Isaac Lab 3.0) the RTX renderer
 draws the USD scene, which receives the simulator's state only at a physics call: after ``reset_to`` the written state
@@ -32,6 +33,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from tmg.data.rerender import ReplayBackend, StateRenderer, replay_layout
+from tmg.generation.simulators.isaaclab_render import render_observation, sync_physics
 
 
 def state_tensors(state: dict, as_tensor) -> dict:
@@ -73,18 +75,6 @@ class IsaacLabStateRenderer:
         and the physics call that hands a written state to the renderer."""
         return {"cameras": self.cameras, "settle_renders": self.settle_renders, "sync_physics_seconds": self.sync_physics_seconds}
 
-    def _read_cameras(self) -> dict:
-        """Render and read the observation again. The render context refreshes its scene state once per physics step
-        count (Isaac Lab 3.0), so it is told that its state is stale where it keeps such a marker."""
-        env = self.env
-        context = getattr(env.sim, "render_context", None)
-        if context is not None and hasattr(context, "_last_scene_state_step"):
-            context._last_scene_state_step = None
-        env.sim.forward()
-        env.sim.render()
-        env.scene.update(dt=env.physics_dt)              # marks the camera buffers stale, so the terms read the new render
-        return env.observation_manager.compute()
-
     def start_demo(self, model: str | None, states) -> None:
         """Nothing to prepare: an Isaac Lab demonstration stores no scene description, and every frame state is complete."""
 
@@ -96,16 +86,11 @@ class IsaacLabStateRenderer:
         env.reset_to(tensors, self._env_ids, is_relative=True)
         obs = env.obs_buf
         if self.sync_physics_seconds is not None:
-            # one PhysX call of that duration (no action, not an environment step): the simulator hands the written state
-            # to the scene the renderer draws, which it does at a physics call only (module docstring)
-            import omni.physx
-
-            physx = omni.physx.get_physx_simulation_interface()
-            physx.simulate(self.sync_physics_seconds, 0.0)
-            physx.fetch_results()
-            obs = self._read_cameras()
+            # the simulator hands the written state to the scene the renderer draws at a physics call only (module docstring)
+            sync_physics(self.sync_physics_seconds)
+            obs = render_observation(env)
         for _ in range(self.settle_renders):
-            obs = self._read_cameras()
+            obs = render_observation(env)
         return camera_frames(obs, self.observation)
 
 

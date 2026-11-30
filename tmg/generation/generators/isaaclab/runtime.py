@@ -76,6 +76,7 @@ import numpy as np
 
 from tmg.core.poses import as_array as _np
 from tmg.core.records import LABELS_FORMAT, AttemptRecorder, record_file
+from tmg.generation.generators.isaaclab.frames import FrameCapture, FrameStream
 from tmg.generation.generators.isaaclab.selection import (
     OfficialSelectionDistance,
     official_arguments,
@@ -84,6 +85,7 @@ from tmg.generation.generators.isaaclab.selection import (
 from tmg.generation.graft import Graft
 from tmg.generation.method.interfaces import HeldRule, HeldTest, Method, MixContext, SubtaskScene
 from tmg.generation.simulators.isaaclab import HandLayout, measured_eef_poses, observed_eef_poses
+from tmg.generation.simulators.isaaclab_render import ResetRender
 
 RECORD_ERROR = "RECORD_ERROR.json"
 INVALID_SCENE = "scene_error"      # ``invalid`` of an attempt of a mixing method with a subtask whose scene could not be read
@@ -171,9 +173,14 @@ class IsaacLabRuntime:
     hand_var = "src_subtask_gripper_actions"             # the builder's local holding the segment's hand commands
     boundary_var = "selected_src_subtask_boundary"       # the builder's local holding the selected source boundary
 
-    def __init__(self, method: Method, layout: IsaacLabLayout, records_dir: Path | None, held_rule: HeldRule | None = None):
+    def __init__(self, method: Method, layout: IsaacLabLayout, records_dir: Path | None, held_rule: HeldRule | None = None,
+                 frames: FrameCapture | None = None, reset_render: ResetRender | None = None):
         """``method``: built with the layout's end effectors (``build_method(..., arms=layout.eefs)``). ``held_rule``: the
-        hold test of the chunk spec's ``scene_reading``; None makes no test (a carried object counts as held)."""
+        hold test of the chunk spec's ``scene_reading``; None makes no test (a carried object counts as held). ``frames``:
+        the camera frames this runtime stores itself (``frames.FrameCapture``; None: none). ``reset_render``: what is done
+        after every reset so that the first observation shows the reset scene (``ResetRender.refresh``; None: nothing)."""
+        self.frames = frames if frames is not None else FrameCapture((), ())
+        self.reset_render = reset_render if reset_render is not None else ResetRender()
         self.method = method
         self.layout = layout
         self.held_rule = held_rule
@@ -409,6 +416,9 @@ class IsaacLabRuntime:
         self._selected = {}
         self._carried, self._reads, self._mixes, self._scene_errors, self._not_mixed = {}, {}, {}, 0, False
         self.rec.begin_attempt()
+        self.frames.begin()
+        if self.reset_render.refreshes:                             # the first observation shows this attempt's reset scene
+            self.reset_render.refresh(self.environment(generator))
         self._seg_id = -1
         if self.method.mixer is not None:
             self.method.mixer.begin_attempt()              # a new attempt draws new randmix weights
@@ -430,6 +440,8 @@ class IsaacLabRuntime:
             if self.records_dir is not None and self._labels:
                 np.savez_compressed(record_file(Path(self.records_dir), LABELS_FORMAT, self.rec.attempt),
                                     actions_pre_noise=np.stack(self._labels), actions_executed=np.stack(self._executed))
+            if self.records_dir is not None and results.get("success"):
+                self.frames.save(Path(self.records_dir), self.rec.attempt)
         except Exception:
             if self.records_dir is not None:
                 (Path(self.records_dir) / RECORD_ERROR).write_text(json.dumps({"attempt": self.rec.attempt,
@@ -532,7 +544,9 @@ class IsaacLabRuntime:
 
     # per-step records ----------------------------------------------------------------------------
     def record_command(self, multi_waypoint, env, env_id: int, state, play_action) -> None:
-        """Grafted after ``play_action``: remember the step's targets, measured poses and commands."""
+        """Grafted after ``play_action``: remember the step's targets, measured poses and commands, and capture the
+        runtime's camera frames of the pre-step observation (paired with this step's action)."""
+        self.frames.capture(env, env_id)
         self._pend_command(multi_waypoint, self.measured_poses(env, env_id, list(multi_waypoint.waypoints)), play_action)
 
     def _pend_command(self, multi_waypoint, measured: dict, play_action) -> None:
@@ -751,6 +765,27 @@ def held_rule_of(spec: dict) -> HeldRule | None:
     return HeldRule.from_mapping((spec.get("scene_reading") or {}).get("held_rule"))
 
 
+def sized_images_of(spec: dict) -> dict:
+    """``spec["extra"]["sized_images"]``: ``{"cameras": [...], "stored_size": [h, w], "sizes": [[h, w], ...]}``, the
+    further image sizes the chunk records its cameras at (``generation.protocol.extra_image_sizes``); empty when none."""
+    return dict(spec["extra"].get("sized_images") or {})
+
+
+def frame_capture_of(spec: dict, *, stored: bool, cameras=(), image_size=None) -> FrameCapture:
+    """The frames the runtime stores itself for a chunk spec: with ``stored`` (a stack whose recorder keeps no camera
+    group) the chunk's ``cameras`` at ``image_size``, and for every stack the further sizes of ``sized_images_of``. The
+    cameras are the chunk's ``cameras`` with ``stored``, else those of ``sized_images_of``; without cameras nothing is stored."""
+    sized = sized_images_of(spec)
+    streams = [FrameStream.stored(image_size)] if stored else []
+    streams += [FrameStream.sized(size) for size in sized.get("sizes") or []]
+    return FrameCapture(list(cameras) if stored else list(sized.get("cameras") or []), streams)
+
+
+def reset_render_of(spec: dict) -> ResetRender:
+    """``spec["extra"]["reset_render"]`` (the generator's and task's ``reset_render``); absent: nothing is done."""
+    return ResetRender.from_mapping(spec["extra"].get("reset_render"))
+
+
 def install_from_spec(spec: dict, namespace: dict | None = None) -> dict:
     """Entry used by the chunk entrypoint: build the runtime from the chunk spec and install the grafts. ``namespace`` (the
     official script's globals) is not needed here."""
@@ -758,6 +793,7 @@ def install_from_spec(spec: dict, namespace: dict | None = None) -> dict:
 
     layout = IsaacLabLayout.from_spec(spec["extra"]["layout"])
     method = build_method(spec["method"], chunk_seed=int(spec["chunk"]["seed"]), arms=layout.eefs)
-    runtime = runtime_class(bool(spec["extra"]["soft"]))(method, layout, Path(spec["records_dir"]), held_rule=held_rule_of(spec))
+    runtime = runtime_class(bool(spec["extra"]["soft"]))(method, layout, Path(spec["records_dir"]), held_rule=held_rule_of(spec),
+                                                         frames=frame_capture_of(spec, stored=False), reset_render=reset_render_of(spec))
     info = install(spec["extra"]["package"], runtime, dict(spec["extra"].get("graft_hashes") or {}))
     return info

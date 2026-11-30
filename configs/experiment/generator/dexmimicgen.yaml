@@ -74,3 +74,15 @@ method_overrides:
 replay:
   sync_physics_seconds: 1.0e-6
   settle_renders: 1
+# First frame after a reset (the shared key is described in isaaclab_common.yaml). Arena's environments (Microwave, Bottle
+# Door) reset without rendering (num_rerenders_on_reset 0), so the first observation of an episode was the last picture
+# of the episode before: stored frame 0 against frame 1 differed by 51.8 (Microwave) and 19.1 (Bottle Door) where
+# consecutive frames differ by 7.2 and 3.5, in generation and, the environment being built the same way, in evaluation
+# (measured 2026-11-30, docs/HIGHRES_RERENDER.md). One render at the reset is what our Pick Place camera environment
+# already asks for (rerender_on_reset; its frame 0 is continuous: 1.16 against 1.63), so Pick Place is not changed.
+# User decision 2026-11-30 ("다 고쳐"): every DexMimicGen image pool, dataset and evaluation from then on uses it; the
+# image data made before is not comparable in its first frame.
+reset_render:
+  num_rerenders: 1
+  sync_physics_seconds: null
+  settle_renders: 0

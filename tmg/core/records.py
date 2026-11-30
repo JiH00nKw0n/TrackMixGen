@@ -54,6 +54,15 @@ NPZ_GLOB = "attempt_*.npz"
 # labels, tmg/generation/generators/autodata/runtime.py the images); read by tmg.data.dataset through record_file.
 LABELS_FORMAT = "labels_%06d.npz"     # actions_executed, actions_pre_noise of one attempt
 IMAGES_FORMAT = "images_%06d.npz"     # one array per camera of one attempt
+
+
+def sized_images_format(image_size) -> str:
+    """The ``record_file`` pattern of an attempt's camera frames at a further image size ``(height, width)``
+    (``generation.protocol.extra_image_sizes``): ``images_224x224_%06d.npz``."""
+    height, width = (int(v) for v in image_size)
+    return f"images_{height}x{width}_%06d.npz"
+
+
 SEG_BRIDGE = 0
 SEG_SKILL = 1
 REGION_CODES = {"rest": 0, "approach": 1, "bridge": 2}

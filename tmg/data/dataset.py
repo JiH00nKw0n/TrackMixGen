@@ -46,7 +46,7 @@ from __future__ import annotations
 
 import json
 import shutil
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, fields, replace
 from pathlib import Path
 from typing import TypedDict
 
@@ -57,7 +57,15 @@ from tmg.config import dump_yaml, resolved
 from tmg.core.chunks import CHUNKS_DIR, POOL_DONE, chunk_is_done, read_json, write_json
 from tmg.core.layout import DATASET_SIDECAR, RESOLVED_CONFIG, indexed_keys, part_file, sidecar
 from tmg.core.provenance import write_provenance
-from tmg.core.records import IMAGES_FORMAT, LABELS_FORMAT, NPZ_FORMAT, RECORDS_DIR, read_attempts, record_file
+from tmg.core.records import (
+    IMAGES_FORMAT,
+    LABELS_FORMAT,
+    NPZ_FORMAT,
+    RECORDS_DIR,
+    read_attempts,
+    record_file,
+    sized_images_format,
+)
 from tmg.data.images import camera_obs_key, resize_frames
 
 SIDECAR = DATASET_SIDECAR
@@ -73,6 +81,9 @@ class DemoLayout:
     states_key: str | None = "states" # simulator states, or None when the generator keeps none in that layout
     labels_from_records: bool = False # pre-noise labels in ``records/labels_%06d.npz`` instead of the attempt npz
     images_from_records: bool = False # camera frames in ``records/images_%06d.npz`` (AutoData keeps no camera group)
+    # further image sizes ``(height, width)`` whose frames the records hold as recorded during generation
+    # (``records/images_<h>x<w>_%06d.npz``; ``generator.extra_image_sizes()``, set by ``build_dataset``)
+    sized_images: tuple[tuple[int, int], ...] = ()
     success_only_file: bool = True    # the file lists successes in attempt order
     # nested state groups of the demo copied whole into the dataset demo for replay (Isaac Lab: initial_state, states);
     # () for generators whose states are one flat dataset (``states_key``: MimicGen, CP-Gen)
@@ -86,6 +97,7 @@ class DemoLayout:
     def __post_init__(self):
         for name in ("replay_groups", "per_step_groups", "replay_attrs"):
             object.__setattr__(self, name, tuple(str(g) for g in getattr(self, name)))
+        object.__setattr__(self, "sized_images", tuple(tuple(int(v) for v in size) for size in self.sized_images))
         if self.states_key and "states" in self.replay_groups:
             raise ValueError("demo_layout(): a flat states_key and a replay group 'states' would write the same name")
         if set(self.per_step_groups) - set(self.replay_groups):
@@ -192,16 +204,20 @@ def candidate_records_dir(pool: Path, c: Candidate) -> Path:
     return Path(pool) / CHUNKS_DIR / c["chunk"] / RECORDS_DIR
 
 
-def recorded_frames_file(c: Candidate, layout: DemoLayout, records: Path) -> Path | None:
-    """The records file that holds the candidate's camera frames (``records/images_%06d.npz``), or None when the
-    layout keeps the frames in the generator's demonstration file."""
+def recorded_frames_file(c: Candidate, layout: DemoLayout, records: Path, image_size=None) -> Path | None:
+    """The records file that holds the candidate's camera frames: the file of ``image_size`` when the pool recorded that
+    size as a further one (``layout.sized_images``, ``records/images_<h>x<w>_%06d.npz``), else ``records/images_%06d.npz``
+    when the layout keeps the frames in the records, else None (they are in the generator's demonstration file)."""
+    if image_size and tuple(int(v) for v in image_size) in layout.sized_images:
+        return record_file(records, sized_images_format(image_size), c["attempt"])
     return record_file(records, IMAGES_FORMAT, c["attempt"]) if layout.images_from_records else None
 
 
-def stored_camera_frames(c: Candidate, demo, cameras: list[str], layout: DemoLayout, records: Path):
+def stored_camera_frames(c: Candidate, demo, cameras: list[str], layout: DemoLayout, records: Path, image_size=None):
     """Yield ``(camera, obs key, frames)`` per camera, the frames as the pool stores them (no resize).
 
-    Frames come from ``records/images_%06d.npz`` when the layout says so (AutoData), else from the generator's
+    Frames come from the records when the layout says so (AutoData: ``records/images_%06d.npz``) or when the pool
+    recorded ``image_size`` as a further image size (``recorded_frames_file``), else from the generator's
     demonstration file under ``layout.image_key`` or Arena's ``camera_obs/<cam>``. This is the one place that knows where
     a generator keeps its images: the dataset writer (``_camera_frames``) and the pool check (``tmg.data.pool_check``)
     both read through it.
@@ -210,7 +226,7 @@ def stored_camera_frames(c: Candidate, demo, cameras: list[str], layout: DemoLay
         DatasetError: a camera is missing or its frame count disagrees with the records.
     """
     frames_npz = None
-    frames_path = recorded_frames_file(c, layout, records) if cameras else None
+    frames_path = recorded_frames_file(c, layout, records, image_size) if cameras else None
     if frames_path is not None:
         if not frames_path.exists():
             raise DatasetError(f"{c['chunk']}/{c['demo_key']}: no recorded images {frames_path.name}")
@@ -239,13 +255,13 @@ def needs_resize(frames: np.ndarray, image_size) -> bool:
 
 def _camera_frames(c: Candidate, demo, cameras: list[str], observation: dict, layout: DemoLayout, records: Path):
     """Yield ``(obs key, (T, H, W, 3) uint8 frames)`` per camera of the observation config: the stored frames
-    (``stored_camera_frames``), resized to ``observation.image_size`` when their size differs (Arena's 512x512 head
-    camera -> 128x128).
+    (``stored_camera_frames``; those recorded at ``observation.image_size`` when the pool has them), resized to
+    ``observation.image_size`` when their size differs (Arena's 512x512 head camera -> 128x128).
 
     Raises:
         DatasetError: a camera is missing or its frame count disagrees with the records.
     """
-    for _, key, arr in stored_camera_frames(c, demo, cameras, layout, records):
+    for _, key, arr in stored_camera_frames(c, demo, cameras, layout, records, observation.get("image_size")):
         if needs_resize(arr, observation.get("image_size")):
             arr = resize_frames(arr, observation["image_size"])     # e.g. Arena's 512x512 head camera -> 128x128
         yield key, arr
@@ -431,7 +447,8 @@ def build_dataset(cfg) -> dict:
     from tmg.generation.generators import make_generator
 
     generator = make_generator(plain)
-    layout = DemoLayout.from_mapping(generator.demo_layout())
+    # the further image sizes this pool recorded are the generation's choice, not the generator's static layout
+    layout = replace(DemoLayout.from_mapping(generator.demo_layout()), sized_images=generator.extra_image_sizes())
     cands = candidates(pool, layout)
     chosen = select(cands, int(plain["size"]), int(plain["seed"]))
     # CP-Gen: the authors' noisy-state replay re-renders the chosen successes; the candidates then point at those files

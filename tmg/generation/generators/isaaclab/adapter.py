@@ -47,10 +47,18 @@ from tmg.core.chunks import CHUNK_DONE, Chunk, read_json
 from tmg.core.records import ATTEMPTS_JSONL, RECORDS_DIR, read_attempts, validate_records
 from tmg.generation.base import CALIBRATION, ChunkSpec, SyntheticDataGenerator
 from tmg.generation.method.fit_layout import FitLayout, SanityLimits
-from tmg.generation.method.fit_records import Attempts, judge_sanity, merge_sanity, print_sanity, sanity_report, scene_errors
+from tmg.generation.method.fit_records import (
+    Attempts,
+    judge_sanity,
+    merge_sanity,
+    print_sanity,
+    sanity_report,
+    scene_errors,
+)
 from tmg.generation.method.interfaces import Arms, HeldRule
 from tmg.generation.method.success_model import FEATURES, HELD_FEATURES
 from tmg.generation.simulators.isaaclab import validate_isaaclab_scene
+from tmg.generation.simulators.isaaclab_render import ResetRender
 from tmg.generation.simulators.scenes import load_scene_file
 
 ENTRYPOINT = "tmg.generation.generators.isaaclab.entrypoint"
@@ -122,7 +130,8 @@ class IsaacLabGenerator(SyntheticDataGenerator):
         extra = {"package": self.package, "soft": self.soft_objects,
                  **({"runtime_module": self.runtime_module} if self.runtime_module else {}),
                  "script": self.script_path(), "script_args": args, "layout": self.layout_dict(),
-                 "graft_hashes": dict(self.generator_cfg.get("graft_hashes") or {}), **self.task_extra(inputs)}
+                 "graft_hashes": dict(self.generator_cfg.get("graft_hashes") or {}), **self.task_extra(inputs),
+                 **self.render_extra(self.recorded_cameras(inputs))}
         spec = ChunkSpec(
             chunk={"index": chunk.index, "seed": chunk.seed, "attempts": chunk.attempts}, generator=self.generator_cfg["name"],
             task=self.task, scene=self.scene_dict(), method=self.method,
@@ -167,6 +176,31 @@ class IsaacLabGenerator(SyntheticDataGenerator):
     def generator_config_text(self, inputs: dict) -> str:
         """``ChunkSpec.generator_config``: the official generator's own config file (none for the Isaac Lab scripts)."""
         return ""
+
+    def recorded_cameras(self, inputs: dict) -> list[str]:
+        """The cameras whose frames the chunk stores (the task's; the AutoData adapter: those of ``chunk_inputs``)."""
+        return [str(c) for c in (self.task.get("cameras") or [])]
+
+    def extra_image_sizes(self) -> list[list[int]]:
+        """``generation.protocol.extra_image_sizes``: further ``[height, width]`` the cameras are recorded at in the same
+        run, next to ``task.image_size`` (none unless the generation config lists them)."""
+        return [[int(v) for v in size] for size in (self.protocol.get("extra_image_sizes") or [])]
+
+    def render_extra(self, cameras: list[str]) -> dict:
+        """The camera settings of ``spec.extra`` that exist only when asked for, so that a chunk made without them keeps
+        its identity: ``sized_images`` (the further image sizes of ``cameras``; ``runtime.sized_images_of``) and
+        ``reset_render`` (``generator.reset_render`` with ``task.reset_render``; ``simulators.isaaclab_render``). Both
+        concern pictures only and are left out of a chunk that stores no camera."""
+        if not cameras:
+            return {}
+        out = {}
+        sizes = self.extra_image_sizes()
+        if sizes:
+            out["sized_images"] = {"cameras": list(cameras), "stored_size": [int(v) for v in self.task["image_size"]], "sizes": sizes}
+        reset_render = ResetRender.from_config(self.generator_cfg, self.task)
+        if reset_render != ResetRender():
+            out["reset_render"] = reset_render.as_dict()
+        return out
 
     def cluster_device(self) -> str:
         """``cluster.device`` (the GPU Isaac Sim renders and simulates on), default ``cuda:0``."""

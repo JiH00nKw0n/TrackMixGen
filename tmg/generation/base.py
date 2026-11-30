@@ -213,6 +213,11 @@ class SyntheticDataGenerator(ABC):
     def demo_layout(self) -> dict:
         """How ``tmg dataset`` reads this generator's chunk outputs (the ``tmg.data.dataset.DemoLayout`` fields)."""
 
+    def extra_image_sizes(self) -> list[list[int]]:
+        """Further ``[height, width]`` at which the pool's records hold the camera frames next to the stored size
+        (``tmg.data.dataset.DemoLayout.sized_images``; the Isaac Lab generators: generation.protocol.extra_image_sizes)."""
+        return []
+
     def chunk_environment(self) -> dict:
         """Extra environment variables of a chunk process."""
         return {}

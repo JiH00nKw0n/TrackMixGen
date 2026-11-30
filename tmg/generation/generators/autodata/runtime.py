@@ -35,6 +35,10 @@ Images: Isaac Lab's recorder stores the ``policy`` observation group only, and t
 runtime therefore reads the camera frames itself from ``env.obs_buf`` right before each step (the observation the policy
 will see), resizes them to the task's image size and, for a successful attempt, writes ``records/images_%06d.npz`` (one
 ``(T, H, W, 3)`` uint8 array per camera). ``tmg dataset`` reads them from there (``demo_layout()['images_from_records']``).
+The capture is the base runtime's (``..isaaclab.frames.FrameCapture``), which also stores the further image sizes of
+``generation.protocol.extra_image_sizes``. The first frame of an attempt shows its reset scene because the environment's
+reset renders as ``generator.reset_render`` says (``simulators.isaaclab_render``; Arena's own setting renders nothing at
+a reset, so until 2026-11-30 frame 0 was the last picture of the attempt before).
 """
 from __future__ import annotations
 
@@ -45,14 +49,16 @@ from pathlib import Path
 
 import numpy as np
 
-from tmg.core.records import IMAGES_FORMAT, record_file
+from tmg.generation.generators.isaaclab.frames import FrameCapture
 from tmg.generation.generators.isaaclab.runtime import (
     IsaacLabLayout,
     IsaacLabRuntime,
     _np,
+    frame_capture_of,
     graft_builder,
     held_rule_of,
     installed_about,
+    reset_render_of,
 )
 from tmg.generation.graft import Graft
 from tmg.generation.simulators.isaaclab import measured_eef_poses
@@ -90,12 +96,10 @@ class AutoDataRuntime(IsaacLabRuntime):
     hand_var = "src_subtask_passthrough_actions"
     boundary_var = "selected_boundary"
 
-    def __init__(self, method, layout: IsaacLabLayout, records_dir: Path | None, cameras=(), image_size=None, held_rule=None):
-        super().__init__(method, layout, records_dir, held_rule=held_rule)
+    def __init__(self, method, layout: IsaacLabLayout, records_dir: Path | None, held_rule=None,
+                 frames: FrameCapture | None = None, reset_render=None):
+        super().__init__(method, layout, records_dir, held_rule=held_rule, frames=frames, reset_render=reset_render)
         self._said_no_terms = False
-        self.cameras = [str(c) for c in (cameras or [])]
-        self.image_size = tuple(int(v) for v in image_size) if image_size else None
-        self._frames: dict[str, list[np.ndarray]] = {}
 
     # package hooks -------------------------------------------------------------------------------
     def action_owner(self, generator):
@@ -156,32 +160,8 @@ class AutoDataRuntime(IsaacLabRuntime):
     # attempt boundaries --------------------------------------------------------------------------
     def begin_attempt(self, generator, env_id: int, success_term=None) -> None:
         super().begin_attempt(generator, env_id)
-        self._frames = {cam: [] for cam in self.cameras}
         if success_term is not None:
             reset_success_term(success_term, [env_id])      # Arena's class-based term keeps progress state per env
-
-    def end_attempt(self, generator, env_id: int, results: dict) -> None:
-        super().end_attempt(generator, env_id, results)
-        if self.records_dir is not None and results.get("success") and self._frames and all(self._frames.values()):
-            np.savez_compressed(record_file(Path(self.records_dir), IMAGES_FORMAT, self.rec.attempt),
-                                **{cam: np.stack(frames) for cam, frames in self._frames.items()})
-        self._frames = {}
-
-    def capture_frames(self, env, env_id: int) -> None:
-        """Read the task's cameras from ``env.obs_buf`` (any observation group) for the current step."""
-        if not self.cameras:
-            return
-        from tmg.data.images import resize_frames
-
-        groups = getattr(env, "obs_buf", None) or {}
-        for cam in self.cameras:
-            group = next((g for g in groups.values() if isinstance(g, dict) and cam in g), None)
-            if group is None:
-                raise KeyError(f"camera {cam!r} is in no observation group ({list(groups)}); was the environment built with cameras?")
-            frame = _np(group[cam][env_id])
-            if frame.dtype != np.uint8:
-                frame = (np.clip(frame, 0, 1) * 255).astype(np.uint8) if frame.max() <= 1.0 else frame.astype(np.uint8)
-            self._frames[cam].append(resize_frames(frame, self.image_size) if self.image_size else frame)
 
     # per-step records ----------------------------------------------------------------------------
     def record_step(self, multi_waypoint, env, env_id: int, obs, success: bool) -> None:
@@ -199,7 +179,7 @@ class AutoDataRuntime(IsaacLabRuntime):
         super().record_step(multi_waypoint, env, env_id, obs, success)
 
     def record_command(self, multi_waypoint, datastream, env_id: int, play_action) -> None:
-        self.capture_frames(datastream.get_env(), env_id)       # pre-step observation, paired with this step's action
+        self.frames.capture(datastream.get_env(), env_id)       # pre-step observation, paired with this step's action
         self._pend_command(multi_waypoint, self.measured_poses(datastream, env_id, list(multi_waypoint.waypoints)), play_action)
 
 
@@ -263,8 +243,10 @@ def install_from_spec(spec: dict, namespace: dict | None = None) -> dict:
 
     layout = IsaacLabLayout.from_spec(spec["extra"]["layout"])
     method = build_method(spec["method"], chunk_seed=int(spec["chunk"]["seed"]), arms=layout.eefs)
+    cameras = spec["extra"]["cameras"] if "cameras" in spec["extra"] else (spec["task"].get("cameras") or [])
+    image_size = spec["extra"].get("image_size") or spec["task"].get("image_size")
     runtime = AutoDataRuntime(method, layout, records_dir=Path(spec["records_dir"]), held_rule=held_rule_of(spec),
-                              cameras=spec["extra"]["cameras"] if "cameras" in spec["extra"] else (spec["task"].get("cameras") or []),
-                              image_size=spec["extra"].get("image_size") or spec["task"].get("image_size"))
+                              frames=frame_capture_of(spec, stored=True, cameras=cameras, image_size=image_size),
+                              reset_render=reset_render_of(spec))
     info = install(runtime, dict(spec["extra"].get("graft_hashes") or {}))
     return info

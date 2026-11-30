@@ -31,10 +31,16 @@ HELD_RULE = {"version": 1, "rigid_m": 0.20, "nodes_m": 0.10}       # scene_readi
 
 def make_runtime(method, records_dir=None, cameras=()):
     from tmg.generation.generators.autodata.runtime import AutoDataRuntime
+    from tmg.generation.generators.isaaclab.frames import FrameCapture, FrameStream
     from tmg.generation.method.interfaces import HeldRule
 
-    return AutoDataRuntime(method, dex_layout(), records_dir=records_dir, cameras=cameras, image_size=None,
-                           held_rule=HeldRule.from_mapping(HELD_RULE))
+    return AutoDataRuntime(method, dex_layout(), records_dir=records_dir, held_rule=HeldRule.from_mapping(HELD_RULE),
+                           frames=FrameCapture(cameras, [FrameStream.stored(None)]))
+
+
+def captured(rt, cam="cam"):
+    """The frames of the runtime's one stream captured for ``cam`` in the current attempt."""
+    return rt.frames._frames[0][cam]
 
 
 def datagen_info(num_steps, offset, eefs=("left", "right"), obj="object"):
@@ -210,7 +216,7 @@ def test_attempt_records_labels_frames_subtasks_and_resets_the_success_term(torc
                                           "right": W(pose=T(pose(2.0)), passthrough_action={"right": T([0.0, 1.0])}, noise=0.02)})
     action = ds.target_eef_pose_to_action({e: w.pose for e, w in mw.waypoints.items()}, {}, {"left": 0.01}, 0)
     rt.record_command(mw, ds, 0, action)
-    assert len(rt._frames["cam"]) == 1 and rt._frames["cam"][0].dtype == np.uint8 and rt._frames["cam"][0][0, 0, 0] == 127
+    assert len(captured(rt)) == 1 and captured(rt)[0].dtype == np.uint8 and captured(rt)[0][0, 0, 0] == 127
     rt.record_step(mw, ds.get_env(), 0, None, True)
     rt.end_attempt(gen, 0, {"success": True})
     line = json.loads((tmp_path / "attempts.jsonl").read_text().splitlines()[0])
@@ -221,7 +227,7 @@ def test_attempt_records_labels_frames_subtasks_and_resets_the_success_term(torc
     assert rec["a_pre"].shape == (1, 14) and rec["a_pre"][0, 0] == 1.0 and rec["a_pre"][0, 7] == 2.0 and rec["noise"].tolist() == [np.float32(0.02)]
     assert rec["a_label"][0, 1] == 0.0 and rec["a_exec"][0, 1] != 0.0                     # the label is the noiseless action
     images = np.load(tmp_path / "images_000000.npz")
-    assert images["cam"].shape == (1, 4, 4, 3) and rt._frames == {}
+    assert images["cam"].shape == (1, 4, 4, 3)
     assert ds.target_eef_pose_to_action.__func__ is FakeDatastream.target_eef_pose_to_action    # wrapper restored
     assert np.load(tmp_path / "labels_000000.npz")["actions_pre_noise"].shape == (1, 14)
 
@@ -250,7 +256,7 @@ def test_end_attempt_writes_no_images_for_a_failed_attempt(torch, tmp_path):
     rt = make_runtime(Method0(), records_dir=tmp_path, cameras=["cam"])
     ds = FakeDatastream(torch)
     rt.begin_attempt(types.SimpleNamespace(datastream=ds), 0)
-    rt.capture_frames(ds.get_env(), 0)
+    rt.frames.capture(ds.get_env(), 0)
     rt.end_attempt(types.SimpleNamespace(datastream=ds), 0, {"success": False})
     assert not (tmp_path / "images_000000.npz").exists() and (tmp_path / "attempts.jsonl").exists()
 
@@ -259,10 +265,10 @@ def test_begin_attempt_discards_frames_of_an_aborted_attempt(torch):
     rt = make_runtime(Method0(), cameras=["cam"])
     ds = FakeDatastream(torch)
     rt.begin_attempt(types.SimpleNamespace(datastream=ds), 0)
-    rt.capture_frames(ds.get_env(), 0)
+    rt.frames.capture(ds.get_env(), 0)
     rt._restore_label_wrapper()                       # the attempt died before end_attempt (as the tracking loop's except does)
     rt.begin_attempt(types.SimpleNamespace(datastream=ds), 0)
-    assert rt._frames == {"cam": []} and rt._labels == [] and rt._selected == {}
+    assert captured(rt) == [] and rt._labels == [] and rt._selected == {}
 
 
 def test_measured_poses_prefer_the_configured_links(torch):
@@ -350,7 +356,7 @@ def test_install_from_spec_grafts_autodata_and_wraps_the_success_term_setup(tmp_
                                "final return value bound to 'success'", "before final return: _tmg.record_step(self, env, env_id, None, success)"]
     assert dg.DataGenerator.generate.__name__ == "generate" and len(info["hashes"]) == 3
     runtime = dg.DataGenerator.generate_eef_subtask_trajectory.__globals__["_tmg"]
-    assert type(runtime) is rt.AutoDataRuntime and runtime.cameras == ["cam"] and runtime.image_size == (8, 8)
+    assert type(runtime) is rt.AutoDataRuntime and runtime.frames.cameras == ["cam"] and [s.size for s in runtime.frames.streams] == [(8, 8)]
     assert runtime.layout.arm_action_dims == {"left": (0, 7), "right": (7, 14)} and runtime.layout.noise_draw_shapes == (3, 4, 3, 4)
     assert dg.DataGenerator.generate.__globals__["_tmg"] is runtime          # the official generate, grafted
 

@@ -9,7 +9,10 @@ success termination taken out of the config and called by hand. Each scene of th
 
 1. ``env.seed(seed)``, ``torch.manual_seed``, ``numpy.random.seed`` and ``random.seed`` with the scene seed, then
    ``env.reset()``: the reset events draw the placement from the seeded generator, so a scene index gives the same
-   placement in every run (same evaluation seed), whatever the policy or the condition;
+   placement in every run (same evaluation seed), whatever the policy or the condition. The first observation shows
+   that scene: the reset renders as ``generator.reset_render`` says (``simulators.isaaclab_render.ResetRender``, the
+   setting the generation records its first frame with; without it an Arena environment hands out the last picture
+   of the episode before);
 2. the policy server is told ``reset`` with the episode's policy seed, then asked for an action every control
    step from the observation (``observation.images.<cam>`` (3, H, W) uint8 from the camera terms,
    ``observation.state`` = the task's robot state terms concatenated);
@@ -40,6 +43,7 @@ from tmg.evaluation.session import Scene, play_scenes, policy_input
 from tmg.generation.generators.autodata.runtime import reset_success_term
 from tmg.generation.simulators.isaaclab import apply_camera_size, apply_scene
 from tmg.generation.simulators.isaaclab_lowdim import add_lowdim_terms
+from tmg.generation.simulators.isaaclab_render import ResetRender
 
 
 def launch_app(generator_cfg: dict, device: str):
@@ -150,6 +154,9 @@ def build_env(plain: dict, device: str):
     print(f"[tmg] scene {plain['scene'].get('name')}: {'ranges applied ' + str(applied) if applied else 'official ranges kept'}", flush=True)
     added = add_lowdim_terms(env_cfg, task)             # the same low-dim object terms the generation recorded
     print(f"[tmg] low-dim observation terms: {added if added else 'none'}", flush=True)
+    rendered = ResetRender.from_config(plain["generator"], task).configure(env_cfg)   # the first observation shows the reset scene
+    if rendered:
+        print(f"[tmg] reset render: {rendered}", flush=True)
     observation = plain.get("observation") or {}
     if observation.get("cameras") and observation.get("image_size") and task.get("image_size"):
         # an observation of another image size than the task's datasets store (image_highres): the cameras deliver it the
@@ -230,13 +237,16 @@ def observation_input(obs_dict: dict, observation: dict) -> dict:
     return policy_input(flat, observation, image_key="{cam}")
 
 
-def run_episode(env, success_term, policy: PolicyClient, reset: Scene, task: dict, observation: dict, *, horizon: int, seed: int) -> dict:
-    """Play one seed-fixed scene; returns ``{"success", "steps", "error", "initial"}``."""
+def run_episode(env, success_term, policy: PolicyClient, reset: Scene, task: dict, observation: dict, *, horizon: int, seed: int,
+                reset_render: ResetRender | None = None) -> dict:
+    """Play one seed-fixed scene; returns ``{"success", "steps", "error", "initial"}``. ``reset_render``: what is done after
+    the reset so that the first observation shows the reset scene (``ResetRender.refresh``; None: nothing)."""
     import torch
 
     try:
         seed_all(int(reset["seed"]), env)
         obs_dict, _ = env.reset()
+        obs_dict = (reset_render.refresh(env) if reset_render is not None else None) or obs_dict
         reset_success_term(success_term, [0])        # class-based terms keep per-environment progress state
         initial = initial_placement(env)
         policy.reset(seed, task.get("instruction"))
@@ -267,12 +277,13 @@ def play_isaaclab(plain: dict, todo: list[Scene], checkpoint: str, horizon: int,
         register_arena_environment(task, device, seed=int(ev["seed"]))
     import_task_modules(plain["generator"], task)
     env, success_term, task_id = build_env(plain, device)
-    print(f"[tmg] Isaac Lab environment {task_id} on {device}; success term {getattr(success_term.func, '__name__', success_term.func)} "
+    reset_render = ResetRender.from_config(plain["generator"], task)
+    print(f"[tmg] Isaac Lab environment {task_id} on {device}; reset render {reset_render.as_dict()}; success term {getattr(success_term.func, '__name__', success_term.func)} "
           f"called after every step", flush=True)
 
     def run_one(policy, reset, seed):
         # the scene seed goes first in the row, before success/steps/error/initial
-        result = run_episode(env, success_term, policy, reset, task, obs_cfg, horizon=horizon, seed=seed)
+        result = run_episode(env, success_term, policy, reset, task, obs_cfg, horizon=horizon, seed=seed, reset_render=reset_render)
         return {"scene_seed": int(reset["seed"]), **result}
 
     try:

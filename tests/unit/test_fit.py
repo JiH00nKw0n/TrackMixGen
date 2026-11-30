@@ -351,7 +351,7 @@ def test_the_adapters_declare_their_fit_layouts_and_tasks_declare_missing_signal
         assert "per_step_subtask_signals" not in g and "tasks_without_step_signals" not in g
         assert g["defaults"] == ["isaaclab_common", "_self_"] and "scene_reading" not in g and "record_checks" not in g
     common = yaml.safe_load((GENERATORS / "isaaclab_common.yaml").read_text())
-    assert sorted(common) == ["default_max_workers", "record_checks", "replay", "scene_reading"]
+    assert sorted(common) == ["default_max_workers", "record_checks", "replay", "reset_render", "scene_reading"]
     for path in ("softmimicgen/task/towel", "dexmimicgen/task/bottle_door", "dexmimicgen/task/microwave", "dexmimicgen/task/pick_place"):
         lines = [line for line in (GENERATORS / f"{path}.yaml").read_text().splitlines() if "task_success" in line]
         assert len(lines) == 1 and lines[0].startswith("fit: {reached: task_success}")     # one line, explained once per generator

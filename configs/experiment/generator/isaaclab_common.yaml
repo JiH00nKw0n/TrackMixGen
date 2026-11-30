@@ -61,3 +61,15 @@ replay:
   states: {steps: states, initial: initial_state, frame_state: before_step, scene_attr: null}
   settle_renders: 0
   sync_physics_seconds: null
+
+# What makes the FIRST observation after every reset show the reset scene, in generation (the stored frame 0) and in
+# evaluation (the policy's first input) alike (tmg/generation/simulators/isaaclab_render.py). null: nothing is done, the
+# environment's own reset is trusted (SoftMimicGen's environments render at their reset: Rope and Towel frame 0 against
+# frame 1 differ by 0.33 and 0.17 where the next pair differs by 0.36 and 0.24, measured 2026-11-30).
+#   num_rerenders: the environment's reset renders at least this many times (never lowers the environment's own value).
+#   sync_physics_seconds: null, or one PhysX call of that duration after the reset, then the cameras are rendered and
+#     the observation is computed again (the `replay` key of the same name does this for a written state).
+#   settle_renders: further render-and-read passes after the reset.
+# A task may override keys with `task.reset_render`. Part of a chunk's identity when the chunk stores cameras (the
+# pictures differ); a chunk without cameras is the same chunk with or without it.
+reset_render: null

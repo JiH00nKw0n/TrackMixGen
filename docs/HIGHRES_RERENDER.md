@@ -192,3 +192,28 @@ first observation of an episode is presumably also the previous episode's last p
 Rope and Towel (deformable objects) get their 224x224 datasets from a new generation that
 records both image sizes instead (decision 2026-11-30). The dataset files published before `tmg dataset` copied the state
 groups (the five `Mayfull/<task>` baselines) hold no states at all and are refused at once.
+
+## First frame corrected and two image sizes from one generation (2026-11-30)
+
+User decision 2026-11-30: the stale first frame is corrected at the source and every Soft/Dex image dataset (the official
+baselines and SkillMix, five tasks) is generated anew, recording both image sizes in the same run; no stored state is
+drawn again for them.
+
+- **First observation after a reset** (`generator.reset_render`, `tmg/generation/simulators/isaaclab_render.py`). The
+  generation (chunk entrypoint, runtimes) and the evaluation (`isaaclab_rollout.build_env`, `run_episode`) read one
+  setting: `num_rerenders` is written into the environment's own reset (`num_rerenders_on_reset`; Isaac Lab 2.x:
+  `rerender_on_reset`), and `sync_physics_seconds` / `settle_renders` make a PhysX call and render-and-read passes after
+  the reset. DexMimicGen sets `num_rerenders: 1` (Arena's environments had 0; our Pick Place camera environment already
+  asked for one render, so it is not changed); SoftMimicGen sets nothing (its environments render at their reset). The
+  setting is part of the identity of a chunk that stores cameras, so an image pool made before is never continued by this
+  code; a chunk without cameras (the unmix and randmix pools of the SkillMix fit) keeps its identity.
+- **Two image sizes** (`GENERATION=pool_isaac_twosize`, `generation.protocol.extra_image_sizes: [[224, 224]]`). A camera
+  that renders the task's size directly gets a twin sensor of the second size at the same pose and lens and a twin
+  observation term outside the policy group (`simulators.isaaclab.add_sized_cameras`); a camera stored resized (Arena's
+  512x512 head camera) has the same render resized to both sizes. The runtime writes the second size per successful
+  attempt to `records/images_224x224_%06d.npz` (`generators/isaaclab/frames.py`), next to the stored size where it always
+  was (the recorder's file for SoftMimicGen, `records/images_%06d.npz` for DexMimicGen). `make dataset` with
+  `OBSERVATION=image` and with `OBSERVATION=image_highres` writes the two datasets of the same demonstrations
+  (`.../pool_isaac_twosize/image/` and `.../pool_isaac_twosize/image_highres/`), each with the state groups.
+- Policies trained or evaluated on Dex data from before this change saw the previous episode's last picture as their first
+  observation; results on the new data are comparable only with policies trained on the new data.

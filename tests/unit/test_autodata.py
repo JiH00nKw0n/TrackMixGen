@@ -68,7 +68,9 @@ def test_autodata_chunk_spec(tmp_path, monkeypatch):
         "layout": {"eefs": ["left", "right"], "arm_action_dims": {"left": [0, 7], "right": [7, 14]}, "hand_prefixes": None, "hand_term": None,
                    "measure_links": {"left": "left_hand_pitch_link", "right": "right_hand_pitch_link"}, "noise_draw_shapes": [3, 4, 3, 4]},
         "graft_hashes": hashes, "camera_module": None, "register_modules": [], "env_name": "gr1_open_microwave",
-        "cameras": ["robot_pov_cam_rgb"], "image_size": [128, 128]}
+        "cameras": ["robot_pov_cam_rgb"], "image_size": [128, 128],
+        # the Arena environment's reset renders once, so frame 0 shows the attempt's own scene (generator.reset_render)
+        "reset_render": {"num_rerenders": 1, "sync_physics_seconds": None, "settle_renders": 0}}
     assert spec.generator_config == yaml.safe_dump(written, sort_keys=False) and spec.chunk == {"index": 1, "seed": 30002, "attempts": 250}
     assert spec.records_dir == str(tmp_path / "c/records") and spec.expected_outputs == [str(tmp_path / "c/records/attempts.jsonl")]
     assert json.loads((tmp_path / "c" / "chunk_args.json").read_text()) == spec.extra["script_args"]
@@ -252,6 +254,7 @@ def test_success_term_helpers_handle_classes_and_functions():
 
 def test_runtime_captures_and_resizes_frames_from_any_observation_group(tmp_path):
     from tmg.generation.generators.autodata.runtime import AutoDataRuntime
+    from tmg.generation.generators.isaaclab.frames import FrameCapture, FrameStream
     from tmg.generation.generators.isaaclab.runtime import IsaacLabLayout
 
     class Method:
@@ -260,16 +263,18 @@ def test_runtime_captures_and_resizes_frames_from_any_observation_group(tmp_path
 
     layout = IsaacLabLayout(eefs=["left", "right"], arm_action_dims={"left": (0, 7), "right": (7, 14)}, hand_prefixes=None,
                             hand_term=None, measure_links=None)
-    rt = AutoDataRuntime(Method(), layout, records_dir=None, cameras=["robot_pov_cam_rgb"], image_size=[128, 128])
-    rt._frames = {"robot_pov_cam_rgb": []}
+    def runtime(cameras, image_size):
+        return AutoDataRuntime(Method(), layout, records_dir=None, frames=FrameCapture(cameras, [FrameStream.stored(image_size)]))
+
+    rt = runtime(["robot_pov_cam_rgb"], [128, 128])
 
     class Env:
         obs_buf = {"policy": {"left_eef_pos": np.zeros((1, 3))},  # noqa: RUF012  test stub
                    "camera_obs": {"robot_pov_cam_rgb": (np.random.default_rng(3).random((1, 512, 512, 3)) * 255).astype(np.uint8)}}
 
-    rt.capture_frames(Env(), 0)
-    rt.capture_frames(Env(), 0)
-    assert len(rt._frames["robot_pov_cam_rgb"]) == 2 and rt._frames["robot_pov_cam_rgb"][0].shape == (128, 128, 3)
+    rt.frames.capture(Env(), 0)
+    rt.frames.capture(Env(), 0)
+    captured = rt.frames._frames[0]["robot_pov_cam_rgb"]
+    assert rt.frames.steps() == 2 and captured[0].shape == (128, 128, 3)
     with pytest.raises(KeyError):
-        AutoDataRuntime(Method(), layout, None, cameras=["missing"], image_size=None)._frames.update(missing=[]) or \
-            AutoDataRuntime(Method(), layout, None, cameras=["missing"], image_size=None).capture_frames(Env(), 0)
+        runtime(["missing"], None).frames.capture(Env(), 0)
