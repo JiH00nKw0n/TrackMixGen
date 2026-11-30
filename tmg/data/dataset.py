@@ -29,7 +29,9 @@ Output layout (``<output>``, robomimic-compatible plus our extras)::
         attrs: chunk, attempt, num_samples, pool, model_file (the scene XML, copied when the generator's demo has it)
     mask/train                  (N,)   bytes            every demo key (one split; validation is by rollout)
 
-Selection is uniform without replacement among all successes of the pool (``seed``). The generator may then
+Selection is uniform without replacement among all successes of the pool (``seed``) unless a ``curation`` is chosen:
+a curator then scores ``curation.candidates`` uniformly drawn successes and the dataset keeps ``size`` of them by score
+(``tmg.data.curation``; the sidecar's ``curation_record`` block lists every candidate's score). The generator may then
 replace the files the chosen demos are read from (``prepare_selection``: CP-Gen's noisy-state replay renders new
 images and states; actions and records stay those of the chunk). The sidecar
 ``<stem>.DATASET.json`` lists the chosen (chunk, demo, attempt) triples and the pool's ``DONE.json`` summary;
@@ -51,6 +53,8 @@ from tmg.core.chunks import CHUNKS_DIR, POOL_DONE, chunk_is_done, read_json, wri
 from tmg.core.layout import DATASET_SIDECAR, RESOLVED_CONFIG, indexed_keys, part_file, sidecar
 from tmg.core.provenance import write_provenance
 from tmg.core.records import IMAGES_FORMAT, LABELS_FORMAT, NPZ_FORMAT, RECORDS_DIR, read_attempts, record_file
+from tmg.core.rollouts import task_state_keys
+from tmg.data.curation import DemoTable, build_curator, keep
 from tmg.data.images import camera_obs_key, resize_frames
 
 SIDECAR = DATASET_SIDECAR
@@ -144,6 +148,61 @@ def select(cands: list[Candidate], size: int, seed: int) -> list[Candidate]:
     rng = np.random.default_rng(int(seed))
     idx = np.sort(rng.choice(len(cands), size=size, replace=False))
     return [cands[i] for i in idx]
+
+
+def demo_table(cands: list[Candidate], layout: DemoLayout, state_keys: list[str]) -> DemoTable:
+    """The candidates as a curator reads them (``tmg.data.curation.DemoTable``): per candidate the observation keys
+    ``state_keys`` of the generator's demonstration file concatenated, and its action labels.
+
+    Raises:
+        DatasetError: a state key is not in the pool's demonstrations.
+    """
+    states, actions = [], []
+    open_files: dict[str, h5py.File] = {}
+    try:
+        for c in cands:
+            src = open_files.get(c["demo_file"])
+            if src is None:
+                src = open_files[c["demo_file"]] = h5py.File(c["demo_file"], "r")
+            demo = src["data"][c["demo_key"]]
+            missing = [k for k in state_keys if k not in demo["obs"]]
+            if missing:
+                raise DatasetError(f"{c['chunk']}/{c['demo_key']}: curation state keys {missing} not in the pool")
+            parts = [np.asarray(demo["obs"][k], dtype=np.float32) for k in state_keys]
+            states.append(np.concatenate([a.reshape(a.shape[0], -1) for a in parts], axis=1))
+            a = np.asarray(demo[layout.actions_key], dtype=np.float32)
+            actions.append(a.reshape(a.shape[0], -1))
+    finally:
+        for f in open_files.values():
+            f.close()
+    return DemoTable(states=states, actions=actions, state_keys=list(state_keys))
+
+
+def choose(cands: list[Candidate], plain: dict, layout: DemoLayout) -> tuple[list[Candidate], dict | None]:
+    """The candidates the dataset keeps and, with a curation, its record for the sidecar.
+
+    ``curation`` off: ``select`` (the uniform draw), record None. Otherwise (``tmg.data.curation``): the candidate set is
+    the uniform draw of ``curation.candidates`` successes with the dataset seed (null: all), the curator scores it from
+    the task's ``curation.state_groups`` keys and the actions, and ``curation.keep.rule`` picks ``size`` of them.
+    """
+    size, seed = int(plain["size"]), int(plain["seed"])
+    curation = dict(plain.get("curation") or {})
+    curator = build_curator(curation, seed=seed)
+    if curator is None:
+        return select(cands, size, seed), None
+    wanted = curation.get("candidates")
+    considered = select(cands, len(cands) if wanted is None else int(wanted), seed)
+    if len(considered) <= size:
+        raise DatasetError(f"curation {curation.get('name')!r}: {len(considered)} candidates for a dataset of {size}; the "
+                           f"candidate set must be larger than the dataset (curation.candidates)")
+    scores = curator.scores(demo_table(considered, layout, task_state_keys(plain["task"], curation.get("state_groups"))))
+    rule = str((curation.get("keep") or {}).get("rule"))
+    kept = keep(scores, size, seed, rule)
+    record = {"name": curation.get("name"), **curator.describe(), "keep": rule, "candidates": len(considered),
+              "threshold": scores.threshold, **scores.about,
+              "scores": [{"chunk": c["chunk"], "attempt": c["attempt"], "score": round(float(v), 6)}
+                         for c, v in zip(considered, scores.values)]}
+    return [considered[i] for i in kept], record
 
 
 def _subtask_of_step(z) -> np.ndarray:
@@ -360,19 +419,22 @@ def build_dataset(cfg) -> dict:
     generator = make_generator(plain)
     layout = DemoLayout.from_mapping(generator.demo_layout())
     cands = candidates(pool, layout)
-    chosen = select(cands, int(plain["size"]), int(plain["seed"]))
+    chosen, curated = choose(cands, plain, layout)
     # CP-Gen: the authors' noisy-state replay re-renders the chosen successes; the candidates then point at those files
     to_write, prepared = generator.prepare_selection(chosen, pool=pool, output=output, observation=plain["observation"])
     meta = {"task": plain["task"]["name"], "generator": plain["generator"]["name"], "scene": plain["scene"]["name"],
             "method": plain["method"]["name"], "generation": plain["generation"]["name"],
             "observation": plain["observation"]["name"],
-            "label": str(plain["method"].get("labels", "executed")), "seed": int(plain["seed"])}
+            "label": str(plain["method"].get("labels", "executed")), "seed": int(plain["seed"]),
+            "curation": str((plain.get("curation") or {}).get("name", "none"))}
     stats = write_dataset(output, to_write, pool=pool, observation=plain["observation"], meta=meta, layout=layout)
     summary = {"path": str(output), "pool": str(pool), "candidates": len(cands), **stats, **meta,
                "chosen": [{k: c[k] for k in ("chunk", "demo_key", "attempt", "n_steps")} for c in chosen],
                "pool_done": read_json(pool / POOL_DONE)}
     if prepared is not None:
         summary["prepared"] = prepared
+    if curated is not None:
+        summary["curation_record"] = curated
     write_json(summary_path, summary)
     dump_yaml(plain, sidecar(output, RESOLVED_CONFIG))
     write_provenance(output.parent, extra={"command": "dataset", "output": str(output)})

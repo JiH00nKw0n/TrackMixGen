@@ -1,15 +1,18 @@
 # `tmg/generation/method/`: SkillMix
 
 This folder holds the one hook that every generator adapter calls (the segment mixer), its implementation, SkillMix,
-and the pieces it shares. Nothing here imports a simulator, so every class is unit-tested with numpy arrays alone. Two
-methods exist (`configs/experiment/method/`): `none`, the generator as released, and `skillmix`.
+and the pieces it shares. Nothing here imports a simulator, so every class is unit-tested with numpy arrays alone. The
+methods (`configs/experiment/method/`): `none`, the generator as released, `skillmix` (and `skillmix_sample`), and the
+baseline `mininter` (section 4).
 
 ```
-interfaces.py    MixContext, MixedSegment, SegmentMixer, Method, build_method and the mixer registry _MIXERS (MixerType)
+interfaces.py    MixContext, MixedSegment, AttemptPlan, SegmentMixer, Method, build_method and the mixer registry _MIXERS (MixerType)
 skillmix.py      SkillMixer (mixing.type: skillmix), the rule file (SkillMixRule, load_rule), softmax_weights,
                  RandmixDraws / randmix_weights (mixing.rule: randmix), symmetry alignment
 success_model.py the per-source features (scene, in-hand) and the rows of the fit (task-success label)
 event_mix.py     event-aligned blending of segments (mix_many; align_segments for CP-Gen)
+source_select.py SourceSelectMixer (mixing.type: source_select): one source per attempt chosen by a rule, no blending;
+                 the MinInter rule min_interpolation
 grippers.py      gripper state and event rules: gripper_states / change_indices (scalar sign commands),
                  SignGripper and ClosureGripper detectors (scalar +/- commands, many-joint hands), build_detector
 ```
@@ -93,3 +96,32 @@ the method name `skillmix_randmix`, so a generator that overrides `skillmix` lis
 
 Write its unit test next to `tests/unit/test_skillmix.py`. The identity check (`make verify-baseline`, `method=none`) does
 not depend on the mixer.
+
+## 4. Source selection through the hook: MinInter
+
+`source_select.py` holds a second mixer, `SourceSelectMixer` (`mixing.type: source_select`). It does not blend: a rule
+picks one source and the mixer returns that source's segment in the frame of the source the generator selected, so the
+generator's own transform lands it in the current scene. A selection baseline therefore needs no change of a generator.
+
+The rule `min_interpolation` (`configs/experiment/method/mininter.yaml`) is MinInter (Wang et al., arXiv 2606.24078):
+
+    delta(E1, E2) = (1 - w) ||p1 - p2||_2 + w ||R1^-1 R2 - I||_F                      (Eq. 4, w = mixing.rotation_weight = 0.5)
+    Inter(source) = delta(current eef, start of segment 0) + sum_k delta(end of segment k-1, start of segment k)   (Eq. 5)
+
+with every segment moved to the sampled scene (`O_now inv(O_src) E_src`), and the source with the smallest `Inter` used
+for every subtask of the attempt. The record of each subtask keeps `source` (the picked one), `source_a` (the generator's
+own pick), `interpolation` (the total per source) and `junctions` (the picked source's junction distances). The attempt
+record's `src_demo_inds` still lists the generator's own picks; read `mix.source`.
+
+A rule that decides once per attempt needs every subtask at the start. `MixContext.plan` (`AttemptPlan`) carries that: the
+current end-effector pose and, per subtask, the reference object's pose now and in every source and the first and last
+pose of every source's segment. A runtime fills it on the first subtask when the mixer class has `wants_plan = True`
+(`MimicGenRuntime.attempt_plan`). The Isaac Lab runtimes do not yet, and the mixer says so; CP-Gen plans the motion
+between its constraint segments, so it has no interpolation for this rule.
+
+| Subject | In this repository | In the paper |
+|---|---|---|
+| Object poses used for scoring | those at the start of the attempt | the same (a sampled initial state) |
+| Sources per trajectory | one for all subtasks | the same |
+| Generator's own selection | still runs (and draws), then replaced | replaced |
+| Tie | the lowest source index | not stated |

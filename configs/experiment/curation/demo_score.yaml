@@ -1,0 +1,26 @@
+# Demo-SCORE baseline (Chen et al., RSS 2025; alessing/demo-score): a classifier trained on the rollouts of a base policy
+# scores how much a demonstration looks like a successful rollout (tmg/data/curation/demo_score.py). Needs, before the
+# dataset step: the uniform dataset of size=<candidates> and the same seed, a policy trained on it, and evaluations of
+# several of its checkpoints with rollouts.record=true. Values of the official example sweep
+# (diffusion_policy/experiments/example/step2_classifier_sweep.py, demo_score/train_stepwise_classifier.py).
+name: demo_score
+enabled: true
+type: demo_score
+candidates: ???                     # successes drawn uniformly from the pool as the candidate set (null: every success);
+                                    # the base policy is trained on exactly this set
+state_groups: [robot_state, object_state]   # task keys whose observation keys form the state columns (as rollouts.state_groups)
+keep: {rule: threshold}             # official filter: keep those above the mean score of the training rollouts, then draw
+                                    # `size` of them; `top` keeps the `size` highest scores
+tag: _${.name}_c${.candidates}      # appended to the dataset file name and the run's policy folder
+device: auto
+rollouts:                           # needed by `tmg dataset` only (train and select_checkpoint read just name, candidates, tag)
+  train: []                         # evaluation output folders of the earlier checkpoints (each holds rollouts/)
+  cross_val: []                     # evaluation output folders of the checkpoint that chooses the classifier's epoch
+classifier:
+  hidden_sizes: [8, 8]
+  dropout: 0.3
+  lr: 1.0e-4
+  weight_decay: 0.1
+  batch_size: 1024
+  epochs: 3000
+  weight_ratio: 4

@@ -1,0 +1,5 @@
+# No curation: the dataset is a uniform draw of `size` successes of the pool (tmg/data/dataset.py select). `tag` is
+# empty, so the dataset file and the run folder keep the names they had before curation existed.
+name: none
+enabled: false
+tag: ""

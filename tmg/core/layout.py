@@ -4,9 +4,12 @@ The data root (``paths.root``) holds one subfolder per kind of result; a conditi
 pool, and datasets and runs extend that path::
 
     pools/<generator>/<task>/<scene>/<selection>/<method>/<generation>
-    datasets/<same six>/<observation>/n<size>_seed<seed>.hdf5     with its sidecars <stem>.DATASET.json and
+    datasets/<same six>/<observation>/n<size>_seed<seed><tag>.hdf5   with its sidecars <stem>.DATASET.json and
                                                                    <stem>.resolved_config.yaml next to it
-    runs/<same six>/<observation>/<policy>/seed<seed>              the run folder (layout below)
+    runs/<same six>/<observation>/<policy><tag>/seed<seed>         the run folder (layout below)
+
+``<tag>`` is the ``tag`` of the ``curation`` choice: empty without curation, so those paths are unchanged, and
+``_<curation>_c<candidates>`` for a curated dataset and the runs trained on it.
     resets/<generator>/<task>/<scene>/val<V>_test<T>_seed<seed>.hdf5   (``.json`` for the Isaac Lab generators)
 
 Run folder::
@@ -88,19 +91,20 @@ def dataset_dir(datasets_root: Path, condition: Condition, observation: str) -> 
     return Path(datasets_root).joinpath(*condition.parts, str(observation))
 
 
-def dataset_name(size: int, seed: int) -> str:
-    """``n<size>_seed<seed>.hdf5``."""
-    return f"n{int(size)}_seed{int(seed)}.hdf5"
+def dataset_name(size: int, seed: int, tag: str = "") -> str:
+    """``n<size>_seed<seed><tag>.hdf5`` (``tag``: the curation tag, empty without curation)."""
+    return f"n{int(size)}_seed{int(seed)}{tag}.hdf5"
 
 
-def dataset_path(datasets_root: Path, condition: Condition, observation: str, size: int, seed: int) -> Path:
+def dataset_path(datasets_root: Path, condition: Condition, observation: str, size: int, seed: int, tag: str = "") -> Path:
     """``output`` of ``tmg dataset`` and ``dataset.path`` of ``tmg train``."""
-    return dataset_dir(datasets_root, condition, observation) / dataset_name(size, seed)
+    return dataset_dir(datasets_root, condition, observation) / dataset_name(size, seed, tag)
 
 
-def run_dir(runs_root: Path, condition: Condition, observation: str, policy: str, seed: int) -> Path:
-    """``output`` of ``tmg train``: ``<runs_root>/<six parts>/<observation>/<policy>/seed<seed>``."""
-    return Path(runs_root).joinpath(*condition.parts, str(observation), str(policy), f"seed{int(seed)}")
+def run_dir(runs_root: Path, condition: Condition, observation: str, policy: str, seed: int, tag: str = "") -> Path:
+    """``output`` of ``tmg train``: ``<runs_root>/<six parts>/<observation>/<policy><tag>/seed<seed>`` (``tag``: the
+    curation tag of the dataset the run trains on, empty without curation)."""
+    return Path(runs_root).joinpath(*condition.parts, str(observation), f"{policy}{tag}", f"seed{int(seed)}")
 
 
 def resets_dir(resets_root: Path, generator: str, task: str, scene: str) -> Path:

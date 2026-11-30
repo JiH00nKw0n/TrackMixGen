@@ -35,6 +35,7 @@ from tmg.config import dump_yaml, resolved
 from tmg.core.io_json import append_jsonl, read_jsonl, write_json
 from tmg.core.layout import EPISODES, RESOLVED_CONFIG, SUMMARY, VALIDATION_JSONL, eval_output
 from tmg.core.provenance import write_provenance
+from tmg.core.rollouts import state_row, task_state_keys, write_rollout
 from tmg.evaluation.client import PolicyClient
 from tmg.evaluation.envs import ROBOSUITE_EVAL_KWARGS, is_isaaclab
 from tmg.evaluation.resets import read_resets, resets_path
@@ -96,8 +97,10 @@ def sync_controllers(env) -> None:
         controller.reset_goal()
 
 
-def run_episode(env, policy: PolicyClient, reset: Scene, task: dict, observation: dict, *, horizon: int, seed: int) -> dict:
-    """Play one stored scene; returns ``{"success", "steps", "error"}``."""
+def run_episode(env, policy: PolicyClient, reset: Scene, task: dict, observation: dict, *, horizon: int, seed: int,
+                state_log: list | None = None, state_keys: list[str] | None = None) -> dict:
+    """Play one stored scene; returns ``{"success", "steps", "error"}``. With ``state_log`` (a list), the observation keys
+    ``state_keys`` of every observation the policy acts on are appended to it, one row per step (``rollouts.record``)."""
     try:
         obs = env.reset_to({"states": reset["states"], "model": reset["model"]})
         sync_controllers(env)
@@ -105,6 +108,8 @@ def run_episode(env, policy: PolicyClient, reset: Scene, task: dict, observation
         policy.reset(seed, task.get("instruction"))
         success, steps = False, 0
         for steps in range(1, horizon + 1):
+            if state_log is not None:
+                state_log.append(state_row(obs, state_keys))
             action = policy.act(policy_input(obs, observation))
             obs, _, _, _ = env.step(action)
             if env.is_success()["task"]:
@@ -132,8 +137,11 @@ def _load_done(log: Path, checkpoint: str) -> dict[int, dict]:
     return done
 
 
-def _play_robosuite(plain: dict, task: dict, scene: dict, todo: list[Scene], checkpoint: str, horizon: int, record) -> None:
-    """Build the robosuite evaluation environment and play ``todo`` through the shared loop (``session.play_scenes``)."""
+def _play_robosuite(plain: dict, task: dict, scene: dict, todo: list[Scene], checkpoint: str, horizon: int, record,
+                    output: Path) -> None:
+    """Build the robosuite evaluation environment and play ``todo`` through the shared loop (``session.play_scenes``).
+    With ``rollouts.record`` every episode that ended without an error also writes its per-step states under
+    ``output`` (``tmg.core.rollouts``)."""
     obs_cfg, ev = plain["observation"], plain["evaluation"]
     env_name = register_env_class(task, scene)
     env_meta = None
@@ -144,8 +152,17 @@ def _play_robosuite(plain: dict, task: dict, scene: dict, todo: list[Scene], che
         print(f"[tmg] environment from the dataset's env_args ({plain['dataset']})", flush=True)
     env = make_env(env_name, obs_cfg, str(plain.get("robot", "Panda")), env_meta)
 
+    rollouts = dict(plain.get("rollouts") or {})
+    state_keys = task_state_keys(task, rollouts.get("state_groups")) if rollouts.get("record") else None
+
     def run_one(policy, reset, seed):
-        return run_episode(env, policy, reset, task, obs_cfg, horizon=horizon, seed=seed)
+        state_log = [] if state_keys is not None else None
+        result = run_episode(env, policy, reset, task, obs_cfg, horizon=horizon, seed=seed, state_log=state_log,
+                             state_keys=state_keys)
+        if state_log is not None and not result["error"]:
+            write_rollout(output, reset_index=reset["index"], states=state_log, success=result["success"], keys=state_keys,
+                          checkpoint=checkpoint)
+        return result
 
     play_scenes(todo, server=ev["server"], checkpoint=checkpoint, obs_cfg=obs_cfg, eval_seed=ev["seed"],
                 training_seed=plain.get("training_seed", 0), run_one=run_one, record=record)
@@ -189,12 +206,14 @@ def evaluate(cfg) -> dict:
         done[row["reset_index"]] = row
         print(f"[tmg]   reset {row['reset_index']} ({row['split']}): {'success' if row['success'] else 'fail'} in {row['steps']} steps", flush=True)
 
+    if (plain.get("rollouts") or {}).get("record") and is_isaaclab(plain):
+        raise NotImplementedError("rollouts.record is implemented for the robosuite generators only")
     if todo and is_isaaclab(plain):
         from tmg.evaluation.isaaclab_rollout import play_isaaclab
 
         play_isaaclab(plain, todo, checkpoint, horizon, record)
     elif todo:
-        _play_robosuite(plain, task, scene, todo, checkpoint, horizon, record)
+        _play_robosuite(plain, task, scene, todo, checkpoint, horizon, record, output)
     rows = [done[s["index"]] for s in scenes]
     summary = {"checkpoint": checkpoint, "task": task["name"], "scene": scene["name"], "split": split, "horizon": horizon, **summarize(rows),
                "policy_seed_rule": POLICY_SEED_RULE}

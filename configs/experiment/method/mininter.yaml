@@ -1,0 +1,12 @@
+# MinInter baseline (Wang et al., arXiv 2606.24078, IEEE CASE 2026): per attempt, use the one source demonstration whose
+# adaptation to the sampled scene needs the least interpolation between segments (tmg/generation/method/source_select.py).
+# No blending, no rule file, executed actions as labels. The generator's own source selection still runs and is replaced
+# segment by segment, so the pool can be made with either `selection`. MimicGen only: the rule needs the attempt plan that
+# the MimicGen runtime provides.
+name: mininter
+mixing:
+  enabled: true
+  type: source_select
+  rule: min_interpolation
+  rotation_weight: 0.5              # w of Eq. 4, delta = (1 - w) * position distance + w * ||R1^-1 R2 - I||_F (the paper's value)
+labels: executed

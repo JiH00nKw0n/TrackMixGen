@@ -1,7 +1,8 @@
 """Interfaces of the generation method: what a generator adapter calls, and what a method implementation provides.
 
 ``MixContext`` and ``MixedSegment`` are the input and output of a ``SegmentMixer`` (called once per subtask, before the
-generator transforms the source segment to the current scene). ``Method`` bundles the configured mixer and the
+generator transforms the source segment to the current scene). ``AttemptPlan`` is the whole attempt as seen at its
+start, for mixers that decide once per attempt (``wants_plan``). ``Method`` bundles the configured mixer and the
 action-label choice; ``build_method`` makes it from a ``method`` config.
 """
 from __future__ import annotations
@@ -11,6 +12,30 @@ from dataclasses import dataclass, field
 from typing import Protocol
 
 import numpy as np
+
+
+@dataclass
+class AttemptPlan:
+    """Every subtask of the attempt as known when the attempt starts, for a mixer that decides once per attempt (a mixer
+    class with ``wants_plan = True``; the runtime then fills ``MixContext.plan`` on the first subtask).
+
+    Poses are 4x4 in the WORLD frame. A segment is what the generator replays for a subtask: its first pose is the
+    source's end-effector pose at the segment start and its last pose the segment's last target pose. ``None`` in
+    ``current_object_poses`` / ``src_object_poses`` marks a subtask without a reference object: the generator replays
+    such a segment where the source recorded it."""
+    current_eef_pose: np.ndarray                   # (4,4) end-effector pose when the attempt starts
+    current_object_poses: list                     # per subtask: (4,4) reference object pose now, or None
+    src_object_poses: list                         # per subtask, per source: (4,4) reference object pose at segment start, or None
+    segment_starts: list                           # per subtask, per source: (4,4) first pose of the segment
+    segment_ends: list                             # per subtask, per source: (4,4) last pose of the segment
+
+    @property
+    def num_subtasks(self) -> int:
+        return len(self.segment_starts)
+
+    @property
+    def num_sources(self) -> int:
+        return len(self.segment_starts[0]) if self.segment_starts else 0
 
 
 @dataclass
@@ -29,6 +54,7 @@ class MixContext:
     has_reference_object: bool
     rng: np.random.Generator = field(default_factory=lambda: np.random.default_rng(0))   # unused by the mixers, see README
     extra: dict = field(default_factory=dict)
+    plan: AttemptPlan | None = None                # the whole attempt, on its first subtask, when the mixer has wants_plan
 
 
 @dataclass
@@ -81,8 +107,9 @@ def _mixer_types() -> dict[str, MixerType]:
     if not _MIXERS:
         # imported here, not at the top: the mixer module imports MixContext and MixedSegment from this module
         from tmg.generation.method.skillmix import SkillMixer
+        from tmg.generation.method.source_select import SourceSelectMixer
 
-        _MIXERS.update(skillmix=SkillMixer)
+        _MIXERS.update(skillmix=SkillMixer, source_select=SourceSelectMixer)
     return _MIXERS
 
 

@@ -27,6 +27,7 @@ SCENE      ?= official_d1
 SELECTION  ?= official     # source-demonstration selection rule: official | ours (configs/experiment/selection)
 METHOD     ?= none
 GENERATION ?= test/pilot20
+CURATION   ?= none         # dataset curation: none | deminf | demo_score (configs/experiment/curation); OVERRIDES carries curation.candidates=...
 POLICY     ?= bc_rnn
 OBSERVATION ?= image
 SEED       ?= 1
@@ -206,17 +207,17 @@ fit-coefficients:  ## fit TASK's SkillMix rule on its randmix pool (skillmix_ran
 coefficients:  ## build TASK's SkillMix rule file from scratch when missing (the unmix and randmix pools of GENERATION=pool_unmix, then fit-coefficients)
 	GENERATOR=$(GENERATOR) IMAGE=$(IMAGE) TASK=$(TASK) SCENE=$(strip $(SCENE)) CLUSTER=$(CLUSTER) scripts/ensure_coefficients.sh
 
-dataset:  ## write a training dataset from the finished pool (TASK, SCENE, METHOD, GENERATION, OBSERVATION=image|low_dim; OVERRIDES: size=... seed=...)
-	$(PREP) && $(CONTAINER_RUN) dataset $(GEN_ARGS) observation=$(OBSERVATION)
+dataset:  ## write a training dataset from the finished pool (TASK, SCENE, METHOD, GENERATION, OBSERVATION=image|low_dim, CURATION=none|deminf|demo_score; OVERRIDES: size=... seed=... curation.candidates=...)
+	$(PREP) && $(CONTAINER_RUN) dataset $(GEN_ARGS) observation=$(OBSERVATION) curation=$(strip $(CURATION))
 
 resets:  ## draw the fixed evaluation scenes of (TASK, SCENE) in the simulator image
 	$(PREP) && $(CONTAINER_RUN) resets generator=$(GENERATOR) task=$(TASK) scene=$(SCENE) cluster=$(CLUSTER) $(OVERRIDES)
 
 train:  ## train POLICY on the dataset of (TASK, SCENE, METHOD, GENERATION, OBSERVATION) in the train image (GPU)
-	$(PREP) && $(TRAIN_RUN) train $(GEN_ARGS) observation=$(OBSERVATION) policy=$(POLICY) seed=$(SEED)
+	$(PREP) && $(TRAIN_RUN) train $(GEN_ARGS) observation=$(OBSERVATION) policy=$(POLICY) seed=$(SEED) curation=$(strip $(CURATION))
 
 select-checkpoint:  ## choose the checkpoint of the run (TASK, SCENE, METHOD, GENERATION, OBSERVATION, POLICY, SEED) by training.selection; writes SELECTED.json
-	$(TRAIN_RUN) select_checkpoint $(GEN_ARGS) observation=$(OBSERVATION) policy=$(POLICY) seed=$(SEED)
+	$(TRAIN_RUN) select_checkpoint $(GEN_ARGS) observation=$(OBSERVATION) policy=$(POLICY) seed=$(SEED) curation=$(strip $(CURATION))
 
 validate:  ## evaluate checkpoint CKPT of run RUN on the validation scenes: policy server (train image) + rollouts (simulator image)
 	RUN=$(RUN) CKPT=$(CKPT) TASK=$(TASK) SCENE=$(SCENE) OBSERVATION=$(OBSERVATION) CLUSTER=$(CLUSTER) SPLIT=val $(REPO)/scripts/evaluate_checkpoint.sh

@@ -30,7 +30,7 @@ from tmg.core.records import AttemptRecorder
 from tmg.generation.execution import TrajectoryExecution, WaypointView
 from tmg.generation.generators._shared import record_error_guard
 from tmg.generation.graft import Graft, Installed, install_grafts
-from tmg.generation.method.interfaces import Method, MixContext
+from tmg.generation.method.interfaces import AttemptPlan, Method, MixContext
 from tmg.generation.simulators.robosuite import SCENE_META_ATTR
 
 EEF = "robot0"                      # MimicGen's robosuite tasks have one arm
@@ -83,6 +83,26 @@ class MimicGenRuntime:
                                        for i, info in enumerate(infos)]
         return extra
 
+    @staticmethod
+    def attempt_plan(generator, local_vars: dict) -> AttemptPlan:
+        """The whole attempt as ``generate`` will build it from each source, for a mixer that decides once per attempt
+        (``wants_plan``): per subtask the reference object's pose now and in every source, and the first and last pose of
+        every source's segment. The segment ``generate`` replays is the source's end-effector pose at the segment start
+        followed by its target poses, cut at this attempt's (randomized) subtask boundaries ``all_subtask_inds``."""
+        all_inds = np.asarray(local_vars["all_subtask_inds"])
+        infos = generator.src_dataset_infos
+        cur = local_vars["cur_datagen_info"]
+        current_objects, src_objects, starts, ends = [], [], [], []
+        for k, spec in enumerate(generator.task_spec):
+            name = spec["object_ref"]
+            bounds = [(int(all_inds[i, k][0]), int(all_inds[i, k][1])) for i in range(len(infos))]
+            current_objects.append(None if name is None else np.array(cur.object_poses[name]))
+            src_objects.append([None if name is None else np.array(info.object_poses[name][a]) for info, (a, _b) in zip(infos, bounds)])
+            starts.append([np.array(info.eef_pose[a]) for info, (a, _b) in zip(infos, bounds)])
+            ends.append([np.array(info.target_pose[b - 1]) for info, (_a, b) in zip(infos, bounds)])
+        return AttemptPlan(current_eef_pose=np.array(cur.eef_pose), current_object_poses=current_objects,
+                           src_object_poses=src_objects, segment_starts=starts, segment_ends=ends)
+
     def mix_segment(self, generator, local_vars: dict):
         """Grafted after the source segment is extracted: return the (possibly mixed) first eef pose array,
         target poses and gripper commands of the selected source. Identity when no mixer is configured.
@@ -110,6 +130,8 @@ class MimicGenRuntime:
             primary_eef_start=np.array(eef[0]), primary_targets=np.array(targets), primary_gripper=np.array(grippers),
             src_object_poses=object_poses, src_segments=segments, num_sources=len(infos),
             has_reference_object=object_name is not None, rng=np.random.default_rng(0), extra=extra)
+        if subtask_ind == 0 and getattr(self.method.mixer, "wants_plan", False):
+            context.plan = self.attempt_plan(generator, local_vars)
         mixed = self.method.mixer.mix(context)
         self._last_mix = mixed.record
         if not mixed.record.get("mixed"):
