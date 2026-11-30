@@ -241,7 +241,9 @@ Isaac Lab 평가를 만들 때도 성공 판정은 첫 행동 뒤부터 매 걸�
 실행할 때 읽는다(`tmg/generation/generators/isaaclab/selection.py`). `k`는 생성기 설정의 `selection_nn_k`(공식 `nn_k`, 3)다. 원본을
 시도마다 한 번만 고르는 과제(Rope, Towel, 그리고 두 팔이 원본을 공유해 실제로는 한 번만 뽑히는 GR1 세 과제)의 뒤 하위작업은 그 원본과,
 그 하위작업 시작 장면에서 가장 가까운 다른 원본 `k`-1개가 후보다. 원본이 `k`개 이하인 과제(Rope, Towel, Jenga는 3개)에서는 모든 원본이 후보여서 `skillmix`와 가중치가 같고 거리도 계산하지
-않는다. 규칙 파일은 `coefficients/skillmix_nearest/<과제>.yaml`, randmix 풀은 `skillmix_nearest_randmix/pool_randmix`이고 unmix 풀
+않는다. 마지막으로 남긴 후보와 거리가 정확히 같은 원본은 모두 후보에 넣는다(`mixing.candidates.ties: include`, 2026-11-30 결정):
+전자레인지와 냉장고는 모든 원본에서 같은 자리에 있어 거리가 전부 같으므로 Microwave 전 하위작업과 Bottle Door의 냉장고 하위작업은
+모든 원본이 후보이고(Microwave는 `skillmix`와 같다), 병 하위작업과 Pick Place만 3개로 줄어든다. 규칙 파일은 `coefficients/skillmix_nearest/<과제>.yaml`, randmix 풀은 `skillmix_nearest_randmix/pool_randmix`이고 unmix 풀
 (`none/pool_unmix`)은 `skillmix`와 같이 쓴다.
 
 공식 성공 수 보장은 Soft 세 과제(`generation_guarantee`)와 Pick Place(`guarantee_success: true`)에서 켜져 있고, Microwave와 Bottle

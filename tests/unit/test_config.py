@@ -184,7 +184,9 @@ def test_skillmix_nearest_of_the_isaac_lab_generators_takes_k_from_the_generator
                                           "method=skillmix", "generation=pool_isaac"]))
     events = apply_method_overrides(plain["method"], plain["generator"])["mixing"].get("gripper_events")
     for made in (cfg, randmix):
-        assert apply_method_overrides(made["method"], made["generator"])["mixing"].get("gripper_events") == events
+        merged = apply_method_overrides(made["method"], made["generator"])["mixing"]
+        assert merged.get("gripper_events") == events
+        assert merged["candidates"] == {"type": "nearest", "k": 3, "ties": "include"}     # tied sources are all candidates
     assert (events is not None) == (generator == "dexmimicgen")
     assert "candidates" not in plain["method"]["mixing"]              # method skillmix is unchanged (chunk identities)
 

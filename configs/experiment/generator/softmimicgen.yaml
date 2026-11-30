@@ -39,4 +39,8 @@ noise_draw_shapes: [6]                  # target_eef_pose_to_action draws one 6-
 # registration_cost, and nearest_neighbor_object for Jenga's placement). Our selection group changes nothing for this
 # generator, so this is where method skillmix_nearest reads its number of nearest candidates (mixing.candidates.k).
 selection_nn_k: 3
-method_overrides: {}
+# Sources exactly as far as the last candidate kept are candidates too (mixing.candidates.ties, decision 2026-11-30); with
+# three sources per task nothing is ranked here, the value is set for the day a task has more.
+method_overrides:
+  skillmix_nearest: &tied_candidates {mixing: {candidates: {ties: include}}}
+  skillmix_nearest_randmix: *tied_candidates

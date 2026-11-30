@@ -595,6 +595,36 @@ def test_nearest_candidates_rank_by_the_distance_the_runtime_names_for_the_subta
         NearestCandidates(None)
 
 
+def test_tied_sources_are_cut_by_default_and_all_kept_with_ties_include():
+    """A reference object at one pose in every source (GR1 Microwave Opening) gives every source the same distance. The
+    default keeps exactly k (tied ones in source order); ``ties: include`` keeps every source tied with the last one
+    kept and the record says which (``tied``), so there the candidates are those of method skillmix."""
+    from tmg.generation.method.skillmix import NearestCandidates, build_candidates
+
+    segs = [_segment(0.0) for _ in range(6)]
+    same = [pose(0.1)] * 6                                             # every source equally far
+    cut = SkillMixer(coefficients=_rule(6, d=0.5), candidates={"type": "nearest", "k": 3}).mix(_context(segs, same, 4, pose(0.0))).record
+    assert cut["nearest"] == [4, 0, 1] and cut["candidates"] == [0, 1, 4] and "tied" not in cut
+    kept = SkillMixer(coefficients=_rule(6, d=0.5), candidates={"type": "nearest", "k": 3, "ties": "include"}).mix(
+        _context(segs, same, 4, pose(0.0))).record
+    plain = SkillMixer(coefficients=_rule(6, d=0.5)).mix(_context(segs, same, 4, pose(0.0))).record
+    assert kept["nearest"] == [4, 0, 1, 2, 3, 5] and kept["tied"] == [2, 3, 5] and kept["candidates"] == [0, 1, 2, 3, 4, 5]
+    assert kept["weights"] == plain["weights"]                         # all sources: the weights of method skillmix
+    # a tie only at the cut: sources 1 and 3 are equally far, 2 is nearer, 0 farther; the anchor is 4
+    objs = [pose(0.30), pose(0.05), pose(0.02), pose(0.05), pose(0.5), pose(0.31)]
+    scene = SubtaskScene(subtask=0, reference_object="obj", current_object_pose=pose(0.0), source_object_poses=objs)
+    assert NearestCandidates(3).nearest(scene, 4)[0] == [4, 2, 1]
+    near, about = NearestCandidates(3, ties="include").nearest(scene, 4)
+    assert near == [4, 2, 1, 3] and about["tied"] == [3]
+    near, about = NearestCandidates(2, ties="include").nearest(scene, 4)       # no tie at this cut: exactly k, nothing noted
+    assert near == [4, 2] and "tied" not in about
+    assert NearestCandidates(1, ties="include").nearest(scene, 4)[0] == [4]   # k = 1: the anchor alone, ties or not
+    assert build_candidates({"type": "nearest", "k": 3}).describe() == {"type": "nearest", "k": 3, "position_weight": 1.0, "rotation_weight": 1.0}
+    assert build_candidates({"type": "nearest", "k": 3, "ties": "include"}).describe()["ties"] == "include"
+    with pytest.raises(ValueError, match="candidates.ties"):
+        build_candidates({"type": "nearest", "k": 3, "ties": "random"})
+
+
 def test_a_method_with_its_own_randmix_pools_names_their_method():
     cfg = {"enabled": True, "type": "skillmix", "rule": "randmix", "randmix_method": "skillmix_nearest_randmix",
            "candidates": {"type": "nearest", "k": 3}}

@@ -58,6 +58,11 @@ method_overrides:
   skillmix: &closure_events        # the mixer aligns segments by the hands' closure events (a hand's 11 commands:
     mixing: {gripper_events: {type: closure, columns: [0, 1, 2, 3]}}   # proximal index, middle, pinky, ring first)
   skillmix_sample: *closure_events
-  skillmix_nearest: *closure_events
   skillmix_randmix: *closure_events            # the randmix pools of the SkillMix fit (method skillmix, rule randmix)
-  skillmix_nearest_randmix: *closure_events    # those of method skillmix_nearest
+  # method skillmix_nearest and its randmix pools: sources exactly as far as the last candidate kept are candidates too
+  # (mixing.candidates.ties, decision 2026-11-30). The microwave and the refrigerator sit at one pose in every source
+  # demonstration, so every source has the same distance there: all of them are candidates (Microwave Opening: the
+  # candidates of method skillmix), and only the bottle subtasks and Pick Place are narrowed to nn_k.
+  skillmix_nearest: &nearest_candidates
+    mixing: {gripper_events: {type: closure, columns: [0, 1, 2, 3]}, candidates: {ties: include}}
+  skillmix_nearest_randmix: *nearest_candidates

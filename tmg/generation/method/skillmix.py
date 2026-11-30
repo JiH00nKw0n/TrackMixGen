@@ -363,17 +363,29 @@ class NearestCandidates:
     was selected at this subtask among the ``k`` nearest (the ``k`` of the source selection) these are the sources it was
     drawn from; where the subtask keeps the attempt's source, which need not be near this subtask's object, the anchor
     takes the place of the k-th nearest. When there are no more than ``k`` sources all of them are kept and nothing is
-    measured."""
-    name = "nearest"
+    measured.
 
-    def __init__(self, k: int, position_weight: float = 1.0, rotation_weight: float = 1.0):
+    ``ties`` says what happens when other sources are exactly as far as the last one kept: ``cut`` (the default) keeps
+    ``k`` sources, the tied ones in source order; ``include`` keeps every source tied with the last one kept, so the set
+    can exceed ``k``. A reference object that sits at the same pose in every source (GR1 Microwave Opening; the
+    refrigerator of Bottle Placement) gives every source the same distance: ``cut`` would keep the lowest-numbered
+    sources whatever the scene, ``include`` keeps them all (decision 2026-11-30 for the Isaac Lab generators, whose
+    files set it under ``method_overrides``)."""
+    name = "nearest"
+    TIES = ("cut", "include")
+
+    def __init__(self, k: int, position_weight: float = 1.0, rotation_weight: float = 1.0, ties: str = "cut"):
+        if ties not in self.TIES:
+            raise ValueError(f"mixing.candidates.ties must be one of {self.TIES}, got {ties!r}")
+        self.ties = str(ties)
         if k is None or int(k) < 1:
             raise ValueError(f"mixing.candidates.k must be >= 1, got {k!r} (the nn_k of the source selection: "
                              f"selection.selection_strategy_kwargs.nn_k, or the generator's selection_nn_k)")
         self.k, self.position_weight, self.rotation_weight = int(k), float(position_weight), float(rotation_weight)
 
     def describe(self) -> dict:
-        return {"type": self.name, "k": self.k, "position_weight": self.position_weight, "rotation_weight": self.rotation_weight}
+        about = {"type": self.name, "k": self.k, "position_weight": self.position_weight, "rotation_weight": self.rotation_weight}
+        return about if self.ties == "cut" else {**about, "ties": self.ties}      # as before where the default is kept
 
     def measure(self, scene: SubtaskScene) -> SourceDistance:
         """The distance the sources of ``scene`` are ranked by (class docstring)."""
@@ -387,8 +399,9 @@ class NearestCandidates:
 
     def nearest(self, scene: SubtaskScene, anchor: int) -> tuple[list[int], dict]:
         """``(the anchor, then the k - 1 nearest other sources (nearest first); what the record keeps about the ranking)``:
-        the measure and every source's distance. With no more than ``k`` sources: the anchor, then the others in source
-        order, and nothing measured."""
+        the measure and every source's distance, and under ``ties: include`` the sources kept only because they are
+        tied with the last of the k - 1 (``tied``, when there are any). With no more than ``k`` sources: the anchor, then
+        the others in source order, and nothing measured."""
         n, anchor = scene.num_sources, int(anchor)
         if self.k >= n:
             return [anchor, *[j for j in range(n) if j != anchor]], {}
@@ -396,9 +409,15 @@ class NearestCandidates:
         distances = np.asarray(measure(), dtype=float).reshape(-1)
         if len(distances) != n:
             raise ValueError(f"mixing.candidates: {len(distances)} source distances for {n} sources ({measure.describe()})")
-        others = [int(j) for j in np.argsort(distances, kind="stable") if int(j) != anchor][:self.k - 1]
-        return [anchor, *others], {"source_distance": measure.describe(),
-                                   "distances": [round(float(d), 6) if np.isfinite(d) else None for d in distances]}
+        ranked = [int(j) for j in np.argsort(distances, kind="stable") if int(j) != anchor]
+        others = ranked[:self.k - 1]
+        about = {"source_distance": measure.describe(),
+                 "distances": [round(float(d), 6) if np.isfinite(d) else None for d in distances]}
+        if self.ties == "include" and others:
+            tied = [j for j in ranked[self.k - 1:] if distances[j] == distances[others[-1]]]
+            if tied:
+                others, about["tied"] = [*others, *tied], tied
+        return [anchor, *others], about
 
 
 CANDIDATE_RULES = {NearestCandidates.name: NearestCandidates}   # mixing.candidates.type
