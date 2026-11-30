@@ -1,0 +1,81 @@
+# SkillMix rule of mimicgen square (tmg fit_coefficients). Per subtask k, with phi_j = (|dx|, |dy|, rotation,
+# inhand_position, inhand_rotation) of source j against the current scene (in-hand terms 0 for k = 0):
+#   P(task succeeds | reached k, weights w) = sigmoid(c0 + sum_j w_j s_j + d H(w)),  s_j = a[j] + g . phi_j
+#   weights: softmax(s / d) over the sources compatible with the selected one when d > 0, the best one when d <= 0
+# Units: {'dx': 'm', 'dy': 'm', 'rotation': 'rad', 'inhand_position': 'm', 'inhand_rotation': 'rad'}.
+generator: mimicgen
+task: square
+rule: softmax
+basis: 'Fit (tmg fit_coefficients) on the randmix pools [''/data/pools/mimicgen/square/ours/nearest/skillmix_nearest_randmix/pool_randmix'']
+  (2000 attempts) and the unmix pools [''/data/pools/mimicgen/square/ours/nearest/none/pool_unmix''] (2000 attempts); rows
+  of subtask k: the attempts that reached it, label = the attempt''s task success.'
+num_sources: 10
+features:
+- dx
+- dy
+- rotation
+- inhand_position
+- inhand_rotation
+units:
+  dx: m
+  dy: m
+  rotation: rad
+  inhand_position: m
+  inhand_rotation: rad
+subtasks:
+  0:
+    a:
+    - 0.6587579326394191
+    - 0.21465935905686057
+    - 0.33394599066875286
+    - -0.3060585456556627
+    - 0.27311623794106565
+    - 0.8018445549758034
+    - 0.3321188146383131
+    - -0.5048120697964296
+    - -1.5803918211383596
+    - 0.21244117122246947
+    g:
+      dx: -6.1898227651189694
+      dy: -0.3586340208230161
+      rotation: -0.0921310357171312
+      inhand_position: 0.0
+      inhand_rotation: 0.0
+    d: -0.23914952519424626
+    c0: 0.06253784777753923
+    penalty: 10.0
+    rows:
+      randmix: 2000
+      unmix: 2000
+    successes: 1226
+    cv_log_loss_gain_percent:
+      all_rows: 9.8
+      randmix_rows: 7.9
+  1:
+    a:
+    - 0.12548744497189698
+    - 0.158615085662165
+    - 0.6915042822968798
+    - -0.7764478840762354
+    - -0.27448908533259103
+    - 0.8931340458497542
+    - 0.4728731352035305
+    - -0.6191866698604321
+    - -1.662593744247395
+    - -0.07163607197107955
+    g:
+      dx: -3.1369898474081745
+      dy: -1.090833804866835
+      rotation: 0.0
+      inhand_position: -63.78063093342732
+      inhand_rotation: 2.3489895763951596
+    d: 0.3262470048432402
+    c0: 0.6046758835679527
+    penalty: 0.1
+    rows:
+      randmix: 1790
+      unmix: 1760
+    successes: 1202
+    cv_log_loss_gain_percent:
+      all_rows: 11.9
+      randmix_rows: 9.1
