@@ -34,30 +34,61 @@ make train    TASK=square SCENE=ours SELECTION=official METHOD=mininter GENERATI
 ```
 
 Generators: MimicGen only. The rule needs the whole attempt at its start (`AttemptPlan`), which the MimicGen runtime
-provides. SoftMimicGen and DexMimicGen stop with a message that names the missing plan. CP-Gen plans the motion between
-its constraint segments and inserts no interpolation, so the rule does not apply to it.
+provides. The SoftMimicGen, DexMimicGen and CP-Gen runtimes refuse `method=mininter` when the chunk starts, before any
+attempt runs, with a message that names the missing plan (`check_plan_support`). Section 7 proposes a definition for
+CP-Gen; it is not implemented.
+
+Two points about what is scored and recorded:
+
+- The object poses are those at the start of the attempt, as in the paper. The pose of an object that the robot carries
+  in a later subtask is therefore the pose it had before it was picked up.
+- The attempt record's `src_demo_inds`, and the dataset's `src_demo_inds`, list the source every subtask was replayed
+  from, which is the source MinInter chose. The generator's own picks are kept in `selected_src_demo_inds` and in each
+  subtask's `src_demo_ind`.
 
 ## 2. Curation baselines: the common part
 
-A curator scores a candidate set and the dataset keeps `size` of the candidates.
+A curator scores a candidate set and the dataset keeps exactly `size` of the candidates.
 
 - **Candidate set.** `curation.candidates` successes are drawn uniformly from the pool with the dataset seed. This is
-  the same set as the uncurated dataset of `size=<candidates>` and the same seed. The pool must hold at least that many
-  successes, so a curated dataset of 1,000 from 1,500 candidates needs a pool with 1,500 successes.
+  the same set as the uncurated dataset of `size=<candidates>` and the same seed. The value is required, must be larger
+  than `size`, and must not exceed the number of successes in the pool.
+- **Generation budget.** A curated dataset of 1,000 from 1,500 candidates needs a pool with 1,500 successes, 1.5 times
+  the successes of the uncurated dataset it is compared with. Demo-SCORE needs, in addition, one policy trained on the
+  1,500 candidates and rollouts of several of its checkpoints (the authors use 100 per checkpoint). The tables must
+  state this extra budget next to the baseline's result.
 - **State.** A curator reads, per step, the task's `robot_state` and `object_state` observation keys concatenated
   (`curation.state_groups`) and the action. Image policies are curated with the same low-dimensional states.
-- **Keep rule.** `curation.keep.rule=top` keeps the `size` highest scores. `threshold` drops the candidates at or below
-  the curator's threshold and draws `size` of the rest with the dataset seed; it stops when fewer than `size` remain.
-- **Record.** The dataset sidecar `<stem>.DATASET.json` holds `curation_record`: the curator's settings, the threshold
-  and the score of every candidate.
+- **Keep rule.** The dataset always has `size` demonstrations. `curation.keep.rule=top` keeps the `size` highest
+  scores. `threshold` draws `size` with the dataset seed among the candidates above the curator's threshold. When fewer
+  than `size` candidates are above the threshold, the `size` highest scores are kept instead, the step prints a warning,
+  and the record says so (`filled: true`, `above_threshold`, `below_threshold_kept`).
+- **Record.** The dataset sidecar `<stem>.DATASET.json` holds `curation_record`: the curator's settings, the threshold,
+  the three fields above and the score of every candidate.
+- **No silent reuse.** An existing dataset file is kept only when its `resolved_config.yaml` sidecar holds the same
+  `curation` block as the current command, ignoring `device` and `threads`. Otherwise the step stops and names the keys
+  that differ. `tmg train` writes the dataset's curation settings into the run folder (`dataset.curation`) and refuses to
+  resume a run whose dataset was rebuilt with other settings.
+- **Published datasets.** A `generation` that downloads a published dataset file (`generation.hub`) has no pool to
+  choose from, so it stops when a curation is selected.
 
-Both curators need torch, so `tmg dataset` with a curation runs in the train image.
+Both curators need torch and run on the CPU. The dataset step runs in the simulator image: the robosuite image holds a
+CPU build of torch (2.6.0), which the DemInf test on the A100 used. `curation.threads` (default 8) caps the CPU threads
+torch uses; without the cap torch took about 150 cores of the shared A100 machine.
+
+For the policy stage of a curated dataset, `scripts/task_policy_pipeline.sh` and `scripts/run_policies_multigpu.sh`
+take `CURATION`, `CANDIDATES` and `CURATION_TAG` (the tag as it stands in the file names, for example `_deminf_c1500`),
+and `scripts/collect_results.py` takes `--tag`.
 
 ## 3. DemInf
 
 Two beta-VAEs embed the states and the actions. A k-nearest-neighbour (KSG) estimator gives every step a score that is
 high when the state determines the action, and a demonstration's score is the mean over its steps. No policy is trained.
-The values in `configs/experiment/curation/deminf.yaml` are those of the authors' robomimic state pipeline.
+The values in `configs/experiment/curation/deminf.yaml` are those of the authors' robomimic state pipeline: hidden
+layers 512 and 512, latent sizes 12 (state) and 6 (action), beta 0.05, 50,000 updates of batch 256, and an estimate
+over 4 passes of batches of 1,024 with k = 5, 6, 7. As in the authors' `estimate_quality`, every step is scored in every
+pass (`discard_fraction: 0.0`), a last batch shorter than 1,024 is not scored, and the step scores are clipped to their
+1st and 99th percentiles and standardized before they are averaged per demonstration.
 
 ```bash
 make dataset TASK=square SCENE=ours METHOD=none GENERATION=pool_robosuite_image CURATION=deminf OVERRIDES="curation.candidates=1500"
@@ -67,8 +98,11 @@ make train   TASK=square SCENE=ours METHOD=none GENERATION=pool_robosuite_image 
 ## 4. Demo-SCORE
 
 A classifier learns, from the rollouts of a policy trained on the candidate set, whether a step belongs to a successful
-episode. A demonstration's score is the classifier's mean output over its steps, and the threshold is the mean score of
-the training rollouts. The values in `configs/experiment/curation/demo_score.yaml` are those of the authors' example.
+episode. As in the authors' sweep, one classifier is trained per checkpoint of the base policy, each on that
+checkpoint's rollouts, and the classifier with the lowest cross-validation loss on the last checkpoint's rollouts is
+used. A demonstration's score is that classifier's mean output over its steps, and the threshold is the mean score of
+the rollouts the classifier was trained on. The values in `configs/experiment/curation/demo_score.yaml` are those of
+the authors' example.
 
 Steps (each `make` line also takes the usual `TASK`, `SCENE`, `GENERATION`, `OBSERVATION` arguments):
 
@@ -77,12 +111,32 @@ Steps (each `make` line also takes the usual `TASK`, `SCENE`, `GENERATION`, `OBS
 3. Rollouts of several of its checkpoints with per-step states. `rollouts.record=true` makes `tmg eval` write
    `<eval output>/rollouts/episode_<scene>.npz`:
    `make eval OVERRIDES="checkpoint=<run>/checkpoints/<update> split=val rollouts.record=true output=<folder>"`.
-   The authors use 100 rollouts per checkpoint. Use scenes that are not the test scenes of the final table, for example
-   a scene file drawn with another `evaluation.seed` and a larger `evaluation.val_scenes`.
-4. The curated dataset. `rollouts.train` lists the evaluation folders of the earlier checkpoints and
-   `rollouts.cross_val` those of the checkpoint that chooses the classifier's epoch:
+   The authors use 100 rollouts per checkpoint. The 25 validation scenes of the standard scene file are too few, so
+   draw a separate scene file with another `evaluation.seed` and a larger `evaluation.val_scenes`.
+4. The curated dataset. `rollouts.train` lists one evaluation folder per checkpoint (one classifier each) and
+   `rollouts.cross_val` the folder of the last checkpoint:
    `make dataset CURATION=demo_score OVERRIDES="curation.candidates=1500 curation.rollouts.train=[<folder a>,<folder b>] curation.rollouts.cross_val=[<folder c>]"`.
 5. The final policy: `make train CURATION=demo_score OVERRIDES="curation.candidates=1500" POLICY=diffusion_policy SEED=202601`.
+
+Guards in the code, so that the test scenes of the final table stay unseen by the curation:
+
+- Every recorded rollout stores its split, its scene file and the dataset its policy was trained on (read from the run
+  folder's `resolved_config.yaml`).
+- The curator stops when a rollout is of the `test` split, when a rollout has no split recorded, or when the policy of
+  a rollout was trained on another file than the uncurated dataset of the candidate set (`curation.base_dataset`, by
+  default the file of `size=<candidates>` and the same seed next to the output).
+- `tmg eval` with `rollouts.record=true` stops when the folder's episode log holds finished episodes without a rollout
+  file. This happens when the folder was evaluated before without recording, because finished scenes are not played
+  again; the curator would then read only a part of the episodes.
+- A checkpoint whose rollouts all succeeded or all failed trains no classifier. The record lists it as skipped.
+
+One double use is not caught by the code. If the rollouts are played on the validation scenes of the standard scene
+file, the same 25 scenes also select the final checkpoint. The curator does not know which scene file the final
+evaluation uses, so the record lists the scene files of the rollouts (`scene_files`) and step 3 asks for a separate
+scene file.
+
+The record (`curation_record`) lists every classifier with its folder, its success count, the epoch it kept, its
+cross-validation loss and its threshold, and names the chosen one.
 
 Rollout recording is implemented for the robosuite generators (MimicGen, CP-Gen). The Isaac Lab evaluation stops with a
 message when `rollouts.record=true`.
@@ -93,12 +147,15 @@ message when `rollouts.record=true`.
 |---|---|---|
 | MinInter | The generator's own source selection still runs and its segments are replaced one by one. | The mixer hook is the one place a method changes a generator. The executed trajectory is the one MinInter defines. |
 | MinInter | The authors released no code; this is written from the paper (Eq. 3 to 7). A tie goes to the lowest source index. | The paper does not state a tie rule. |
-| DemInf | PyTorch instead of JAX; uniform random batches instead of the authors' shuffle buffer. | The train image has torch, not JAX. |
+| MinInter | Implemented for MimicGen only. | The paper's distance is defined on the interpolation between replayed segments. Section 7 proposes the CP-Gen counterpart. |
+| DemInf | PyTorch instead of JAX; uniform random batches instead of the authors' shuffle buffer. | The images have torch, not JAX. |
 | DemInf | Low-dimensional states for every policy. The authors' image pipeline trains image VAEs. | One scoring input for all policies of a task. |
 | DemInf | `keep.rule=top` with a fixed dataset size. The paper filters a chosen fraction. | The tables compare datasets of the same size. |
-| Demo-SCORE | One classifier of one size. The authors sweep sizes and seeds and take the lowest cross-validation loss. | Fewer moving parts; the sweep can be added as config values later. |
-| Demo-SCORE | The classifier input is the robot and object state keys. The authors' robomimic format feeds the action and the object observation. | The same state columns as DemInf and as the recorded rollouts. |
-| Demo-SCORE | After the threshold, `size` demonstrations are drawn from the survivors. The authors keep all survivors. | The tables compare datasets of the same size. |
+| Demo-SCORE | One classifier size ([8, 8]) and one classifier seed per checkpoint. The authors' example does the same; their sweep script can also vary sizes and seeds. | The example's values; more sizes or seeds would be further config values. |
+| Demo-SCORE | The classifier input is the robot and object state keys. The authors' robomimic example feeds the action only. | The same state columns as DemInf and as the recorded rollouts; a state says where the policy is, which is what transfers from rollouts to demonstrations. |
+| DemInf, Demo-SCORE | Every random choice of a curator (network initialization, batches, the draw above the threshold) is seeded by the dataset seed. | One seed defines a dataset; a curator seed of its own would be a further config value. |
+| DemInf, Demo-SCORE on CP-Gen | The scored states and actions are those of the pool's attempts. CP-Gen's noisy-state replay, which re-renders the chosen attempts, runs after the choice. | The replay is run only for the attempts the dataset keeps. |
+| Demo-SCORE | The dataset has exactly `size` demonstrations: a draw among the candidates above the threshold, filled by score when too few are above it. The authors keep all above the threshold. | The tables compare datasets of the same size. A filled dataset is marked in the record. |
 
 ## 6. What has been checked
 
@@ -113,7 +170,55 @@ message when `rollouts.record=true`.
   distance: 0.33 and 0.41 at the first and second junction, against 0.51 and 0.58 in the `method=none` pilot of the same
   seed. Successes: 8 of 20 against 7 of 20; the two pools draw different scenes after the first attempt, so with 20
   attempts this does not show a difference in success rate.
-- Not yet run: a full MinInter pool, a rollout recorded in robosuite, and a policy trained on a curated dataset.
+- DemInf run (2026-11-30, A100, robosuite image, CPU, 8 threads; MimicGen Coffee, scene `ours`, selection `ours`,
+  low-dimensional pool `rank_human_demos` with 1,435 successes; 1,400 candidates, 1,000 kept). The step read 307,208
+  steps with 66 state columns and 7 action columns, trained both VAEs for 50,000 updates each, and wrote the dataset
+  (1,000 demonstrations, 219,091 steps) in about 9 minutes. The run before the alignment with the authors' estimate
+  (half of the steps left out of each pass, last short batch scored, no clipping) ranked the same 1,400 candidates
+  almost identically: the rank correlation of the two score lists is 0.989, and 978 of the 1,000 kept demonstrations
+  are the same. Whether the kept 1,000 train a better policy than a uniform 1,000 was not measured.
+- Reuse check on the A100 (2026-11-30): the dataset step pointed at the file of the earlier run, which was built with
+  `discard_fraction: 0.5`, stopped with the message that names the `ksg` block instead of reusing the file.
+- Not checked: MinInter's predicted junction distances on a task whose later reference object has been moved by an
+  earlier subtask (Three Piece Assembly). On Square, the pilot above, they match.
+- Not yet run: a full MinInter pool, a rollout recorded in robosuite, Demo-SCORE on real rollouts, and a policy trained
+  on a curated dataset.
 - Not yet confirmed in a real run: that the evaluation observation holds the `object` key that `rollouts.state_groups`
   asks for. The robosuite evaluation environments are built with object observations on (`ROBOSUITE_EVAL_KWARGS`). If
   the key is missing, the episode ends with an error that names it.
+
+## 7. MinInter on CP-Gen: proposed definition (not implemented)
+
+MinInter measures the interpolation that a replay generator inserts between two segments. CP-Gen has no such
+interpolation: for every constraint (subtask) it solves an end-effector pose sequence for the current object poses and
+then plans a motion with cuRobo from where the robot is to the first pose of that sequence. This planned motion is the
+counterpart of MimicGen's interpolation, so the proposal applies the same Eq. 4 and Eq. 5 to it.
+
+**Definition.** At the start of an attempt, for every source `j`:
+
+1. Solve every constraint `k` of source `j` for the object poses of the sampled scene, with CP-Gen's own
+   `solve_constraint`. This gives a pose sequence with first pose `S_k^j` and last pose `E_k^j`.
+2. `Bridge(j) = delta(current end-effector pose, S_0^j) + sum over k >= 1 of delta(E_(k-1)^j, S_k^j)`, with the `delta`
+   of Eq. 4 and the same `mixing.rotation_weight`.
+3. The source with the smallest `Bridge` is used for every constraint of the attempt.
+
+**Example.** CP-Gen Coffee has 10 sources and 2 constraints (grasp the pod, insert the pod). Each attempt would solve
+20 constraints before it starts, compute 10 sums of 2 distances, and run the source with the smallest sum.
+
+**What it reuses.** The rule class `MinInterpolation` is unchanged. The CP-Gen runtime would build the `AttemptPlan`
+from the solved sequences (already in the world frame of the sampled scene) and `SourcePicker` would take the chosen
+sequence index in place of its uniform draw.
+
+**Points to decide before implementing.**
+
+- *Distance between end poses, or length of the planned motion.* The proposal uses the distance between the two end
+  poses, which is the paper's quantity. The alternative, the length of the cuRobo plan, needs one planning call per
+  source and constraint, and a later plan depends on the robot configuration the earlier ones leave. With Coffee's 10
+  sources that is 10 times the planning calls per attempt, and it is not what the paper defines.
+- *Constraints that carry an object.* The solved poses of a carrying constraint depend on how the object sits in the
+  hand, which is not known at the start of the attempt. The proposal solves them with the source's own in-hand pose,
+  which is what the attempt produces when one source does both the grasp and the carrying constraint.
+- *Cost.* Solving every source's constraints at the start is the cost SkillMix already pays per constraint on CP-Gen
+  (it solves every retained source). It was not measured for this rule.
+- *Check.* As for MimicGen, the predicted distance at each junction must be compared with the distance between the
+  executed poses in the attempt records before any pool is generated.

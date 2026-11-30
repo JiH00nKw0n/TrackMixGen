@@ -29,7 +29,9 @@ the rollouts and of the demonstrations must be the same keys in the same order: 
 / ``rollouts.state_groups`` of the task, and the keys stored with the rollouts are checked.
 
 The record (``Scores.about``) lists every classifier (folder, successes and episodes, kept epoch, cross-validation loss,
-or why it was skipped) and the chosen one.
+or why it was skipped), the chosen one, and the scene files the rollouts were played on (``scene_files``). The scene
+file must not be the one whose validation scenes select the final checkpoint: the curator cannot know that file, so
+this is checked by reading ``scene_files``.
 
 Differences from the official code: the input is the state keys above (the official robomimic format feeds the action,
 optionally with the object observation). Needs torch (CPU is enough; ``curation.threads`` caps the threads).
@@ -163,10 +165,12 @@ class DemoScore:
             raise CurationError(f"rollout states have {xc.shape[1]} columns, demonstration states {demo_states[0].shape[1]}")
         cross = (torch.as_tensor(xc, device=device), torch.as_tensor(yc, device=device))
         classifiers, best = [], None
+        scene_files = {r.meta.get("resets", "") for r in cross_episodes}
         for i, folder in enumerate(self.rollouts["train"]):
             episodes = load_rollouts(folder, table.state_keys, self.base_dataset)
             successes = int(sum(r.success for r in episodes))
             entry = {"folder": folder, "successes": successes, "episodes": len(episodes)}
+            scene_files |= {r.meta.get("resets", "") for r in episodes}
             classifiers.append(entry)
             if successes in (0, len(episodes)):
                 entry["skipped"] = "its rollouts hold one outcome only"
@@ -188,4 +192,4 @@ class DemoScore:
         return Scores(values=values, threshold=threshold,
                       about={"classifiers": classifiers, "chosen": chosen, "chosen_folder": self.rollouts["train"][chosen],
                              "cross_val": {"successes": int(sum(r.success for r in cross_episodes)), "episodes": len(cross_episodes)},
-                             "state_dim": int(xc.shape[1]), "device": str(device)})
+                             "scene_files": sorted(scene_files - {""}), "state_dim": int(xc.shape[1]), "device": str(device)})

@@ -351,7 +351,7 @@ def _record_rollouts(folder, rng, n=40, shift=2.0, split="val", dataset="/data/b
         success = i % 2 == 0
         states = rng.normal(size=(20, 3)).astype(np.float32) + np.array([shift if success else -shift, 0.0, 0.0], np.float32)
         write_rollout(folder, reset_index=i, states=list(states), success=success, keys=["s"], checkpoint="c", split=split,
-                      dataset=dataset)
+                      dataset=dataset, resets="/resets/other_seed.hdf5")
 
 
 CLASSIFIER = {"hidden_sizes": [8, 8], "dropout": 0.0, "lr": 1e-2, "weight_decay": 0.1, "batch_size": 128, "epochs": 40,
@@ -379,7 +379,7 @@ def test_demo_score_trains_one_classifier_per_checkpoint_and_keeps_the_one_the_l
     a, b, c = about["classifiers"]
     assert (a["successes"], a["episodes"]) == (20, 40) and b["cross_val_loss"] < a["cross_val_loss"] and 0 <= b["epoch"] < 40
     assert c == {"folder": str(tmp_path / "ckpt_c"), "successes": 6, "episodes": 6, "skipped": "its rollouts hold one outcome only"}
-    assert about["cross_val"] == {"successes": 20, "episodes": 40}
+    assert about["cross_val"] == {"successes": 20, "episodes": 40} and about["scene_files"] == ["/resets/other_seed.hdf5"]
     assert scores.threshold == pytest.approx(b["threshold"], abs=1e-6) and 0.0 < scores.threshold < 1.0
     assert np.flatnonzero(scores.values > scores.threshold).tolist() == [0, 1, 2, 3, 4]
     kept, info = keep(scores, 4, 0, "threshold")

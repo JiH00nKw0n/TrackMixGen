@@ -111,13 +111,14 @@ The rule `min_interpolation` (`configs/experiment/method/mininter.yaml`) is MinI
 with every segment moved to the sampled scene (`O_now inv(O_src) E_src`), and the source with the smallest `Inter` used
 for every subtask of the attempt. The record of each subtask keeps `source` (the picked one), `source_a` (the generator's
 own pick), `interpolation` (the total per source) and `junctions` (the picked source's junction distances). The attempt
-record's `src_demo_inds` still lists the generator's own picks; read `mix.source`.
+record's `src_demo_inds` lists the source every subtask was replayed from, so the picked one; the generator's own picks
+are kept in `selected_src_demo_inds`.
 
 A rule that decides once per attempt needs every subtask at the start. `MixContext.plan` (`AttemptPlan`) carries that: the
 current end-effector pose and, per subtask, the reference object's pose now and in every source and the first and last
 pose of every source's segment. A runtime fills it on the first subtask when the mixer class has `wants_plan = True`
-(`MimicGenRuntime.attempt_plan`). The Isaac Lab runtimes do not yet, and the mixer says so; CP-Gen plans the motion
-between its constraint segments, so it has no interpolation for this rule.
+(`MimicGenRuntime.attempt_plan`). The Isaac Lab and CP-Gen runtimes do not, and refuse the method when the chunk starts
+(`check_plan_support`). `docs/BASELINES.md` section 7 proposes the CP-Gen counterpart.
 
 | Subject | In this repository | In the paper |
 |---|---|---|
