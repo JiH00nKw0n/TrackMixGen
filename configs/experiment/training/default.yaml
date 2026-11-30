@@ -13,7 +13,7 @@ by_policy:
     image:   {batch_size: 32, updates: 30000}   # π0 is not used yet. Its checkpoint is selected by validation like every
                                                 # other policy (`selection` below). The openpi rule (validation off, last
                                                 # checkpoint) is NOT implemented. π0 is aligned with openpi before it runs
-  pi05:                           # π0.5 from pi05_droid (decision 2026-11-20, paper Method and Appendix)
+  pi05:                           # π0.5 from pi05_base (configs/experiment/policy/pi05.yaml; paper Method and Appendix)
     image:   {batch_size: 16, updates: 30000}   # 30,000 = configs/experiment/policy/pi05.yaml scheduler_decay_steps
                                                 # (decision 2026-11-30; 20,000 before)
     grad_clip_norm: 1.0           # openpi's clip, instead of the shared 1000 below

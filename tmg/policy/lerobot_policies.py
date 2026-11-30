@@ -6,8 +6,8 @@
 - ``diffusion_policy``: LeRobot's ``DiffusionPolicy`` with the official image U-Net values written into
   ``DiffusionConfig`` (the config file lists only the fields that differ from LeRobot's defaults);
 - ``pi0``: LeRobot's ``PI0Policy`` from the hub weights (stage 6);
-- ``pi05``: LeRobot's ``PI05Policy`` from the DROID hub weights ``lerobot/pi05_droid`` with the parameters named in the
-  policy config's ``freeze`` list frozen (DiscoDemo's scheme, decision 2026-11-20).
+- ``pi05``: LeRobot's ``PI05Policy`` from the hub weights the policy config names (``pretrained_path``,
+  ``lerobot/pi05_base``) with the parameters named in the policy config's ``freeze`` list frozen (empty: all train).
 
 The three are one table, ``POLICY_SPECS``: our policy name, the LeRobot config type that ``config.json`` stores
 (``tmg_bc_rnn``, ``diffusion``, ``pi0``, ``pi05``; what ``load_policy`` reads back), the config and policy classes (imported

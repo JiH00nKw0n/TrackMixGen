@@ -400,6 +400,41 @@ def test_uses_pipeline_only_for_pi0_and_pi05():
         policy_spec("unknown")
 
 
+def test_pi05_recipe_starts_from_the_base_weights_and_spans_the_training_budget(tmp_path, monkeypatch):
+    """The π0.5 recipe of 2026-12-01 as the train command resolves it: pi05_base, 10 predicted actions with 5 executed,
+    and a schedule (3,000 warmup updates to 5e-5, cosine to 1e-6) whose length is the update budget, so LeRobot does
+    not rescale it."""
+    from tmg.config import compose, resolved
+
+    monkeypatch.setenv("TMG_DATA_ROOT", str(tmp_path))
+    train = resolved(compose("train", ["task=stack_three", "scene=ours", "generation=hub_baseline_highres",
+                                       "observation=image_highres", "policy=pi05", "seed=202601"]))
+    policy, params = train["policy"], train["policy"]["params"]
+    budget = train["training"]["by_policy"]["pi05"]["image"]
+    assert policy["pretrained_path"] == "lerobot/pi05_base" and policy["ema"] is False and policy["freeze"] == []
+    assert (params["chunk_size"], params["n_action_steps"], params["empty_cameras"]) == (10, 5, 1)
+    assert (params["optimizer_lr"], params["scheduler_decay_lr"]) == (5.0e-5, 1.0e-6)
+    assert params["scheduler_decay_steps"] == budget["updates"] == 30000 and budget["batch_size"] == 16
+    assert params["scheduler_warmup_steps"] * 10 == budget["updates"]
+    assert params["gradient_checkpointing"] is False
+
+    pytest.importorskip("lerobot")
+    import torch
+    from lerobot.policies.pi05.configuration_pi05 import PI05Config
+
+    config = PI05Config(**{k: tuple(v) if k == "optimizer_betas" else v for k, v in params.items()})
+    optimizer = torch.optim.AdamW([torch.nn.Parameter(torch.zeros(1))], lr=config.optimizer_lr)
+    scheduler = config.get_scheduler_preset().build(optimizer, budget["updates"])
+    rates = {}
+    for update in range(1, budget["updates"] + 1):
+        optimizer.step()
+        scheduler.step()
+        rates[update] = scheduler.get_last_lr()[0]
+    assert max(rates.values()) == pytest.approx(5.0e-5, rel=1e-3) and rates[2999] == pytest.approx(5.0e-5, rel=1e-3)
+    assert rates[3000] == pytest.approx(4.88e-5, rel=1e-3)      # LeRobot's cosine counts from update 0
+    assert rates[15000] == pytest.approx(2.55e-5, rel=1e-3) and rates[30000] == pytest.approx(1.0e-6, rel=1e-6)
+
+
 def test_policy_setting_prefers_the_policy_block():
     """``training.by_policy.<policy>.<key>`` overrides ``training.<key>`` (π0.5: clip 1.0, final checkpoint, no
     validation); other policies keep the shared values."""
