@@ -10,8 +10,9 @@
 #   cosine schedule with 1,000 linear warmup updates to 2.5e-5, then cosine decay to 2.5e-6 at update 20,000.
 #   scheduler_decay_steps must equal the training budget: LeRobot shrinks warmup AND decay by updates/decay_steps when
 #   the budget is shorter (20,000 / 30,000 would turn the 1,000 warmup updates into 667).
-# - gradient-norm clip 1.0, batch 16, 20,000 updates, final checkpoint, 100 test scenes: configs/experiment/training/
-#   default.yaml (by_policy.pi05) and configs/experiment/evaluation/default.yaml (test_scenes_by_policy).
+# - gradient-norm clip 1.0, batch 16, 20,000 updates, final checkpoint: configs/experiment/training/default.yaml
+#   (by_policy.pi05). Tested on all 300 test scenes like the other policies (configs/experiment/evaluation/default.yaml;
+#   100 until 2026-11-29).
 # - bfloat16 weights and compute; images resized with padding to 224x224 inside the policy when they have another size
 #   (84x84 `image` frames are upsampled bilinearly; 224x224 `image_highres` frames pass as rendered, the size check of
 #   PI05Policy._preprocess_images; docs/HIGHRES_RERENDER.md); no image augmentation

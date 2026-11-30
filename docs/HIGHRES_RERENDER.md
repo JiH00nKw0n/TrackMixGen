@@ -11,7 +11,7 @@ and resizes with padding to 224x224; here the cameras render 224x224 directly.)
 | | 84x84 | 224x224 |
 |---|---|---|
 | observation | `image` | `image_highres` (`kind: image`, `image_size: [224, 224]`, same cameras and robot state) |
-| MimicGen baseline | `GENERATION=hub_baseline` (`Mayfull/Mimicgen-baseline`) | `GENERATION=hub_baseline_highres` (`Mayfull/Mimicgen-baseline-highresolution`) |
+| MimicGen baseline | `GENERATION=hub_baseline` (`Mayfull/Mimicgen-official`) | `GENERATION=hub_baseline_highres` (`Mayfull/Mimicgen-official-highresolution`) |
 | SkillMix | `GENERATION=hub` (`Mayfull/Mimicgen-skillmix`) | `GENERATION=hub_highres` (`Mayfull/Mimicgen-skillmix-highresolution`) |
 
 Scene, selection, method, seeds, test scenes and horizon are unchanged. Datasets and runs of the 224x224 data live under
@@ -32,7 +32,7 @@ make dataset TASK=stack_three SCENE=ours SELECTION=official METHOD=none GENERATI
 CUDA_VISIBLE_DEVICES=<gpu> make rerender $C CLUSTER=<cluster> OVERRIDES="workers=16"
 
 # upload (operator): the file goes up under the task's name, like the 84x84 repositories
-huggingface-cli upload Mayfull/Mimicgen-baseline-highresolution \
+huggingface-cli upload Mayfull/Mimicgen-official-highresolution \
   <data_root>/datasets/mimicgen/stack_three/ours/official/none/hub_baseline_highres/image_highres/n1000_seed0.hdf5 \
   stack_three.hdf5 --repo-type dataset
 
@@ -45,7 +45,7 @@ make train $C CLUSTER=<cluster> POLICY=pi05 SEED=202601 OVERRIDES="updates=30000
 # (c) evaluate with 224x224 cameras (the fixed scenes of `make resets TASK=stack_three SCENE=ours` are states: the same file as for 84x84)
 RUN=<data_root>/runs/mimicgen/stack_three/ours/official/none/hub_baseline_highres/image_highres/pi05/seed202601
 make evaluate CLUSTER=<cluster> RUN=$RUN CKPT=$RUN/checkpoints/0030000 TASK=stack_three SCENE=ours \
-  OBSERVATION=image_highres SPLIT=test EXTRA="max_scenes=100"
+  OBSERVATION=image_highres SPLIT=test
 ```
 
 What `make rerender` does (`tmg/data/rerender.py`, `configs/command/rerender.yaml`):
@@ -102,13 +102,13 @@ of its cameras through the same policy code.
 
 ## 4. Dataset card text
 
-For `Mayfull/Mimicgen-baseline-highresolution` (for the SkillMix repository replace the repository names and the first
+For `Mayfull/Mimicgen-official-highresolution` (for the SkillMix repository replace the repository names and the first
 sentence's "MimicGen baseline" with "SkillMix"):
 
 ```markdown
 # MimicGen baseline datasets, 224x224 images
 
-The MimicGen baseline datasets of [Mayfull/Mimicgen-baseline](https://huggingface.co/datasets/Mayfull/Mimicgen-baseline)
+The MimicGen baseline datasets of [Mayfull/Mimicgen-official](https://huggingface.co/datasets/Mayfull/Mimicgen-official)
 with the camera images rendered again at 224x224 instead of 84x84. One `<task>.hdf5` per task, same file names.
 
 - **Same demonstrations.** Nothing was generated again. Every file equals its source file in all groups, datasets and

@@ -101,7 +101,7 @@ def objects(f: h5py.File) -> dict:
 
 def test_rerender_changes_only_the_camera_images_env_args_and_adds_provenance(tmp_path):
     source = make_source(tmp_path / "image" / "n5_seed0.hdf5", without_model=(3,))
-    (tmp_path / "image" / "n5_seed0.DATASET.json").write_text(json.dumps({"hub": {"repo_id": "Mayfull/Mimicgen-baseline", "filename": "stack_three.hdf5"}}))
+    (tmp_path / "image" / "n5_seed0.DATASET.json").write_text(json.dumps({"hub": {"repo_id": "Mayfull/Mimicgen-official", "filename": "stack_three.hdf5"}}))
     md5 = file_md5(source)
     output = tmp_path / "image_highres" / "n5_seed0.hdf5"
     summary = run(source, output)
@@ -136,7 +136,7 @@ def test_rerender_changes_only_the_camera_images_env_args_and_adds_provenance(tm
         assert env_args == before                                         # nothing else of env_args changes
         record = json.loads(out["data"].attrs["rerender"])
     assert record["source"] == {"file": "n5_seed0.hdf5", "md5": md5, "bytes": source.stat().st_size, "image_size": [16, 16],
-                                "hub": {"repo_id": "Mayfull/Mimicgen-baseline", "filename": "stack_three.hdf5"}}
+                                "hub": {"repo_id": "Mayfull/Mimicgen-official", "filename": "stack_three.hdf5"}}
     assert (record["image_size"], record["renderer"], record["cameras"]) == ([32, 32], "egl", CAMERAS)
     v = record["verification"]
     assert v["demos"] == 5 and v["demos_without_model_file"] == 1 and v["frames_per_demo"] == 4
@@ -292,7 +292,7 @@ def test_high_resolution_hub_datasets_are_fetched_from_their_own_repositories(tm
     from tmg.data import dataset as ds
 
     monkeypatch.setenv("TMG_DATA_ROOT", str(tmp_path))
-    for overrides, repo in ((["selection=official", "method=none", "generation=hub_baseline_highres"], "Mayfull/Mimicgen-baseline-highresolution"),
+    for overrides, repo in ((["selection=official", "method=none", "generation=hub_baseline_highres"], "Mayfull/Mimicgen-official-highresolution"),
                             (["selection=ours", "method=skillmix", "generation=hub_highres"], "Mayfull/Mimicgen-skillmix-highresolution")):
         plain = resolved(compose("dataset", ["task=stack_three", "scene=ours", "observation=image_highres", *overrides]))
         hub = plain["generation"]["hub"]
