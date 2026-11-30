@@ -31,8 +31,9 @@ With ``d <= 0`` which source gets all the weight is ``mixing.single_source``:
   seeded with ``(chunk seed, SOURCE_SEED)`` (``SourceDraws``), so a pool is reproducible and a re-solved constraint keeps
   its source.
 
-``mixing.candidates`` narrows the sources that may get weight (both rules): ``{type: nearest, k: K}`` keeps the selected
-source and the K sources nearest to the current scene (``NearestCandidates``), among the compatible ones. Nearest is
+``mixing.candidates`` narrows the sources that may get weight (both rules): ``{type: nearest, k: K}`` keeps K sources, the
+selected source and the K - 1 other sources nearest to the current scene (``NearestCandidates``), and of those the
+compatible ones. Nearest is
 measured as the generator's own source selection measures it for that subtask: the scene's ``source_distance`` where the
 runtime names one (the Isaac Lab generators: the official selection strategy of the subtask, i.e. the reference-object
 pose distance, or the registration cost of a deformable object), else the reference-object pose distance of MimicGen's
@@ -353,13 +354,16 @@ class ObjectPoseDistance:
 
 
 class NearestCandidates:
-    """``mixing.candidates: {type: nearest, k: K}``: the ``k`` sources nearest to the current scene in the measure by which
-    the generator's own source selection ranks them for the subtask. That measure is the scene's ``source_distance`` (the
+    """``mixing.candidates: {type: nearest, k: K}``: ``k`` sources, the selected source (the anchor) and the ``k - 1`` other
+    sources nearest to the current scene in the measure by which the generator's own source selection ranks them for the
+    subtask (decision 2026-11-30: exactly k candidates including the anchor). That measure is the scene's ``source_distance`` (the
     Isaac Lab runtimes: the official selection strategy of the subtask, a registration cost for a deformable object),
     else the reference-object pose distance of MimicGen's ``NearestNeighborObjectStrategy`` (``object_pose_distances`` with
-    ``position_weight`` and ``rotation_weight``, both 1 there). Ties keep the source order (stable sort). With the ``k`` of
-    the source selection these are the sources that selection draws from. When there are no more than ``k`` sources all
-    of them are nearest and nothing is measured."""
+    ``position_weight`` and ``rotation_weight``, both 1 there). Ties keep the source order (stable sort). Where the anchor
+    was selected at this subtask among the ``k`` nearest (the ``k`` of the source selection) these are the sources it was
+    drawn from; where the subtask keeps the attempt's source, which need not be near this subtask's object, the anchor
+    takes the place of the k-th nearest. When there are no more than ``k`` sources all of them are kept and nothing is
+    measured."""
     name = "nearest"
 
     def __init__(self, k: int, position_weight: float = 1.0, rotation_weight: float = 1.0):
@@ -381,19 +385,20 @@ class NearestCandidates:
                              f"is not what a source selection ranks by")
         return ObjectPoseDistance(scene.current_object_pose, scene.source_object_poses, self.position_weight, self.rotation_weight)
 
-    def nearest(self, scene: SubtaskScene) -> tuple[list[int], dict]:
-        """``(the nearest k sources, what the record keeps about the ranking)``: nearest first, with the measure and every
-        source's distance; all sources in source order, and nothing measured, when there are no more than ``k``."""
-        n = scene.num_sources
+    def nearest(self, scene: SubtaskScene, anchor: int) -> tuple[list[int], dict]:
+        """``(the anchor, then the k - 1 nearest other sources (nearest first); what the record keeps about the ranking)``:
+        the measure and every source's distance. With no more than ``k`` sources: the anchor, then the others in source
+        order, and nothing measured."""
+        n, anchor = scene.num_sources, int(anchor)
         if self.k >= n:
-            return list(range(n)), {}
+            return [anchor, *[j for j in range(n) if j != anchor]], {}
         measure = self.measure(scene)
         distances = np.asarray(measure(), dtype=float).reshape(-1)
         if len(distances) != n:
             raise ValueError(f"mixing.candidates: {len(distances)} source distances for {n} sources ({measure.describe()})")
-        near = [int(j) for j in np.argsort(distances, kind="stable")[:self.k]]
-        return near, {"source_distance": measure.describe(),
-                      "distances": [round(float(d), 6) if np.isfinite(d) else None for d in distances]}
+        others = [int(j) for j in np.argsort(distances, kind="stable") if int(j) != anchor][:self.k - 1]
+        return [anchor, *others], {"source_distance": measure.describe(),
+                                   "distances": [round(float(d), 6) if np.isfinite(d) else None for d in distances]}
 
 
 CANDIDATE_RULES = {NearestCandidates.name: NearestCandidates}   # mixing.candidates.type
@@ -571,15 +576,15 @@ class SkillMixer:
         ``primary`` can be blended with it). The record keeps the scene and in-hand features of every source (the
         in-hand ones from the second subtask on) and, when the scene has a hold test, who holds the carried object
         (``held``), which is what the fit's rows are rebuilt from (``success_model.mix_record_features``). With a
-        candidate rule (``mixing.candidates``) the weights go only to the selected source and the rule's sources,
-        among the compatible ones."""
+        candidate rule (``mixing.candidates``) the weights go only to the rule's sources (the selected one among them)
+        that are compatible."""
         self.check_scene(scene)
         subtask = self.arms.subtask(scene.subtask, scene.eef)
         compatible = compatible_sources(series, primary)
         candidates = compatible
         if self.candidates is not None:
-            near, ranking = self.candidates.nearest(scene)
-            candidates = [j for j in compatible if j == primary or j in near]
+            near, ranking = self.candidates.nearest(scene, primary)
+            candidates = [j for j in compatible if j in near]
         w, about = self.weights(subtask, scene, candidates)
         every = source_features(scene, FEATURES)
         record = {"rule": self.rule, **({"eef": scene.eef} if scene.eef is not None else {}), **about,

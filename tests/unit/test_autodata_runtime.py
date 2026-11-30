@@ -482,8 +482,8 @@ def test_two_arms_whose_builder_calls_interleave_keep_their_own_scene_and_mix_re
 # the distance of the official source selection, for the candidate rule ----------------------------------------------
 def test_autodata_candidates_are_the_anchor_and_the_nearest_sources_of_the_task_descriptors_strategy(torch, tmp_path, monkeypatch):
     """AutoData names a subtask's selection strategy in the task descriptor's subtask list (``nearest_neighbor_object``,
-    nn_k 3 in the three GR1 tasks). With ``candidates: {type: nearest, k: 2}`` the real SkillMixer weighs only the
-    selected source and the two sources whose reference-object pose is nearest to the current one, per arm."""
+    nn_k 3 in the three GR1 tasks). With ``candidates: {type: nearest, k: 3}`` the real SkillMixer weighs only the
+    selected source and the two other sources whose reference-object pose is nearest to the current one, per arm."""
     import json
 
     from tmg.generation.method.interfaces import Arms
@@ -499,7 +499,7 @@ def test_autodata_candidates_are_the_anchor_and_the_nearest_sources_of_the_task_
     for info in infos:                                                  # targets that are poses (the mixer blends them)
         info.target_eef_pose = {eef: T(p.a.copy()) for eef, p in info.eef_pose.items()}
     gen = dex_generator(infos, torch)
-    mixer = SkillMixer(rule="randmix", chunk_seed=2, arms=Arms(("left", "right")), candidates={"type": "nearest", "k": 2},
+    mixer = SkillMixer(rule="randmix", chunk_seed=2, arms=Arms(("left", "right")), candidates={"type": "nearest", "k": 3},
                        gripper_events={"type": "closure", "columns": [0, 1]})
     rt = make_runtime(Method0(mixer), records_dir=tmp_path)
     rt.make_selection_strategy = lambda name: {"nearest_neighbor_object": NearestNeighborObjectStrategy}[name]()
@@ -521,7 +521,7 @@ def test_autodata_candidates_are_the_anchor_and_the_nearest_sources_of_the_task_
     assert "invalid" not in line and [s["eef"] for s in line["subtasks"]] == ["right", "left"]
     for sub in line["subtasks"]:
         mix = sub["mix"]
-        assert mix["nearest"] == [2, 0] and mix["candidates"] == [0, 2, 3]
+        assert mix["nearest"] == [3, 2, 0] and mix["candidates"] == [0, 2, 3]
         assert mix["source_distance"] == {"strategy": "nearest_neighbor_object", "pos_weight": 1.0, "rot_weight": 1.0, "nn_k": 3}
         np.testing.assert_allclose(mix["distances"], [0.12, 0.38, 0.02, 0.78, 0.18], atol=1e-6)
         w = np.array(mix["weights"])

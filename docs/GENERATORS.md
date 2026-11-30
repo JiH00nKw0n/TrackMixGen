@@ -234,13 +234,13 @@ Isaac Lab 평가를 만들 때도 성공 판정은 첫 행동 뒤부터 매 걸�
 | Dex GR1 Microwave Opening (AutoData) | 아니다 (true, 하위작업마다 고른다) | nearest_neighbor_object | 0.005 | 오른손 5, 5 / 왼손 0 | 버린다 (기술 파일에 없어 AutoData 기본값 false) |
 | Dex GR1 Bottle Placement and Door Closing (AutoData) | 아니다 (true, 하위작업마다 고른다) | nearest_neighbor_object | 0.003 | 오른손 5, 5, 5, 5 / 왼손 0, 0 | 버린다 (기술 파일에 없어 AutoData 기본값 false) |
 
-`method=skillmix_nearest`(혼합 후보를 기준 원본과 가장 가까운 원본 `k`개로 제한)는 이 여섯 과제에서 `selection=ours`(공식 선택과
+`method=skillmix_nearest`(혼합 후보를 기준 원본을 포함해 정확히 `k`개로 제한: 기준 원본과 가장 가까운 다른 원본 `k`-1개)는 이 여섯 과제에서 `selection=ours`(공식 선택과
 같다)로 쓴다. 가까움은 그 하위작업의 공식 선택 방식이 재는 거리 그대로다: `nearest_neighbor_object`는 기준 물체의 위치 거리(m)와
 회전각(rad)의 합, `registration_cost`는 원본 구간 첫 걸음의 절점 구름을 현재 절점 구름에 맞추는 박판 스플라인 정합 비용
 (`tps_fit` 뒤 `tps_cost`, 실패하면 무한대)이며, 공식 설정값(가중치, `bend_coef`, `rot_reg`)은 공식 선택 함수의 기본값과 과제 설정에서
 실행할 때 읽는다(`tmg/generation/generators/isaaclab/selection.py`). `k`는 생성기 설정의 `selection_nn_k`(공식 `nn_k`, 3)다. 원본을
-시도마다 한 번만 고르는 과제(Rope, Towel, Pick Place)의 뒤 하위작업은 그 원본과, 그 하위작업 시작 장면에서 가장 가까운 `k`개가
-후보다. 원본이 `k`개 이하인 과제(Rope, Towel, Jenga는 3개)에서는 모든 원본이 후보여서 `skillmix`와 가중치가 같고 거리도 계산하지
+시도마다 한 번만 고르는 과제(Rope, Towel, 그리고 두 팔이 원본을 공유해 실제로는 한 번만 뽑히는 GR1 세 과제)의 뒤 하위작업은 그 원본과,
+그 하위작업 시작 장면에서 가장 가까운 다른 원본 `k`-1개가 후보다. 원본이 `k`개 이하인 과제(Rope, Towel, Jenga는 3개)에서는 모든 원본이 후보여서 `skillmix`와 가중치가 같고 거리도 계산하지
 않는다. 규칙 파일은 `coefficients/skillmix_nearest/<과제>.yaml`, randmix 풀은 `skillmix_nearest_randmix/pool_randmix`이고 unmix 풀
 (`none/pool_unmix`)은 `skillmix`와 같이 쓴다.
 

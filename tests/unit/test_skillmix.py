@@ -494,13 +494,18 @@ def test_nearest_candidates_are_the_sources_the_official_nearest_neighbour_selec
         current = pose(*rng.uniform(-0.3, 0.3, 3), yaw=rng.uniform(-3, 3))
         sources = [pose(*rng.uniform(-0.3, 0.3, 3), yaw=rng.uniform(-3, 3)) for _ in range(10)]
         ranked = SubtaskScene(subtask=0, reference_object="obj", current_object_pose=current, source_object_poses=sources)
+        order = _official_nearest(current, sources, 10)
         for k in (1, 3):
-            near, about = NearestCandidates(k).nearest(ranked)
-            assert near == _official_nearest(current, sources, k)
+            official = order[:k]
+            for anchor in official:                       # an anchor drawn from the official set: the same set
+                near, about = NearestCandidates(k).nearest(ranked, anchor)
+                assert near[0] == anchor and sorted(near) == sorted(official)
             assert about["source_distance"] == {"measure": "object_pose", "position_weight": 1.0, "rotation_weight": 1.0}
-            assert np.argsort(about["distances"], kind="stable")[:k].tolist() == near and len(about["distances"]) == 10
-        for k in (10, 12):                          # no more sources than k: all of them, in source order, nothing measured
-            assert NearestCandidates(k).nearest(ranked) == (list(range(10)), {})
+            assert np.argsort(about["distances"], kind="stable").tolist() == order
+            far = order[-1]                               # an anchor kept from an earlier subtask replaces the k-th nearest
+            assert NearestCandidates(k).nearest(ranked, far)[0] == [far, *official[:k - 1]]
+        for k in (10, 12):                          # no more sources than k: all of them, anchor first, nothing measured
+            assert NearestCandidates(k).nearest(ranked, 4) == ([4, 0, 1, 2, 3, 5, 6, 7, 8, 9], {})
     rule = build_candidates({"type": "nearest", "k": 3})
     assert rule.describe() == {"type": "nearest", "k": 3, "position_weight": 1.0, "rotation_weight": 1.0}
     assert build_candidates(None) is None
@@ -517,11 +522,11 @@ def test_skillmix_mixer_gives_weight_only_to_the_anchor_and_the_nearest_candidat
     objs = [pose(0.30), pose(0.02), pose(0.20), pose(0.05), pose(0.0, yaw=1.0)]        # distances 0.30, 0.02, 0.20, 0.05, 1.0
     near = {"type": "nearest", "k": 2}
     soft = SkillMixer(coefficients=_rule(5, d=0.5), candidates=near).mix(_context(segs, objs, 1, pose(0.0))).record
-    assert soft["nearest"] == [1, 3] and soft["candidates"] == [1, 3]
+    assert soft["nearest"] == [1, 3] and soft["candidates"] == [1, 3]             # exactly k, the anchor among them
     assert soft["weights"] == [0.0, 0.5, 0.0, 0.5, 0.0] and soft["mixed"] is True
-    # an anchor outside the nearest k (a subtask that keeps the attempt's source) stays a candidate
+    # an anchor outside the nearest k (a subtask that keeps the attempt's source) takes the place of the k-th nearest
     kept = SkillMixer(coefficients=_rule(5, d=0.5), candidates=near).mix(_context(segs, objs, 2, pose(0.0))).record
-    assert kept["nearest"] == [1, 3] and kept["candidates"] == [1, 2, 3] and kept["weights"][0] == 0.0 == kept["weights"][4]
+    assert kept["nearest"] == [2, 1] and kept["candidates"] == [1, 2] and kept["weights"] == [0.0, 0.5, 0.5, 0.0, 0.0]
     alone = SkillMixer(coefficients=_rule(5, d=0.5), candidates={"type": "nearest", "k": 1}).mix(_context(segs, objs, 1, pose(0.0)))
     assert alone.record["candidates"] == [1] and alone.record["weights"] == [0.0, 1.0, 0.0, 0.0, 0.0] and alone.record["mixed"] is False
     assert np.allclose(alone.targets, segs[1][1])
@@ -533,7 +538,7 @@ def test_skillmix_mixer_gives_weight_only_to_the_anchor_and_the_nearest_candidat
     # incompatible sources stay out even when they are near
     closing = (segs[3][0], segs[3][1], np.concatenate([np.full((3, 1), -1.0), np.full((3, 1), 1.0)]))
     mixed = SkillMixer(coefficients=_rule(5, d=0.5), candidates=near).mix(_context([*segs[:3], closing, segs[4]], objs, 1, pose(0.0)))
-    assert mixed.record["incompatible"] == [3] and mixed.record["candidates"] == [1]
+    assert mixed.record["incompatible"] == [3] and mixed.record["candidates"] == [1]          # not replaced by a farther source
     assert "candidates" not in SkillMixer(coefficients=_rule(5, d=0.5)).mix(_context(segs, objs, 1, pose(0.0))).record
 
 
@@ -559,10 +564,10 @@ def test_nearest_candidates_rank_by_the_distance_the_runtime_names_for_the_subta
     segs = [_segment(0.0) for _ in range(5)]
     objs = [pose(0.01 * j) for j in range(5)]                         # by pose the nearest two would be 0 and 1
     costs = Distance([0.9, float("inf"), 0.2, 0.5, 0.1])               # by the runtime's distance they are 4 and 2
-    near = {"type": "nearest", "k": 2}
+    near = {"type": "nearest", "k": 3}                                 # the anchor (0) and the two nearest others
     record = SkillMixer(coefficients=_rule(5, d=0.5), candidates=near).mix(
         _context(segs, objs, 0, pose(0.0), source_distance=costs)).record
-    assert record["nearest"] == [4, 2] and record["candidates"] == [0, 2, 4] and costs.calls == 1
+    assert record["nearest"] == [0, 4, 2] and record["candidates"] == [0, 2, 4] and costs.calls == 1
     assert record["source_distance"] == {"strategy": "registration_cost", "nn_k": 3}
     assert record["distances"] == [0.9, None, 0.2, 0.5, 0.1]            # a failed registration (inf) is recorded as null
     assert record["weights"][1] == 0.0 == record["weights"][3] and sum(record["weights"]) == pytest.approx(1.0, abs=1e-3)
@@ -582,10 +587,10 @@ def test_nearest_candidates_rank_by_the_distance_the_runtime_names_for_the_subta
     frame = {"version": "1", "reference_sha256": "x"}
     with pytest.raises(ValueError, match="deformable reference object"):
         NearestCandidates(2).nearest(SubtaskScene(subtask=0, reference_object="rope", current_object_pose=pose(),
-                                                  source_object_poses=objs, object_frame=frame))
+                                                  source_object_poses=objs, object_frame=frame), 0)
     with pytest.raises(ValueError, match="2 source distances for 5 sources"):
         NearestCandidates(2).nearest(SubtaskScene(subtask=0, current_object_pose=pose(), source_object_poses=objs,
-                                                  source_distance=Distance([0.1, 0.2])))
+                                                  source_distance=Distance([0.1, 0.2])), 0)
     with pytest.raises(ValueError, match="selection_nn_k"):             # neither the selection nor the generator gave k
         NearestCandidates(None)
 

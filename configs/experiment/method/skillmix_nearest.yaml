@@ -1,15 +1,16 @@
-# SkillMix whose weights go only to sources near the current scene: the candidates of a subtask are the selected source
-# (the anchor) and the `k` sources nearest to the current scene, among the sources compatible with the anchor
-# (tmg/generation/method/skillmix.py, NearestCandidates). `k` and the distance are those of the source selection:
+# SkillMix whose weights go only to sources near the current scene: the candidates of a subtask are `k` sources, the
+# selected source (the anchor) and the k - 1 other sources nearest to the current scene, and of those the ones
+# compatible with the anchor (tmg/generation/method/skillmix.py, NearestCandidates; decision 2026-11-30: exactly nn_k
+# candidates including the anchor). `k` and the distance are those of the source selection:
 # - MimicGen (selection=nearest): nearest_neighbor_object, position L2 in metres + rotation angle in radians of the
 #   reference object, and that selection's nn_k.
 # - SoftMimicGen, DexMimicGen (selection=ours or official, which are the official selection there): the official selection
 #   strategy of each subtask with its official settings, read at run time (tmg/generation/generators/isaaclab/selection.py:
 #   nearest_neighbor_object as above, registration_cost = the thin-plate-spline registration cost of a deformable
 #   object's nodes), and the generator's `selection_nn_k` (the nn_k of its official task configurations).
-# So where a source is selected at the subtask the candidates are the sources the anchor was drawn from; a subtask that
-# keeps the attempt's source (Square's second; Rope, Towel and Pick Place's later ones) has that source and the k
-# nearest. With no other candidate the subtask follows the anchor alone; with no more than k sources (Rope, Towel and
+# So where a source is selected at the subtask the candidates are the sources the anchor was drawn from; in a subtask
+# that keeps the attempt's source (Square's second; the later ones of Rope, Towel and the GR1 tasks, whose arms share one
+# source per attempt) they are that source and the k - 1 nearest others. With no other candidate the subtask follows the anchor alone; with no more than k sources (Rope, Towel and
 # Jenga have 3) every source is a candidate, as in method skillmix. The fit reads pools made with the same candidates, so
 # this method has rule files and a randmix method name of its own (scripts/ensure_coefficients.sh builds them:
 # `make generate METHOD=skillmix_nearest SELECTION=nearest`, for the Isaac Lab generators `SELECTION=ours`).

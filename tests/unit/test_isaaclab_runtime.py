@@ -1062,8 +1062,8 @@ def test_the_scene_names_the_official_selection_distance_only_for_a_mixer_bound_
 
 
 def test_rope_candidates_are_the_anchor_and_the_sources_of_lowest_official_registration_cost(torch, tmp_path, monkeypatch):
-    """SoftMimicGen with more sources than k: the real SkillMixer with ``candidates: {type: nearest, k: 2}`` gives weight
-    only to the selected source and the two sources whose node cloud registers to the current one at the lowest cost
+    """SoftMimicGen with more sources than k: the real SkillMixer with ``candidates: {type: nearest, k: 3}`` gives weight
+    only to the selected source and the two other sources whose node cloud registers to the current one at the lowest cost
     (the subtask's official ``registration_cost`` with its official settings), in the randmix pools as in generation."""
     import json
 
@@ -1079,7 +1079,7 @@ def test_rope_candidates_are_the_anchor_and_the_sources_of_lowest_official_regis
         info.gripper_action = {"robot0": T(np.full((6, 1), -1.0))}       # open throughout: every source compatible
     now = rope_cloud(0.12)                                              # nearest by cost: source 2 (0.02), then 0 (0.12), 4 (0.18)
     gen = selecting_generator(infos, ("registration_cost", "registration_cost"), eef_pose=node_pose(now))
-    mixer = SkillMixer(rule="randmix", chunk_seed=4, arms=Arms(("robot0",)), candidates={"type": "nearest", "k": 2})
+    mixer = SkillMixer(rule="randmix", chunk_seed=4, arms=Arms(("robot0",)), candidates={"type": "nearest", "k": 3})
     rt = make_runtime(Method0(mixer), records_dir=tmp_path)
     rt.bind_official(official_builder(f"{REGISTER}({DATA}, use_rotation_transform=True, bend_coef=0.1, rot_coef=1e-3)"))
     rt.make_selection_strategy = module.make_selection_strategy        # the builder class above lives in no module
@@ -1093,7 +1093,7 @@ def test_rope_candidates_are_the_anchor_and_the_sources_of_lowest_official_regis
     for line in lines:
         for sub in line["subtasks"]:
             mix = sub["mix"]
-            assert mix["nearest"] == [2, 0] and mix["candidates"] == [0, 2, 3]       # the anchor (3) is far, and stays
+            assert mix["nearest"] == [3, 2, 0] and mix["candidates"] == [0, 2, 3]       # the anchor (3) is far, and stays
             assert mix["source_distance"] == {"strategy": "registration_cost", "bend_coef": 0.1, "rot_reg": 1e-3, "n_iter": 30,
                                               "nn_k": 3, "use_tps_rpm": False}
             np.testing.assert_allclose(mix["distances"], [0.12, 0.38, 0.02, 0.78, 0.18], atol=1e-5)
@@ -1110,4 +1110,4 @@ def test_rope_candidates_are_the_anchor_and_the_sources_of_lowest_official_regis
     gen3 = selecting_generator(three, ("registration_cost", "registration_cost"), eef_pose=node_pose(now))
     rope_subtask(rt3, gen3, three, 0, 1, now)
     record = rt3.rec.subtasks[0]["mix"]
-    assert record["candidates"] == [0, 1, 2] == record["nearest"] and "distances" not in record
+    assert record["candidates"] == [0, 1, 2] and record["nearest"] == [1, 0, 2] and "distances" not in record
