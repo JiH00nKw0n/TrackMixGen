@@ -12,7 +12,9 @@
 #   the budget is shorter (20,000 / 30,000 would turn the 1,000 warmup updates into 667).
 # - gradient-norm clip 1.0, batch 16, 20,000 updates, final checkpoint, 100 test scenes: configs/experiment/training/
 #   default.yaml (by_policy.pi05) and configs/experiment/evaluation/default.yaml (test_scenes_by_policy).
-# - bfloat16 weights and compute; images resized with padding to 224x224 inside the policy; no image augmentation
+# - bfloat16 weights and compute; images resized with padding to 224x224 inside the policy when they have another size
+#   (84x84 `image` frames are upsampled bilinearly; 224x224 `image_highres` frames pass as rendered, the size check of
+#   PI05Policy._preprocess_images; docs/HIGHRES_RERENDER.md); no image augmentation
 #   (no crop: crop_shape is not a PI05 field); state and action normalized by their 1st and 99th percentiles
 #   (QUANTILES, q01/q99 from tmg.data.loader.compute_stats); the state is discretized into 256 bins and written into
 #   the prompt (PI05 has no state projection).

@@ -1,0 +1,194 @@
+# 224x224 datasets for π0.5: re-rendering, training, evaluation
+
+π0.5's vision encoder takes 224x224 images. The MimicGen image datasets store 84x84 frames, which the policy upsamples
+(section 3). `OBSERVATION=image_highres` trains and evaluates on frames rendered at 224x224 instead. The frames are not
+generated again: `tmg rerender` restores the simulator state stored for every step and renders the cameras at the new
+size, so demonstrations, states, robot state and actions are those of the 84x84 dataset. (DiscoDemo renders at 480x640
+and resizes with padding to 224x224; here the cameras render 224x224 directly.)
+
+## 1. Names
+
+| | 84x84 | 224x224 |
+|---|---|---|
+| observation | `image` | `image_highres` (`kind: image`, `image_size: [224, 224]`, same cameras and robot state) |
+| MimicGen baseline | `GENERATION=hub_baseline` (`Mayfull/Mimicgen-baseline`) | `GENERATION=hub_baseline_highres` (`Mayfull/Mimicgen-baseline-highresolution`) |
+| SkillMix | `GENERATION=hub` (`Mayfull/Mimicgen-skillmix`) | `GENERATION=hub_highres` (`Mayfull/Mimicgen-skillmix-highresolution`) |
+
+Scene, selection, method, seeds, test scenes and horizon are unchanged. Datasets and runs of the 224x224 data live under
+`.../<generation>_highres/image_highres/...`, apart from every 84x84 path. `observation.kind` (`image` | `low_dim`) picks
+the policy's `by_observation` block and the `training.by_policy` budget, so `image_highres` uses the image values; the
+observation's name only files the dataset and the run.
+
+## 2. Commands
+
+`C` names the dataset to write and to train on. Baseline shown; for SkillMix use
+`SELECTION=ours METHOD=skillmix GENERATION=hub_highres` (source `GENERATION=hub`).
+
+```bash
+C="TASK=stack_three SCENE=ours SELECTION=official METHOD=none GENERATION=hub_baseline_highres OBSERVATION=image_highres"
+
+# (a) re-render. The 84x84 source must be in its dataset path first:
+make dataset TASK=stack_three SCENE=ours SELECTION=official METHOD=none GENERATION=hub_baseline OBSERVATION=image
+CUDA_VISIBLE_DEVICES=<gpu> make rerender $C CLUSTER=<cluster> OVERRIDES="workers=16"
+
+# upload (operator): the file goes up under the task's name, like the 84x84 repositories
+huggingface-cli upload Mayfull/Mimicgen-baseline-highresolution \
+  <data_root>/datasets/mimicgen/stack_three/ours/official/none/hub_baseline_highres/image_highres/n1000_seed0.hdf5 \
+  stack_three.hdf5 --repo-type dataset
+
+# on a machine without the file, the same C fetches the published copy
+make dataset $C
+
+# (b) train π0.5 for 30,000 updates (the cosine schedule must span the budget, see configs/experiment/policy/pi05.yaml)
+make train $C CLUSTER=<cluster> POLICY=pi05 SEED=202601 OVERRIDES="updates=30000 policy.params.scheduler_decay_steps=30000"
+
+# (c) evaluate with 224x224 cameras (the fixed scenes of `make resets TASK=stack_three SCENE=ours` are states: the same file as for 84x84)
+RUN=<data_root>/runs/mimicgen/stack_three/ours/official/none/hub_baseline_highres/image_highres/pi05/seed202601
+make evaluate CLUSTER=<cluster> RUN=$RUN CKPT=$RUN/checkpoints/0030000 TASK=stack_three SCENE=ours \
+  OBSERVATION=image_highres SPLIT=test EXTRA="max_scenes=100"
+```
+
+What `make rerender` does (`tmg/data/rerender.py`, `configs/command/rerender.yaml`):
+
+1. Reads the source named by the generation config (`rerender_of`) and hashes it.
+2. Verifies, before writing anything: for 4 evenly spaced steps of every demonstration (`verify.demos`, `verify.frames`)
+   the stored state is rendered at the source size (84x84) in the evaluation environment and compared with the stored
+   frame. It prints the mean absolute pixel difference per camera and stops when a camera's mean over the checked
+   demonstrations exceeds 3 (`verify.max_mean_abs_diff`; measured 2026-11-28 with EGL: about 0.5 agentview, 1.9 wrist)
+   or a single demonstration exceeds 8 (`verify.max_demo_mean_abs_diff`). A demonstration restored without its fixtures
+   or drawn with another camera differs by tens; the per-demonstration limit is there because one such demonstration
+   among a thousand does not move the mean.
+3. Renders every step at 224x224 in `workers` processes, 20 demonstrations per chunk file under
+   `<output stem>.rerender/chunks/`. A rerun continues with the missing chunks.
+4. Merges: the output equals the source in every group, dataset and attribute except the camera images, the camera size
+   in `data.attrs["env_args"]`, and the new `data.attrs["rerender"]` (source file name, md5, bytes, image size, Hub
+   repository; new size; renderer; cameras; verification numbers; code revision).
+
+A demonstration with `model_file` loads that scene XML before its states. One without it loads the environment's own XML
+rebuilt from its stored states when the task config has a `scene_model` block (`tmg/data/scene_model.py`), and otherwise
+restores its states in a freshly reset environment (enough for tasks whose reset places nothing through the XML; the
+verification decides). Square needs the rebuild: its reset places peg1 through the XML only and the Hub Square files store
+no `model_file`, so peg1 is put under the nut's final position (`place_bodies: peg1 at SquareNut_main, last step, x and y`;
+at success the nut rests on peg1). Measured 2026-11-29: on 645 A100 pool demos that store their XML the estimate is off by
+4.1 mm mean (8.5 mm p99); without the rebuild the Hub Square files fail the verification (mean about 4, worst about 14).
+Rendering needs the simulator image with EGL (`TMG_RENDER=egl`, set by the Makefile); the command refuses otherwise.
+
+Sizes. A 224x224 frame is 7.1 times an 84x84 one: 150,528 bytes per camera and step uncompressed. `tmg train` holds the
+whole dataset in RAM as uint8 (`TrajectoryStore`), i.e. about 0.3 GB per 1,000 steps with two cameras; check the
+dataset's step count (`data.attrs["total"]`) against the machine's memory before training. During the merge the disk
+holds the chunk files and the output at once.
+
+## 3. How π0.5 resizes images (LeRobot 0.6.1)
+
+Read from the source of `lerobot==0.6.1`:
+
+- Our pipeline hands `PI05Policy` the dataset's frames as float32 in [0, 1] at their stored size; `tmg` does not resize
+  images for any policy.
+- `PI05Policy._preprocess_images` (`policies/pi05/modeling_pi05.py`) compares each image's height and width with
+  `config.image_resolution` (224x224, `PI05Config` default) and calls `resize_with_pad_torch`
+  (`policies/common/vla_utils.py`, openpi's function) only when they differ: bilinear interpolation
+  (`align_corners=False`) to the largest size that fits with the aspect ratio kept, then centred black padding. Then
+  it maps [0, 1] to [-1, 1] for SigLIP. The empty third camera slot is filled with -1 at the same size.
+- 84x84 (`observation=image`): upsampled 2.67 times to 224x224 (square, so no padding). The encoder sees 84x84 worth of
+  detail.
+- 224x224 (`observation=image_highres`): the size check is false and the frames pass as rendered. If the check were to
+  fire anyway, a 224 to 224 bilinear resize with `align_corners=False` samples exactly at the pixel centres and returns
+  the input, so no loss either way.
+- Other sizes are resized with padding to 224x224 by the same function; nothing in `tmg` needs to change.
+
+`tmg train` prints which case applies (`tmg.policy.lerobot_policies.image_resize`), e.g.
+`[tmg] pi05 images: 224x224 frames are the policy's input size and are not resized`. Evaluation sends the 224x224 frames
+of its cameras through the same policy code.
+
+## 4. Dataset card text
+
+For `Mayfull/Mimicgen-baseline-highresolution` (for the SkillMix repository replace the repository names and the first
+sentence's "MimicGen baseline" with "SkillMix"):
+
+```markdown
+# MimicGen baseline datasets, 224x224 images
+
+The MimicGen baseline datasets of [Mayfull/Mimicgen-baseline](https://huggingface.co/datasets/Mayfull/Mimicgen-baseline)
+with the camera images rendered again at 224x224 instead of 84x84. One `<task>.hdf5` per task, same file names.
+
+- **Same demonstrations.** Nothing was generated again. Every file equals its source file in all groups, datasets and
+  attributes (simulator `states`, per-demo `model_file`, robot state, `actions`, `actions_executed`,
+  `actions_pre_noise`, `subtask_of_step`, `src_demo_inds`, `mask`) except the camera images.
+- **Images.** `obs/agentview_image` and `obs/robot0_eye_in_hand_image`, (T, 224, 224, 3) uint8. Each frame was rendered
+  by restoring the step's stored simulator state (with the demo's scene XML) in the same robosuite / MimicGen
+  environment, with the same cameras and image orientation, at 224x224 directly (no resizing). Renderer: EGL (NVIDIA).
+- **Check before rendering.** The stored states were first rendered at 84x84 and compared with the stored 84x84 frames
+  (4 steps of every demonstration); the mean absolute pixel differences are in the provenance record below.
+- **Provenance.** `data.attrs["rerender"]` (json): source file name, md5, size in bytes and Hub repository, the image
+  sizes, the renderer, the cameras, the verification numbers and the code revision. `data.attrs["env_args"]` has the
+  camera size 224x224.
+- **Use.** For policies with a 224x224 vision encoder (π0.5). Evaluate with cameras rendered at 224x224 with EGL.
+  With TrackMixGen: `GENERATION=hub_baseline_highres OBSERVATION=image_highres`.
+```
+
+## 5. Isaac Lab generators (SoftMimicGen, DexMimicGen)
+
+`make rerender GENERATOR=softmimicgen|dexmimicgen ... GENERATION=pool_isaac_highres OBSERVATION=image_highres ISAAC_GPU=<gpu>`
+runs the same command on the Isaac Lab datasets (`tmg/evaluation/isaaclab_replay.py`, `generator.replay` in
+`configs/experiment/generator/isaaclab_common.yaml`). Differences from the robosuite path:
+
+- **States.** The recorder's nested scene state, copied into the dataset by `tmg dataset`: `initial_state/...` (the state
+  at reset) and `states/...` (after every action): `articulation/<asset>/{root_pose, root_velocity, joint_position,
+  joint_velocity}`, `rigid_object/<asset>/{root_pose, root_velocity}`, `deformable_object/<asset>/{nodal_position,
+  nodal_velocity, nodal_kinematic_target}` (Towel: `deformable/<asset>/{nodal_position, nodal_velocity}`). The observation
+  of a step is recorded before its action, so frame `t` is drawn from the state step `t` started from: `initial_state` for
+  frame 0, `states[t - 1]` after (`replay.states.frame_state: before_step`). A dataset file without these groups is
+  refused (the files published before the groups were copied hold only observations and actions); nothing is replayed
+  from actions.
+- **Restore.** The state is written with the environment's `reset_to(state, env_ids, is_relative=True)` (Isaac Lab's own
+  replay call). No action is applied and no physics step is taken.
+- **Cameras** (`tmg.generation.simulators.isaaclab.apply_camera_size`, also used by `tmg eval` with
+  `OBSERVATION=image_highres`). A camera whose sensor renders exactly the stored size (`task.image_size`) was stored as
+  rendered and renders the new size directly (Rope's two cameras, Towel's wrist camera, Pick Place's two cameras:
+  128x128). A camera whose sensor renders another size was stored resized and keeps its sensor; its frames are resized
+  to the new size with the same function (Towel's agentview camera 300x300, Arena's head camera 512x512). The output's
+  `data.attrs["rerender"]["render"]` says which case each camera is.
+- **Check runs.** `OVERRIDES="chunk=5 max_chunks=1 verify.demos=5 verify.frames=null workers=1"` verifies 5 demonstrations
+  on every frame, renders the first 5 and stops before the merge (no dataset is written; the per-demonstration numbers
+  and seconds are in `<output stem>.rerender/verification.json`).
+
+Measured on the Isaac server, 2026-11-30 (128x128, stored states drawn at the stored size against the stored frames):
+
+| task | result | numbers |
+|---|---|---|
+| Rope (SkillMix dataset, demo 0, all 183 frames) | **not reproduced** | agentview mean abs diff 4.18 (35.6 % identical values), wrist 7.28 (18.1 %), worst frame 16.4; the same with two more renders (4.13 / 8.01). The written state reads back exactly (max error 0), robot and table are drawn right, but the rope is drawn in another shape from frame 0 on: the drawn mesh of a deformable object does not follow the written nodal state without a physics step. 2.3 s per frame. |
+| Microwave (SkillMix dataset, demo 0, 16 frames) | **not reproduced** | head camera 40.2 (12 % identical). On the DexMimicGen stack (Isaac Lab 3.0) the RTX renderer draws the USD scene, which takes the simulator's state only at a physics step: after `reset_to` the written state reads back exactly (max error 0) but the camera returns the previous picture. `num_rerenders_on_reset` 1 and 3, `sim.render()` (0.06 ms, no visualizer) and resetting the render context's per-step scene-state marker all leave 40.2. 0.04 to 0.15 s per frame; the environment takes about 640 s to start. |
+
+So the verification refuses these datasets and `tmg rerender` writes nothing for them.
+
+Measured for reference only, never used to write data (2026-11-30, Microwave, 128x128):
+
+| what was done after writing the state | mean abs diff | note |
+|---|---|---|
+| one physics substep of the environment (5 ms) | 5.4 to 5.9 | a robot joint moves up to 0.22 rad in that step: not the stored state |
+| one PhysX call of 1 microsecond (no action, not an environment step) | 2.39 over all 97 frames of demo 0; 2.7 to 3.3 on every 2nd frame of demos 1 to 4 | frames 4 and later: 1.3 to 3.0 each, the level of the renderer's own noise (the same state drawn twice differs by 1.8; consecutive stored frames by 4.65). Joint positions move by at most 0.003 rad, the microwave door by 4e-6 rad. 0.2 s per frame. |
+| frame 0 of every demo, same call | 45 to 66 | the STORED first frame does not show the demo's initial state (other microwave pose, door and hands): generation and evaluation read the camera at reset without a render (`num_rerenders_on_reset: 0`), so the first observation of an episode is the picture from before the reset (inferred from the pictures and the config; the same happens at evaluation). A state replay cannot reproduce that frame. |
+
+Decision 2026-11-30 (user): the DexMimicGen datasets are rendered again with the 1 microsecond call
+(`generator.replay.sync_physics_seconds: 1.0e-6` and one settle render, `dexmimicgen.yaml`); the 128x128 verification stays
+the gate.
+
+**Stored first frame of the Arena tasks** (Microwave, Bottle Door), checked 2026-11-30 on the files themselves. Frame 0 of a
+stored demonstration is the last picture of the previous attempt of the same chunk process, because the environment reads
+its camera at reset without rendering (`num_rerenders_on_reset: 0`). Microwave SkillMix dataset, 1,000 demos: frame 0
+against frame 1 differs by 51.8 (median) where frame 1 against frame 2 differs by 7.2, in 998 demos; frame 0 against the
+last stored frame of the previous attempt of the same chunk: 3.7 (670 pairs), against a random demo's last frame: 36.7;
+the nearest last frame among all 1,000 demos is that previous attempt for 38 of 40 demos checked, a demo of another chunk
+for 1 (so pictures are not mixed between the chunk processes). The published baseline files show the same (Microwave 50.9 /
+7.1 / 2.1; Bottle Door 19.1 / 3.5 / 2.0). Rope, Towel (the SoftMimicGen environments render at reset) and Pick Place are
+continuous from frame 0 (0.33, 0.17 and 1.16 against 0.36, 0.24 and 1.63 for the next pair). Only images are affected: the
+recorded scene of subtask 0 (`cur_obj_pose`) equals the attempt's own `initial_state` to 1e-6 m in the unmix, randmix and
+full pools of all three DexMimicGen tasks. `task.replay.stale_frames` (microwave.yaml, bottle_door.yaml) names frame 0:
+`tmg rerender` leaves it out of the verification, draws it from the initial state like every other frame, and writes the
+block into the output's record (`rerender.notes.stale_source_frames`), so the 224x224 frame 0 shows the demonstration's
+real initial scene and differs from the 128x128 file's. The evaluation environment is built the same way, so a policy's
+first observation of an episode is presumably also the previous episode's last picture (read from the code, not measured).
+
+Rope and Towel (deformable objects) get their 224x224 datasets from a new generation that
+records both image sizes instead (decision 2026-11-30). The dataset files published before `tmg dataset` copied the state
+groups (the five `Mayfull/<task>` baselines) hold no states at all and are refused at once.

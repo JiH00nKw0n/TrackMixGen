@@ -1,0 +1,11 @@
+defaults:
+  - pool_isaac
+  - _self_
+# The `pool_isaac` datasets of the Isaac Lab generators (SoftMimicGen, DexMimicGen) with the camera images drawn again at
+# the image size of OBSERVATION=image_highres (224x224) from the stored simulator states: `make rerender` writes
+# .../<method>/pool_isaac_highres/image_highres/n<size>_seed<seed>.hdf5 from the `rerender_of` dataset of the same
+# generator, task, scene, selection, method, size and seed (same demonstrations, states, robot state and actions; nothing
+# is generated again). There is no pool of this name: use it with `make rerender`, `make train` and the evaluation targets,
+# not with `make generate` (which would start a new pool under this name).
+name: pool_isaac_highres
+rerender_of: {generation: pool_isaac, observation: image}   # the dataset whose states these images were drawn from

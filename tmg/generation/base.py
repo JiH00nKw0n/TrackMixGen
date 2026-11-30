@@ -23,9 +23,10 @@ from tmg.generation.method.fit_layout import FitLayout
 # when the robosuite images rendered with Mesa, or by an Isaac Lab image, which renders with Isaac Sim and always compares
 # equal to itself. Main renders with EGL only; keeping "mesa" here makes an old Mesa pool refused, not silently mixed.
 LEGACY_RENDER = "mesa"
-# Task-config keys that say how finished records are READ (``task.fit``: the fit layout of ``tmg fit_coefficients``), not
+# Task-config keys that say how finished records are READ (``task.fit``: the fit layout of ``tmg fit_coefficients``;
+# ``task.replay``: which stored frames ``tmg rerender`` must not trust), not
 # how a chunk is generated: left out of the chunk identity, so declaring or changing them keeps finished pools reusable.
-NON_IDENTITY_TASK_KEYS = ("fit",)
+NON_IDENTITY_TASK_KEYS = ("fit", "replay")
 CALIBRATION = "calibration"         # generation.purpose of the pools tmg fit_coefficients reads (pool_unmix.yaml)
 
 

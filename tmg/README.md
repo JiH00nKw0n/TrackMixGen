@@ -70,6 +70,9 @@ See `tmg/generation/method/README.md`: the hook interface, the current values, a
 | Module | Content |
 |---|---|
 | `dataset.py` | `tmg dataset`: selects successful attempts of a finished pool and writes one robomimic-compatible hdf5 with the observation chosen (`image`: cameras and robot state; `low_dim`: robot and object state), the pool's action label, the executed and pre-noise actions, states, segment indices and source indices. `DemoLayout` says where each generator keeps its outputs. |
+| `pool_check.py` | `tmg check_pool`: reads a finished pool (the pilot before a full pool) the way `tmg dataset` would and reports chunk and record errors, record versions and, for a sample of successes, every camera's frames. The frames are read through `dataset.py`'s `stored_camera_frames` with the generator's `demo_layout()`, so the check finds them in the demonstration file or in `records/images_%06d.npz` without naming a generator. |
+| `rerender.py` | `tmg rerender`: renders the camera images of an image dataset again from its stored simulator states at another image size (224x224 for π0.5) in the evaluation environment; verifies first that rendering at the stored size reproduces the stored frames; worker processes, resumable chunk files, then a merge that changes nothing but the images, the camera size in `env_args` and a provenance record. |
+| `scene_model.py` | the scene XML of a demonstration that stores no `model_file`, rebuilt from its stored states by the task's `scene_model` block (bodies placed at another body's position in a chosen step; Square: peg1 under the final nut); used by `tmg rerender`. |
 | `loader.py` | `TrajectoryStore` (the whole file in RAM, images as uint8) and `FrameDataset` (one item per step with LeRobot delta indices for temporal stacking), `collate`, `to_device`, `compute_stats`. |
 | `images.py` | Camera frames: resizing, `to_uint8_frame`, and `camera_obs_key` (where a camera's frames sit in a pool or a dataset). |
 
@@ -90,7 +93,8 @@ See `tmg/generation/method/README.md`: the hook interface, the current values, a
 |---|---|
 | `resets.py` | `tmg resets`: draws and stores the fixed validation and test scenes of a (task, scene) with their model xml. |
 | `rollout.py` | `tmg eval` for robosuite: restores each stored scene, asks the policy server for an action every step, records success per episode; appends the validation row the checkpoint selection reads. |
-| `isaaclab_rollout.py` | `tmg eval` for the Isaac Lab tasks, with the same session code and output files as `rollout.py`. |
+| `isaaclab_rollout.py` | `tmg eval` for the Isaac Lab tasks, with the same session code and output files as `rollout.py`. An observation of another image size than the task stores (`image_highres`) sizes the cameras through `simulators/isaaclab.apply_camera_size`. |
+| `isaaclab_replay.py` | Isaac Lab side of `tmg rerender`: a stored scene state (the recorder's nested `initial_state` / `states` groups) is written into the evaluation environment with its `reset_to`, no action and no physics step, and the cameras are read back; `generator.replay` (`isaaclab_common.yaml`) names the state layout. The verification of `rerender.py` decides whether a dataset is reproduced (docs/HIGHRES_RERENDER.md section 5). |
 | `session.py` | What both rollouts share: checking that the policy server matches the evaluation (cameras, state size), the per-scene loop, episode seeds, the Wilson interval and the summary. |
 | `envs.py` | Environment construction details shared by resets and rollouts (robosuite evaluation keyword arguments, Isaac Lab task id). |
 | `client.py` | Synchronous websocket client of the policy server. |

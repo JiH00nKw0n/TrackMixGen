@@ -38,7 +38,7 @@ from tmg.evaluation.client import PolicyClient
 from tmg.evaluation.envs import isaaclab_task_id
 from tmg.evaluation.session import Scene, play_scenes, policy_input
 from tmg.generation.generators.autodata.runtime import reset_success_term
-from tmg.generation.simulators.isaaclab import apply_scene
+from tmg.generation.simulators.isaaclab import apply_camera_size, apply_scene
 from tmg.generation.simulators.isaaclab_lowdim import add_lowdim_terms
 
 
@@ -150,6 +150,13 @@ def build_env(plain: dict, device: str):
     print(f"[tmg] scene {plain['scene'].get('name')}: {'ranges applied ' + str(applied) if applied else 'official ranges kept'}", flush=True)
     added = add_lowdim_terms(env_cfg, task)             # the same low-dim object terms the generation recorded
     print(f"[tmg] low-dim observation terms: {added if added else 'none'}", flush=True)
+    observation = plain.get("observation") or {}
+    if observation.get("cameras") and observation.get("image_size") and task.get("image_size"):
+        # an observation of another image size than the task's datasets store (image_highres): the cameras deliver it the
+        # way they delivered the stored size (rendered directly, or rendered larger and resized)
+        sized = apply_camera_size(env_cfg, observation["cameras"], task["image_size"], observation["image_size"])
+        if sized:
+            print(f"[tmg] cameras at {observation['image_size']}: {sized}", flush=True)
     env = gym.make(task_id, cfg=env_cfg).unwrapped
     if inspect.isclass(success_term.func):        # class-based term (Arena's TaskSuccessTerm): one instance for the whole run
         from tmg.generation.generators.autodata.runtime import initialize_success_term
@@ -193,14 +200,15 @@ def initial_placement(env) -> dict:
     return out
 
 
-def observation_input(obs_dict: dict, observation: dict) -> dict:
-    """Policy input from one environment's observation dict (groups of tensors with a leading batch of 1).
+def camera_frames(obs_dict: dict, observation: dict) -> dict[str, np.ndarray]:
+    """``{camera: (H, W, 3) uint8}`` of one environment's observation dict (groups of tensors with a leading batch of 1),
+    as the datasets store frames. The evaluation and ``tmg rerender`` both read the cameras through this function.
 
     Cameras are looked up in the ``policy`` group first and then in any other group (Arena records its head camera in a
-    ``camera_obs`` group); frames larger than ``observation.image_size`` are resized with the dataset's resize.
+    ``camera_obs`` group); frames of another size than ``observation.image_size`` are resized with the dataset's resize.
     """
     policy = obs_dict.get("policy", obs_dict)
-    flat = {}
+    frames = {}
     for cam in observation.get("cameras") or []:
         group = policy if cam in policy else next((g for g in obs_dict.values() if isinstance(g, dict) and cam in g), None)
         if group is None:
@@ -208,7 +216,15 @@ def observation_input(obs_dict: dict, observation: dict) -> dict:
         frame = to_uint8_frame(_to_numpy(group[cam])[0])
         if observation.get("image_size"):
             frame = resize_frames(frame, observation["image_size"])
-        flat[cam] = frame
+        frames[cam] = frame
+    return frames
+
+
+def observation_input(obs_dict: dict, observation: dict) -> dict:
+    """Policy input from one environment's observation dict (groups of tensors with a leading batch of 1): the cameras
+    (``camera_frames``) and the robot and object state terms of the ``policy`` group."""
+    policy = obs_dict.get("policy", obs_dict)
+    flat = dict(camera_frames(obs_dict, observation))
     for key in [*observation["robot_state"], *(observation.get("object_state") or [])]:
         flat[key] = _to_numpy(policy[key])[0].astype(np.float32)
     return policy_input(flat, observation, image_key="{cam}")

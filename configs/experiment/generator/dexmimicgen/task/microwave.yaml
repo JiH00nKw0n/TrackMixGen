@@ -37,3 +37,13 @@ policy_overrides:
   bc_rnn: {crop_shape: null}
   diffusion_policy: {crop_shape: null}
 fit: {reached: task_success}   # the environment publishes no per-step subtask signal (dexmimicgen.yaml: Per-step subtask signals)
+# Stored first frame (measured 2026-11-30). The Arena environment reads its camera at reset without rendering
+# (num_rerenders_on_reset 0), so frame 0 of every stored demonstration is the last picture of the PREVIOUS attempt of the
+# same chunk process, not this demonstration's initial scene (SkillMix dataset: frame 0 against frame 1 differs by 51.8 (median; frame 1 against frame 2: 7.2) in 998 of 1,000 demos, and against the last stored frame of the previous attempt of the same chunk by 3.7 (670 pairs; a random demo's last frame: 36.7); the published baseline file the same (50.9 / 7.1 / 2.1)). States, actions and frames 1.. are not affected.
+# `tmg rerender` therefore leaves frame 0 out of its verification, draws it from the demonstration's initial state like
+# every other frame, and writes this block into the output's record (`rerender.notes.stale_source_frames`). Not part of a
+# chunk's identity (tmg.generation.base.NON_IDENTITY_TASK_KEYS).
+replay:
+  stale_frames:
+    frames: [0]
+    reason: the stored frame 0 is the previous attempt's last picture (camera read at reset without a render); the re-rendered frame 0 shows the demonstration's initial state

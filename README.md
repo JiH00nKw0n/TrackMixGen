@@ -58,7 +58,7 @@ result from run to run on the GPU, so this check does not apply to them.
 
 | Folder | Layer | Content |
 |---|---|---|
-| `configs/command/` | What command runs | One file per command (`generate`, `sources`, `verify_baseline`, `check_scene`, `fit_coefficients`, `dataset`, `train`, `select_checkpoint`, `resets`, `serve`, `eval`). It names a default for each group and holds the values of that command only. |
+| `configs/command/` | What command runs | One file per command (`generate`, `sources`, `verify_baseline`, `check_scene`, `fit_coefficients`, `check_pool`, `dataset`, `train`, `select_checkpoint`, `resets`, `serve`, `eval`). It names a default for each group and holds the values of that command only. |
 | `configs/machine/` | Where it runs | `cluster/` (container runtime, worker count, data root per machine) and `paths/` (data layout). |
 | `configs/experiment/` | What experiment | Generator-independent groups `method/`, `generation/`, `policy/`, `training/`, `evaluation/`, and one folder per generator. |
 
@@ -87,7 +87,7 @@ tmg generate generator=mimicgen task=square scene=ours selection=ours method=ski
 | `scene` | `official_d1`, `ours` | Object placement. `official_d1` runs the generator's own distribution unchanged and lists its ranges. `ours` keeps each D1 centre, doubles the x and y widths, clips to 0.35 m of the table centre, pulls back where the 2026-10-26 scene check found robot contacts, and redraws until every object is within 0.85 m of the robot base. |
 | `method` | `none`, `skillmix` | `none` runs the official generator unchanged. `skillmix` blends the source demonstrations of every subtask with the softmax weights of the task's fitted rule file (`tmg/generation/method/README.md`). A generator may override a few values through `method_overrides` in its own file. |
 | `generation` | `pool_robosuite_image`, `pool_robosuite_lowdim`, `pool_isaac`, `pool_unmix`, `imported_official`, and small configs under `test/` (`test/pilot20`, `test/pilot20_images`, `test/pilot50`, `test/pool_robosuite_lowdim_onesrc`) | The attempt count, the chunk size, the seed offset and the generator protocol (noise, interpolation steps, whether cameras are rendered). `pool_robosuite_image` stores images, `pool_robosuite_lowdim` is the same pool without them. `pool_isaac` is the Isaac Lab pool (1,000 successes in 4 chunks). The Isaac Lab generators keep the official source selection, action noise and interpolation steps. From the protocol block they read only `guarantee` (true here, so the count is a count of successes, which is not the official setting of Microwave and Bottle Door) and, for DexMimicGen, `camera_names`. The adapters also apply the scene ranges, add the low-dim observation terms, prepare and reset the Arena success term, and run Pick Place in our camera environment when cameras are stored (`docs/GENERATORS.md` section 2.1). `pool_unmix` is the 2,000-attempt pool of the SkillMix fit (control and, under the name `pool_randmix`, randmix), `imported_official` the name under which an official dataset is imported. The pool folder is named after the config's `name` (the `test/` folder is not part of the path). |
-| `observation` | `image`, `low_dim` | What the policy sees. `image`: the task's cameras (84x84) and the robot state, the paper setting. `low_dim`: the robot state and the task's object state (`task.object_state`, no images), for method exploration. It selects the dataset variant, the policy's `by_observation` values and the training batch size. |
+| `observation` | `image`, `image_highres`, `low_dim` | What the policy sees. `image`: the task's cameras (84x84) and the robot state, the paper setting. `image_highres`: the same at 224x224, π0.5's input size (datasets made by `make rerender`, `docs/HIGHRES_RERENDER.md`). `low_dim`: the robot state and the task's object state (`task.object_state`, no images), for method exploration. The name selects the dataset variant; its `kind` (`image` or `low_dim`) selects the policy's `by_observation` values and the training batch size. |
 | `policy` | `bc_rnn`, `diffusion_policy`, `pi0` | Model values, with one override block per observation (`by_observation`). `pi0` has no low-dim form. |
 | `training` | `default` | Batch size and update budget per policy and observation, epoch length, checkpoint interval, gradient clip, selection rule. |
 | `evaluation` | `default` | Fixed scene counts (validation 25, test 300 per training seed), the training seeds 202601, 202602, 202603, the scene seed 202600 (robosuite: stored states. Isaac Lab: per-scene reset seeds), the policy server address. |
@@ -280,6 +280,14 @@ make train   $C POLICY=bc_rnn SEED=202601
 The driver does the same for every task without generating: `GENERATION=hub SELECTION=ours METHOD=skillmix
 scripts/run_mimicgen_baseline.sh`. Evaluate with the renderer the published images were made with (`RENDER`; see the rendering note in
 `docs/MIMICGEN_BASELINE_RUNBOOK.md`): a policy trained on EGL images is evaluated with EGL.
+
+### 3.11 Train π0.5 on 224x224 images
+
+`OBSERVATION=image_highres` with `GENERATION=hub_baseline_highres` (MimicGen baseline) or `GENERATION=hub_highres`
+(SkillMix) uses the same demonstrations with the camera images rendered again at 224x224 from the stored simulator states.
+`make rerender` makes such a file from the 84x84 dataset after checking that the stored frames are reproduced, `make
+dataset` fetches the published copy, and evaluation renders its cameras at 224x224. Commands, the check, and how π0.5
+resizes images: `docs/HIGHRES_RERENDER.md`.
 
 ## 4. Rules for changes
 
