@@ -1,0 +1,42 @@
+# @package _global_
+# tmg rerender: render the camera images of an image dataset again from its stored simulator states, at the image size of
+# `observation` (image_highres: 224x224), and write a dataset that is otherwise the same file (tmg/data/rerender.py).
+#   tmg rerender task=stack_three scene=ours selection=official method=none generation=hub_baseline_highres
+# The choices name the dataset to WRITE, exactly as `tmg dataset`, `tmg train` and `tmg eval` name it afterwards
+# (GENERATION=hub_baseline_highres OBSERVATION=image_highres). Its generation config says which dataset the states come
+# from (`generation.rerender_of`: the generation and observation folder of the source, same generator, task, scene,
+# selection, method, size and seed); for a generation config without it, pass `source=<file>`. Runs in the simulator image
+# with EGL (`make rerender`).
+defaults:
+  - /paths: local
+  - /cluster: local
+  - /generator: mimicgen
+  - /task: ???
+  - /scene: ours
+  - /selection: official
+  - /method: none
+  - /generation: hub_baseline_highres
+  - /observation: image_highres   # the observation the output is filed under; its image_size is the size rendered
+  - _self_
+
+size: 1000                        # demonstrations of the dataset (file name, source and output)
+seed: 0                           # selection seed of the dataset (file name, source and output)
+source: ${paths.datasets}/${generator.name}/${task.name}/${scene.name}/${selection.name}/${method.name}/${generation.rerender_of.generation}/${generation.rerender_of.observation}/n${size}_seed${seed}.hdf5
+output: ${paths.datasets}/${generator.name}/${task.name}/${scene.name}/${selection.name}/${method.name}/${generation.name}/${observation.name}/n${size}_seed${seed}.hdf5
+command: rerender
+overrides: []
+robot: Panda                      # robosuite robot of the environment (as tmg eval)
+env_from_dataset: false           # false: the registered environment class of (task, scene), as tmg eval builds it for MimicGen
+                                  # data; true: rebuilt from the source file's env_args (CP-Gen data; tmg eval dataset=...)
+renderer: egl                     # the renderer this run must use (TMG_RENDER of the container); recorded in the output
+workers: ${cluster.workers}       # render processes, one environment each; auto = cpu count capped at cluster.max_workers
+chunk: 20                         # demonstrations per chunk file of the resumable work folder (<output stem>.rerender/)
+verify:                           # before anything is written: stored states rendered at the SOURCE size vs the stored frames
+  demos: null                     # evenly spaced demos checked per group (with / without model_file); null = every demo
+  frames: 4                       # evenly spaced steps compared per checked demo
+  max_mean_abs_diff: 3.0          # per camera, mean absolute pixel difference (0-255) over the checked demos; measured
+                                  # 2026-11-28 on the EGL datasets: about 0.5 (agentview) and 1.9 (wrist)
+  max_demo_mean_abs_diff: 8.0     # per camera, the same for any single demo (a demo restored without its fixtures or
+                                  # drawn with another camera differs by tens)
+overwrite: false                  # discard an existing output and work folder
+keep_chunks: false                # keep the work folder after the merge

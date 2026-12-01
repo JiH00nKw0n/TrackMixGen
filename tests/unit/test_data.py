@@ -8,7 +8,8 @@ import pytest
 from tmg.core.chunks import CHUNK_DONE, CHUNKS_DIR, POOL_DONE, write_json
 from tmg.core.records import ATTEMPTS_JSONL, RECORDS_DIR
 from tmg.data.dataset import DatasetError, candidates, select, write_dataset
-from tmg.data.loader import FrameDataset, TrajectoryStore, compute_stats, padded_indices
+from tmg.data.h5read import chunk_decoder, chunk_regions, read_datasets
+from tmg.data.loader import FrameDataset, TrajectoryStore, channel_stats, compute_stats, padded_indices
 
 IMAGE = {"name": "image", "cameras": ["agentview"], "robot_state": ["robot0_eef_pos", "robot0_gripper_qpos"], "object_state": []}
 LOW_DIM = {"name": "low_dim", "cameras": [], "robot_state": ["robot0_eef_pos", "robot0_gripper_qpos"], "object_state": ["object"]}
@@ -156,6 +157,124 @@ def test_loader_stacks_with_padding_and_computes_stats(tmp_path):
     batches = ds.batches(3, np.random.default_rng(0))
     b = next(batches)
     assert len(b) == 3 and len(set(b.tolist())) == 3
+
+
+def test_store_keeps_one_array_per_camera_and_threads_read_the_same_bytes(tmp_path):
+    """The frames of a camera are one uint8 array with the demos back to back; the threaded read (stored gzip chunks
+    decoded outside HDF5) gives the bytes HDF5's own read gives, and the items are those of the stored demos."""
+    pool = make_pool(tmp_path)
+    out = tmp_path / "ds.hdf5"
+    write_dataset(out, select(candidates(pool), 4, seed=0), pool=pool, observation=IMAGE, meta={})
+    one, many = TrajectoryStore.load(out), TrajectoryStore.load(out, workers=4)
+    frames = many.frames["agentview"]
+    assert frames.dtype == np.uint8 and frames.flags.c_contiguous and frames.shape == (many.num_frames, 8, 8, 3)
+    assert np.array_equal(frames, one.frames["agentview"]) and many.starts.tolist() == [0, *np.cumsum(many.lengths)[:-1]]
+    assert many.nbytes == frames.nbytes + sum(a.nbytes for a in [*many.state, *many.actions])
+    ds = FrameDataset(many, obs_delta=(-1, 0), action_delta=(0,))
+    with h5py.File(out, "r") as f:
+        assert chunk_decoder(f["data"]["demo_0"]["obs"]["agentview_image"]) is not None      # gzip, one frame per chunk
+        for d in range(many.num_demos):
+            stored = f["data"][f"demo_{d}"]["obs"]["agentview_image"][()]
+            assert np.array_equal(many.demo_frames("agentview", d), stored)
+            last = ds[int(many.starts[d]) + int(many.lengths[d]) - 1]                         # the demo's last step
+            assert np.array_equal(last["observation.images.agentview"], stored[[-2, -1]].transpose(0, 3, 1, 2))
+            assert last["episode_index"] == d and last["index"] == int(many.starts[d]) + len(stored) - 1
+    subset = TrajectoryStore.load(out, demos=["demo_2", "demo_0"], workers=2)
+    assert np.array_equal(subset.demo_frames("agentview", 0), many.demo_frames("agentview", 2))
+    assert np.array_equal(subset.demo_frames("agentview", 1), many.demo_frames("agentview", 0))
+
+
+def test_camera_with_another_frame_count_is_an_error(tmp_path):
+    path = tmp_path / "d.hdf5"
+    with h5py.File(path, "w") as f:
+        data = f.create_group("data")
+        data.attrs["cameras"] = json.dumps(["cam"])
+        g = data.create_group("demo_0")
+        g.create_dataset("obs/cam_image", data=np.zeros((3, 4, 4, 3), np.uint8))
+        g.create_dataset("obs/robot_state", data=np.zeros((4, 3), np.float32))
+        g.create_dataset("actions", data=np.zeros((4, 7), np.float32))
+    with pytest.raises(ValueError, match="cam_image"):
+        TrajectoryStore.load(path)
+
+
+@pytest.mark.parametrize("storage", [
+    {},                                                                       # contiguous: HDF5 reads it
+    {"chunks": (4, 5, 3)},                                                    # chunked, no filter; edge chunks cover less
+    {"chunks": (4, 5, 3), "compression": "gzip", "compression_opts": 1},
+    {"chunks": (1, 6, 7), "compression": "gzip"},                             # one leading index per chunk (the image layout)
+    {"chunks": (4, 5, 3), "compression": "gzip", "shuffle": True},            # another filter pipeline: HDF5 reads it
+    {"chunks": (4, 5, 3), "compression": "lzf"},
+])
+@pytest.mark.parametrize("dtype", [np.uint8, ">i4", np.float32])
+def test_read_datasets_matches_hdf5_for_every_storage(tmp_path, storage, dtype):
+    rng = np.random.default_rng(0)
+    arrays = [rng.integers(0, 200, size=(n, 6, 7)).astype(dtype) for n in (9, 5, 4)]
+    with h5py.File(tmp_path / "d.hdf5", "w") as f:
+        sets = [f.create_dataset(f"a{i}", data=a, **storage) for i, a in enumerate(arrays)]
+        decodable = set(storage) <= {"chunks", "compression", "compression_opts"} and storage.get("compression") in (None, "gzip")
+        assert (chunk_decoder(sets[0]) is not None) == (bool(storage) and decodable)
+        for workers in (1, 3):
+            outs = [np.zeros(a.shape, a.dtype) for a in arrays]
+            read_datasets(list(zip(sets, outs)), workers)
+            assert all(np.array_equal(o, a) for o, a in zip(outs, arrays))
+        as_float = [np.zeros(a.shape, np.float64) for a in arrays]           # another dtype: HDF5 converts
+        read_datasets(list(zip(sets, as_float)), 3)
+        assert all(np.array_equal(o, a.astype(np.float64)) for o, a in zip(as_float, arrays))
+        with pytest.raises(ValueError):
+            read_datasets([(sets[0], np.zeros((2, 6, 7), dtype))], 3)
+
+
+def test_read_datasets_leaves_unwritten_chunks_to_hdf5(tmp_path):
+    """A chunk that was never written has no stored bytes and reads as the fill value."""
+    with h5py.File(tmp_path / "d.hdf5", "w") as f:
+        dset = f.create_dataset("a", shape=(6, 4), chunks=(2, 4), dtype=np.uint8, compression="gzip", fillvalue=7)
+        dset[0:2] = 1
+        assert chunk_decoder(dset) is None
+        out = np.zeros((6, 4), np.uint8)
+        read_datasets([(dset, out)], 3)
+        assert np.array_equal(out, dset[()]) and out[2:].min() == 7
+    assert [(o, tuple((r.start, r.stop) for r in region)) for o, region in chunk_regions((5, 4), (2, 4))] == [
+        ((0, 0), ((0, 2), (0, 4))), ((2, 0), ((2, 4), (0, 4))), ((4, 0), ((4, 5), (0, 4)))]
+
+
+def test_channel_stats_equal_the_float_statistics(monkeypatch):
+    """Value counts give the per-channel statistics of the frames as floats in [0, 1], for all frames and for a
+    selection, whatever the block size."""
+    from tmg.data import loader
+
+    rng = np.random.default_rng(0)
+    frames = rng.integers(3, 250, size=(37, 5, 6, 3), dtype=np.uint8)
+    frames[..., 1] //= 2
+    picked = np.sort(rng.choice(37, size=11, replace=False))
+    for block_bytes in (loader.STATS_BLOCK_BYTES, 1, 4 * frames[0].nbytes):
+        monkeypatch.setattr(loader, "STATS_BLOCK_BYTES", block_bytes)
+        for indices, used in ((None, frames), (picked, frames[picked])):
+            x = used.astype(np.float64) / 255.0
+            stats = channel_stats(frames, indices)
+            for name, want in (("min", x.min((0, 1, 2))), ("max", x.max((0, 1, 2))), ("mean", x.mean((0, 1, 2))), ("std", x.std((0, 1, 2)))):
+                assert stats[name].shape == (3, 1, 1) and stats[name].dtype == np.float32
+                assert np.allclose(stats[name].ravel(), want, rtol=0, atol=1e-7)
+    with pytest.raises(TypeError):
+        channel_stats(frames.astype(np.float32))
+
+
+def test_image_stats_use_the_sampled_frames(tmp_path):
+    """Over ``max_image_frames`` the image statistics are those of the frames drawn by the seed (one draw per camera,
+    in camera order)."""
+    rng = np.random.default_rng(1)
+    lengths = np.array([5, 7, 4])
+    frames = {cam: rng.integers(0, 256, size=(16, 4, 4, 3), dtype=np.uint8) for cam in ("a", "b")}
+    store = TrajectoryStore(frames=frames, state=[np.zeros((n, 2), np.float32) for n in lengths],
+                            actions=[np.ones((n, 3), np.float32) for n in lengths], lengths=lengths, cameras=["a", "b"])
+    stats = compute_stats(store, max_image_frames=6, seed=3)
+    draw = np.random.default_rng(3)
+    for cam in ("a", "b"):
+        x = frames[cam][np.sort(draw.choice(16, size=6, replace=False))].astype(np.float32) / 255.0
+        assert np.allclose(stats[f"observation.images.{cam}"]["mean"].ravel(), x.mean(axis=(0, 1, 2)), atol=1e-6)
+        assert np.allclose(stats[f"observation.images.{cam}"]["std"].ravel(), x.std(axis=(0, 1, 2)), atol=1e-6)
+        assert np.array_equal(stats[f"observation.images.{cam}"]["max"].ravel(), x.max(axis=(0, 1, 2)))
+    full = compute_stats(store)
+    assert np.allclose(full["observation.images.a"]["mean"].ravel(), (frames["a"].astype(np.float64) / 255).mean(axis=(0, 1, 2)), atol=1e-7)
 
 
 def test_loader_single_frame_items_and_task_strings(tmp_path):
@@ -318,7 +437,7 @@ def test_hub_baseline_names_the_mimicgen_baseline_copy(tmp_path, monkeypatch):
     plain = resolved(compose("dataset", ["task=stack_three", "scene=ours", "selection=official", "method=none",
                                          "generation=hub_baseline"]))
     hub = plain["generation"]["hub"]
-    assert (hub["repo_id"], hub["filename"]) == ("Mayfull/Mimicgen-baseline", "stack_three.hdf5")
+    assert (hub["repo_id"], hub["filename"]) == ("Mayfull/Mimicgen-official", "stack_three.hdf5")
     assert dict(hub["made_with"]) == {"generator": "mimicgen", "scene": "ours", "selection": "official", "method": "none",
                                       "observation": "image"}
     assert plain["output"].endswith("/datasets/mimicgen/stack_three/ours/official/none/hub_baseline/image/n1000_seed0.hdf5")
@@ -331,3 +450,13 @@ def test_hub_generation_has_no_pool_to_generate(tmp_path, monkeypatch):
     monkeypatch.setenv("TMG_DATA_ROOT", str(tmp_path))
     with pytest.raises(runner.PoolError, match="no pool to generate"):
         runner.run_pool(compose("generate", ["task=square", "scene=ours", "selection=ours", "method=none", "generation=hub"]))
+
+
+def test_channel_stats_stay_exact_over_many_pixels():
+    """More pixels per channel than a float32 running sum can count (2**24 ones): the counts are integers, so the mean
+    of constant frames is the constant and the spread is zero."""
+    frames = np.full((70, 512, 512, 3), 204, dtype=np.uint8)
+    assert frames[..., 0].size > 2**24
+    stats = channel_stats(frames)
+    assert np.allclose(stats["mean"].ravel(), 0.8, atol=1e-7) and np.allclose(stats["std"].ravel(), 0.0, atol=1e-7)
+    assert np.array_equal(stats["min"], stats["max"]) and np.allclose(stats["max"].ravel(), 0.8, atol=1e-7)

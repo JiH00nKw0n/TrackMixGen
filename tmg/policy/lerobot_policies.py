@@ -6,8 +6,8 @@
 - ``diffusion_policy``: LeRobot's ``DiffusionPolicy`` with the official image U-Net values written into
   ``DiffusionConfig`` (the config file lists only the fields that differ from LeRobot's defaults);
 - ``pi0``: LeRobot's ``PI0Policy`` from the hub weights (stage 6);
-- ``pi05``: LeRobot's ``PI05Policy`` from the DROID hub weights ``lerobot/pi05_droid`` with the parameters named in the
-  policy config's ``freeze`` list frozen (DiscoDemo's scheme, decision 2026-11-20).
+- ``pi05``: LeRobot's ``PI05Policy`` from the hub weights the policy config names (``pretrained_path``,
+  ``lerobot/pi05_base``) with the parameters named in the policy config's ``freeze`` list frozen (empty: all train).
 
 The three are one table, ``POLICY_SPECS``: our policy name, the LeRobot config type that ``config.json`` stores
 (``tmg_bc_rnn``, ``diffusion``, ``pi0``, ``pi05``; what ``load_policy`` reads back), the config and policy classes (imported
@@ -137,6 +137,22 @@ def resolve_crop(params: dict, features: dict) -> dict:
     return params
 
 
+def image_resize(config, features: dict) -> dict | None:
+    """What a policy with a fixed input resolution does to the dataset's frames: ``{"dataset": [H, W], "policy": [H, W],
+    "resized": bool}``, or None for a policy without one (BC-RNN, Diffusion Policy) or a dataset without images.
+
+    π0 and π0.5 (``config.image_resolution``, 224x224) resize inside the policy, and only when the sizes differ
+    (LeRobot 0.6.1 ``PI05Policy._preprocess_images`` -> ``resize_with_pad_torch``: bilinear, aspect ratio kept, centred
+    black padding; openpi's function). 84x84 frames are therefore upsampled to 224x224 there, and 224x224 frames
+    (``observation=image_highres``) reach the vision encoder as rendered.
+    """
+    resolution, shape = getattr(config, "image_resolution", None), features.get("image_shape")
+    if resolution is None or shape is None:
+        return None
+    dataset, policy = [int(v) for v in shape[1:]], [int(v) for v in resolution]
+    return {"dataset": dataset, "policy": policy, "resized": dataset != policy}
+
+
 def task_policy_overrides(task: dict, policy_name: str) -> dict:
     """``task.policy_overrides.<policy name>``: per-task policy values (for example the Isaac Lab tasks set ``crop_shape:
     null`` for both image policies, the project rule of 2026-10-29, although SoftMimicGen's official BC-RNN crops 128x128
@@ -256,6 +272,31 @@ def build_optimizer(name: str, config, policy):
 
     return torch.optim.AdamW(params, lr=preset.lr, betas=tuple(preset.betas), eps=preset.eps,
                              weight_decay=preset.weight_decay)
+
+
+def build_scheduler(policy_cfg: dict, config, optimizer, updates: int):
+    """The learning-rate scheduler of a policy, or None when it has none (BC-RNN).
+
+    ``policy_cfg['schedule']`` names it: ``preset`` (the default) is the scheduler of the LeRobot config
+    (``config.get_scheduler_preset()``); a name of ``tmg.policy.schedules.SCHEDULES`` (``warmup_then_cosine``) builds that
+    class from the preset's numbers (warmup and decay updates, peak and final rate: the config's ``scheduler_*`` and
+    ``optimizer_lr`` values), so the policy config states them once.
+
+    Raises:
+        ValueError: an unknown schedule name, or a named schedule for a config without a scheduler preset.
+    """
+    from tmg.policy.schedules import SCHEDULES
+
+    preset = config.get_scheduler_preset()
+    name = str(policy_cfg.get("schedule") or "preset")
+    if name == "preset":
+        return preset.build(optimizer, updates) if preset is not None else None
+    if name not in SCHEDULES:
+        raise ValueError(f"unknown schedule {name!r} of policy {policy_cfg.get('name')!r}; known: preset, {', '.join(SCHEDULES)}")
+    if preset is None:
+        raise ValueError(f"schedule {name!r} takes its numbers from the scheduler preset, which policy {policy_cfg.get('name')!r} has not")
+    return SCHEDULES[name](num_warmup_steps=int(preset.num_warmup_steps), num_decay_steps=int(preset.num_decay_steps),
+                           peak_lr=float(preset.peak_lr), decay_lr=float(preset.decay_lr)).build(optimizer, updates)
 
 
 def normalization_modes(config: PreTrainedConfig) -> dict[str, str]:

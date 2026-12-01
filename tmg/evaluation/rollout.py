@@ -59,7 +59,7 @@ from tmg.evaluation.session import (  # noqa: F401  re-exported: tests and scrip
 from tmg.generation.simulators.robosuite import load_scene_chain, register_env_class
 
 __all__ = ["EPISODES", "SUMMARY", "eval_output", "wilson", "summarize", "episode_seed", "check_server", "select_scenes",
-           "policy_input", "make_env", "sync_controllers", "run_episode", "append_validation_row", "evaluate"]
+           "policy_input", "make_env", "scene_env", "sync_controllers", "run_episode", "append_validation_row", "evaluate"]
 
 POLICY_SEED_RULE = "SeedSequence([evaluation.seed, training_seed, reset_index])"
 
@@ -168,12 +168,10 @@ def check_rollout_files(output: Path, done: dict[int, dict]) -> None:
                            f"rollouts.record. Evaluate into another output folder with rollouts.record=true")
 
 
-def _play_robosuite(plain: dict, task: dict, scene: dict, todo: list[Scene], checkpoint: str, horizon: int, record,
-                    output: Path) -> None:
-    """Build the robosuite evaluation environment and play ``todo`` through the shared loop (``session.play_scenes``).
-    With ``rollouts.record`` every episode that ended without an error also writes its per-step states under
-    ``output`` (``tmg.core.rollouts``)."""
-    obs_cfg, ev = plain["observation"], plain["evaluation"]
+def scene_env(plain: dict, task: dict, scene: dict, observation: dict | None = None):
+    """The robosuite evaluation environment of a composed config: the registered class of (task, scene) through
+    ``make_env``, rebuilt from the ``env_args`` of ``plain["dataset"]`` when that is set (CP-Gen). ``observation``
+    replaces the config's observation block (``tmg rerender`` renders the same environment at another image size)."""
     env_name = register_env_class(task, scene)
     env_meta = None
     if plain.get("dataset"):
@@ -181,7 +179,16 @@ def _play_robosuite(plain: dict, task: dict, scene: dict, todo: list[Scene], che
 
         env_meta = env_meta_from_dataset(Path(plain["dataset"]))
         print(f"[tmg] environment from the dataset's env_args ({plain['dataset']})", flush=True)
-    env = make_env(env_name, obs_cfg, str(plain.get("robot", "Panda")), env_meta)
+    return make_env(env_name, observation or plain["observation"], str(plain.get("robot", "Panda")), env_meta)
+
+
+def _play_robosuite(plain: dict, task: dict, scene: dict, todo: list[Scene], checkpoint: str, horizon: int, record,
+                    output: Path) -> None:
+    """Build the robosuite evaluation environment and play ``todo`` through the shared loop (``session.play_scenes``).
+    With ``rollouts.record`` every episode that ended without an error also writes its per-step states under
+    ``output`` (``tmg.core.rollouts``)."""
+    obs_cfg, ev = plain["observation"], plain["evaluation"]
+    env = scene_env(plain, task, scene)
 
     rollouts = dict(plain.get("rollouts") or {})
     state_keys = task_state_keys(task, rollouts.get("state_groups")) if rollouts.get("record") else None

@@ -1,6 +1,6 @@
 # Our scene for the MimicGen experiments. Ranges: the D1 centre of every object is kept, the x and y widths are
-# doubled, and the range is clipped to +-0.35 m of the table centre; z_rot ranges are D1's, except Three Piece
-# Assembly which takes D2's rotations (base +-45 deg, pieces 0 to 180 deg). On top of the ranges, a reach
+# doubled, and the range is clipped to +-0.35 m of the table centre; z_rot ranges are D1's. Four tasks were narrowed
+# again on 2026-11-04 and Three Piece Assembly has its own rule (both below). On top of the ranges, a reach
 # constraint redraws the reset until every task object lies within 0.85 m of the robot base (world x -0.56, y 0).
 # Registered environment class is <env_prefix>_OURS. Units as in official_d1.yaml.
 # Narrowed after the 2026-10-26 scene check (200 resets per task, tmg check_scene): bounds that put an object into

@@ -659,7 +659,8 @@ MimicGen은 MimicGen 환경에서 따로"다. CP-Gen의 공식 장면 `official_
 - **시도별 원본 선택.** CP-Gen은 특정 모드(`use_reset_near_constraint`)에서만 제약 열(원본)을 고르고 그 밖에는 늘 0번을 쓰므로, 런타임이 시도 시작에서
   묶음 시드로 고정된 난수열로 원본을 무작위로 고른다(`CPGenRuntime.begin_attempt`가 부르는 `SourcePicker`, 난수열은 `tmg.generation.seeds.source_pick_rng`). 어댑터는 `selection=ours`일 때 원본을 전부 불러오고 공식 주석 파일을
   넘기지 않는다(시범 안의 제약 데이터가 쓰인다). 고른 원본 번호는 시도 기록(`src_demo_inds`)에 남는다. SkillMix는 CP-Gen에서 다시 푼 제약의 목표 자세를
-  섞는다(`tmg.generation.generators.cpgen.mixing`).
+  섞는다(`tmg.generation.generators.cpgen.mixing`). 2026-11-14부터 `selection=ours`는 시도마다가 아니라 하위작업(제약)마다 원본을 다시 뽑는다
+  (`select_src_per_subtask: true`, `SourcePicker`의 `per_subtask`. MimicGen의 `selection=ours`와 같은 규칙이다).
 
 CP-Gen은 원본 구간을 다시 재생하지 않는다. 시도마다 주석된 키포인트 제약을 새 물체 자세에 맞춰 다시 풀고(제약 걸음),
 그 시작점까지 cuRobo로 운동 계획을 세운다(계획 걸음). `CPPolicy.get_action`은 대기열이 비면 다음 제약을 풀어 계획 걸음과
@@ -802,7 +803,9 @@ CP-Gen의 행동은 절대 자세 7개 값이다. 위치 3개, 축-각 회전 3�
   라이브러리를 넣어 주지 않으므로(nvidia-container-cli 방식, graphics 기능 없음) 머신 설정 `nvidia_egl_dir`의 드라이버 EGL 라이브러리
   복사본과 `10_nvidia.json`을 컨테이너에 붙인다. 2026-11-22 이전 방식인 Mesa 소프트웨어 렌더링(`render: mesa`)은 main에서 뺐다. 두
   렌더러의 화소는 다르므로(2026-11-22 측정, 화소 50–61 %가 평균 0.7–1.4 단계, 최대 76 단계 차이) Mesa 데이터셋으로 학습한 정책은 Mesa가
-  남아 있는 체크아웃(예: 브랜치 `skillmix-sparsemax`)에서 평가한다.
+  남아 있는 체크아웃(예: 브랜치 `skillmix-sparsemax`)에서 평가한다. Mesa 데이터셋은 2026-11-22 이전에 A100에서 만든 것이고(2026-11-04/05의
+  CP-Gen 공식 기준선 데이터셋. 2026-11-28/30에 EGL로 다시 만들었다), 2026-11-02에 도커 GPU 서버에서 만든 MimicGen 공식 기준선
+  데이터셋(`Mayfull/Mimicgen-official`)은 EGL 영상이다(2026-11-27 A100 화소 비교: Mesa 재렌더링과 70–90 %, EGL 재렌더링과 1–6 % 차이).
 
 ### 3.y Coffee 재현 결과 (2026-10-27, A100 GPU 7, 영상 기반 Diffusion Policy)
 

@@ -38,7 +38,7 @@ from the same call, `SkillMixer.decide`, so both generators apply one rule.
 25 from its generator config, the sizes of the committed rules' pools): an unmix pool (method `none`, `none/pool_unmix`) and a randmix pool
 (`skillmix_randmix/pool_randmix`, method `skillmix` with `mixing.rule=randmix` and `method.name=skillmix_randmix`: random
 Dirichlet weights), then fits the model on both (`tmg fit_coefficients`). `make generate METHOD=skillmix` does this by
-itself when the rule file is missing. The committed files (MimicGen: seven tasks, CP-Gen: five) were fitted on 2026-11-20;
+itself when the rule file is missing. The committed files of MimicGen (seven tasks) and CP-Gen (five) were fitted on 2026-11-20, each on 2,000 randmix and 2,000 unmix attempts (SoftMimicGen's Rope and Towel files came later, from pools of the same sizes);
 each file's `basis` names its pools. Pools made on the servers before 2026-11-23 keep their folder names (`<method>/pool_calib`, `none/pool_ctrl`); to fit on them, name the folders: `make fit-coefficients GENERATOR=<g> TASK=<t> SCENE=ours SELECTION=ours GENERATION=pool_unmix OVERRIDES="randmix_pools=[/data/pools/<g>/<t>/ours/ours/mixup_only/pool_calib] unmix_pools=[/data/pools/<g>/<t>/ours/ours/none/pool_ctrl]"`.
 
 The rows of the fit are the attempts that reached subtask k, labelled with the attempt's task success (not subtask k's own
@@ -79,6 +79,7 @@ reads `weights`, `scene_features` and `inhand_features` of the randmix pools.
 | `mixing` | `type` | `skillmix` | implementation (`SkillMixer`) |
 | | `rule` | `softmax` | `softmax`: the SkillMix weights; `randmix`: random Dirichlet weights for the randmix pools only |
 | | `coefficients` | `<generator>/<task>` | which rule file to read |
+| | `single_source` | `best` | the one source when the fit gives `d <= 0`: `best` or `sample` (method `skillmix_sample`) |
 | | `symmetries` | `task.mixing_symmetries` | object symmetries the sources may be aligned with before blending |
 | | `gripper_events` | `{type: sign}` (default) | DexMimicGen: `{type: closure, columns: [0, 1, 2, 3]}` (`method_overrides` of its generator file) |
 | `labels` | | `executed` | the dataset stores what the simulator received (CP-Gen: `pre_noise`, its saved actions are noise-free) |

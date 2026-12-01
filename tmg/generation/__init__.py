@@ -12,5 +12,6 @@ Folder layout (what each piece owns):
 - ``simulators/``: simulator-level helpers (scene ranges applied to environment classes).
 - ``graft.py``: AST-level insertion of callbacks into official functions with source-hash verification, shared by
   every adapter.
-- ``generators/``: one adapter per official generator package (MimicGen today; Isaac Lab ones to come).
+- ``generators/``: one adapter per official generator package (MimicGen, CP-Gen, SoftMimicGen on Isaac Lab, DexMimicGen
+  on AutoData).
 """

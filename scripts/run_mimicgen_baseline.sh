@@ -18,7 +18,8 @@
 #   chosen at random for every subtask), METHOD (none: the baseline; a method config such as skillmix runs the same pipeline
 #   with that method, writes under <...>/<selection>/<method>/ and logs to logs/<generator>_<method>; the evaluation scenes are
 #   shared with the baseline; `make generate` first builds the task's SkillMix rule file if it is missing),
-#   GENERATION (pool_robosuite_image; hub: download the published SkillMix datasets instead of generating, see README 3.10),
+#   GENERATION (pool_robosuite_image; hub: download the published SkillMix datasets instead of generating, hub_baseline: the
+#   published MimicGen official datasets, with SELECTION=official METHOD=none; see README 3.10),
 #   ONLY_GENERATION (1: stop after the datasets), BUNDLE_NAME, PORT_BASE (8800: first policy-server port; run k uses
 #   PORT_BASE + 40 k ... + 40 k + 39, so two drivers on one machine need bases at least 40 x their runs apart),
 #   MINI (1: an end-to-end check at toy scale: a 200-attempt pool in the folder pilot50, 10-demonstration datasets, 200 training

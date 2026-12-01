@@ -50,7 +50,8 @@ class CPGenGenerator(RobosuiteGenerator):
         return fetch(self.task, self.generator_cfg)
 
     def all_sources(self) -> bool:
-        """selection.all_sources: generate from every source demonstration (one chosen per attempt) instead of demo 0 only."""
+        """selection.all_sources: generate from every source demonstration (one chosen per attempt, or per subtask, see
+        ``per_subtask_sources``) instead of demo 0 only."""
         return bool((self.cfg.get("selection") or {}).get("all_sources"))
 
     def per_subtask_sources(self) -> bool:
@@ -75,7 +76,8 @@ class CPGenGenerator(RobosuiteGenerator):
         start, end = (int(v) for v in task.get("source_indices", [0, 1]))
         constraints_path = str(task["annotation"])
         if self.all_sources():
-            # selection=ours: every source demonstration is loaded and the runtime picks one per attempt. The demonstrations'
+            # selection=ours: every source demonstration is loaded and the runtime picks one per subtask (per attempt without
+            # select_src_per_subtask). The demonstrations'
             # own constraint windows (constraint_data groups written by `tmg sources`, windows.py) are read by CP-Gen's
             # load_demos, so the released file (demo 0's windows) is not passed.
             start, end = 0, int(task.get("num_sources") or 0) or None

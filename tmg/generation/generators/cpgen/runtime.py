@@ -179,7 +179,7 @@ class CPGenRuntime:
 
     @property
     def all_sources(self) -> bool:
-        """True when every source demonstration is in use (one picked per attempt)."""
+        """True when every source demonstration is in use (one picked per attempt, or per subtask: ``SourcePicker``)."""
         return self.picker.all_sources
 
     def _reset_attempt_state(self) -> None:

@@ -106,7 +106,7 @@ class ClosureGripper:
 
 
 def build_detector(cfg) -> GripperEventDetector:
-    """Build a detector from ``method.tracking.gripper_events`` (``{type: sign}`` or ``{type: closure, columns: [...]}``)."""
+    """Build a detector from ``method.mixing.gripper_events`` (``{type: sign}`` or ``{type: closure, columns: [...]}``)."""
     cfg = dict(cfg or {"type": "sign"})
     kind = str(cfg.get("type", "sign"))
     if kind == "sign":

@@ -6,7 +6,7 @@
 #   make show     TASK=square
 #   make check-scene TASK=hammer_cleanup SCENE=ours
 #   make test
-# CLUSTER=<name> reads runtime, image, sif, data_root and render from configs/machine/cluster/<name>.yaml (local, isaac, a100);
+# CLUSTER=<name> reads runtime, image, sif, data_root and render from configs/machine/cluster/<name>.yaml (local, isaac, a100, ...);
 # RUNTIME, SIF and DATA_ROOT on the command line override it. RUNTIME=singularity runs the same commands with
 # `singularity exec` on SIF (a .sif built from the docker image with `make sif ARCHIVE=<docker save tar>`).
 SHELL := /bin/bash
@@ -87,15 +87,18 @@ endif
 # -- Offscreen rendering of the robosuite images (robosuite: MimicGen, cpgen: CP-Gen) in every stage that runs them
 # (sources, generate, dataset, resets, eval, check-scene; for CP-Gen also the noisy-state replay and re-rendering of
 # `make dataset`, which runs in the same container and inherits these variables): always on the GPU through NVIDIA EGL
-# (RENDER=egl, cluster `render: egl`; about 4x faster per MimicGen image attempt than Mesa on the A100, 2026-11-21). Mesa's software rendering (RENDER=mesa) was removed on main: every pool, dataset and
-# evaluation made before 2026-11-22 used it, and the two renderers do not draw the same pixels (50-61 % of the pixels
-# differed, 2026-11-22), so a policy trained on such a dataset is evaluated from a checkout that still has it (e.g. branch
-# skillmix-sparsemax). The container gets TMG_RENDER and every chunk spec records it; a spec without it counts as Mesa,
+# (RENDER=egl, cluster `render: egl`; about 4x faster per MimicGen image attempt than Mesa on the A100, 2026-11-21). Mesa's software rendering (RENDER=mesa) was removed on main. Before
+# 2026-11-22 it rendered the pools, datasets and evaluations of the A100 (e.g. the official CP-Gen baseline datasets of
+# 2026-11-04/05, regenerated with EGL on 2026-11-28/30), and the two renderers do not draw the same pixels (50-61 % of the
+# pixels differed, 2026-11-22), so a policy trained on a Mesa dataset is evaluated from a checkout that still has Mesa (e.g.
+# branch skillmix-sparsemax). A date before 2026-11-22 alone does not make a dataset Mesa: the MimicGen official datasets
+# (Mayfull/Mimicgen-official, pools of 2026-11-02 on a docker GPU server) are EGL renders (A100 pixel check, 2026-11-27).
+# The container gets TMG_RENDER and every chunk spec records it; a spec without it counts as Mesa,
 # so an old Mesa pool is refused rather than continued under EGL.
 RENDER ?= $(or $(call cluster_value,render),egl)
 ifneq (,$(filter robosuite cpgen,$(IMAGE)))
 ifeq ($(RENDER),mesa)
-$(error RENDER=mesa was removed on main (EGL only). Datasets made before 2026-11-22 used Mesa: evaluate policies trained on them from a checkout that still has it, e.g. branch skillmix-sparsemax)
+$(error RENDER=mesa was removed on main (EGL only). Evaluate policies trained on a Mesa dataset (A100 datasets made before 2026-11-22) from a checkout that still has Mesa, e.g. branch skillmix-sparsemax)
 endif
 ifneq ($(RENDER),egl)
 $(error RENDER must be egl, got '$(RENDER)')
@@ -169,7 +172,10 @@ CONTAINER_RUN = $(SINGULARITY_RUN)
 TRAIN_RUN = $(SINGULARITY_TRAIN)
 else ifeq ($(RUNTIME),native)
 NATIVE = python3 $(REPO)/scripts/native_runtime.py
-CONTAINER_RUN = $(NATIVE) run --image $(IMAGE) --data-root "$(DATA_ROOT)" --
+# kakao (2026-11-26): the simulator images get the same variables the containers get (TMG_RENDER, MUJOCO_EGL_DEVICE_ID,
+# CUDA_VISIBLE_DEVICES of the rendering GPU); the native checkouts are writable, so no writable copies are made
+CONTAINER_RUN = env $(CONTAINER_ENV) $(if $(CONTAINER_CUDA_SET),CUDA_VISIBLE_DEVICES=$(CONTAINER_CUDA),) $(NATIVE) run --image $(IMAGE) --data-root "$(DATA_ROOT)" --
+WRITABLE_COPIES =
 TRAIN_RUN = $(NATIVE) run --image train --data-root "$(DATA_ROOT)" --
 export TMG_DATA_ROOT := $(DATA_ROOT)
 export TMG_NATIVE_ROOT
@@ -179,7 +185,7 @@ TRAIN_RUN = $(DOCKER_TRAIN)
 endif
 CONTAINER_RUN_HOSTNET = true
 
-.PHONY: help build sif sources generate verify-baseline fit-coefficients coefficients dataset resets train validate evaluate eval serve-detached serve-stop serve-ready print-data-root check-scene check-pool show shell test test-local lint
+.PHONY: help build sif sources generate verify-baseline fit-coefficients coefficients dataset rerender resets train validate evaluate eval serve-detached serve-stop serve-ready print-data-root check-scene check-pool show shell test test-local lint
 
 help:  ## this help
 	@awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' $(firstword $(MAKEFILE_LIST))
@@ -209,6 +215,9 @@ coefficients:  ## build TASK's SkillMix rule file from scratch when missing (the
 
 dataset:  ## write a training dataset from the finished pool (TASK, SCENE, METHOD, GENERATION, OBSERVATION=image|low_dim, CURATION=none|deminf|demo_score; OVERRIDES: size=... seed=... curation.candidates=...)
 	$(PREP) && $(CONTAINER_RUN) dataset $(GEN_ARGS) observation=$(OBSERVATION) curation=$(strip $(CURATION))
+
+rerender:  ## render a dataset's camera images again from its stored states at OBSERVATION's image size (OBSERVATION=image_highres: 224x224; TASK, SCENE, SELECTION, METHOD, GENERATION name the source dataset; OVERRIDES: workers=... verify.demos=...)
+	$(PREP) && $(CONTAINER_RUN) rerender $(GEN_ARGS) observation=$(OBSERVATION)
 
 resets:  ## draw the fixed evaluation scenes of (TASK, SCENE) in the simulator image
 	$(PREP) && $(CONTAINER_RUN) resets generator=$(GENERATOR) task=$(TASK) scene=$(SCENE) cluster=$(CLUSTER) $(OVERRIDES)

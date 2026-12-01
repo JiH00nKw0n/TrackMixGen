@@ -1,5 +1,9 @@
 # 믹스업 방법론 초기 탐색 계획
 
+> 2026-11-30 덧붙임. 이 문서는 2026-10의 탐색 계획 기록이다. 여기 나오는 `trackmix`, `mixup_only`, 추종 설정(`method.tracking`)은
+> main에서 삭제되었다(`method.tracking`을 켜면 `build_method`가 거부한다). 지금의 섞기 방법은 `skillmix`이고 설명은
+> `tmg/generation/method/README.md`에 있다.
+
 이 문서는 TrackMix의 혼합(믹스업) 부분을 어떻게 설계해야 하는지를 탐색하는 실험의 목적, 고정 조건, 비교 상대, 통과
 기준, 실행 절차를 적는다. 추종(tracking, 오차 적응 경로 추종)은 이 탐색에서 끈다. 저장소의 실행 방법은
 `/README.md` 4장에, 방법 코드의 구조와 변형을 추가하는 절차는 `/tmg/generation/method/README.md`에 있다.

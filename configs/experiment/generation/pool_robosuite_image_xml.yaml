@@ -1,0 +1,8 @@
+defaults:
+  - pool_robosuite_image
+  - _self_
+# 2026-11-29: `pool_robosuite_image` under its own folder for the CP-Gen pools generated again with the code that keeps each
+# demo's scene XML in the dataset (`model_file`, f7e513c). The earlier CP-Gen datasets have no model_file, and their scenes
+# draw object sizes per demo into the XML only, so they cannot be re-rendered (224x224, docs/HIGHRES_RERENDER.md); the new
+# name keeps the earlier pools from being resumed or overwritten. Same protocol, chunk seeds and renderer (EGL) otherwise.
+name: pool_robosuite_image_xml

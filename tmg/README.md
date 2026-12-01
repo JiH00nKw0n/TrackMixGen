@@ -21,6 +21,7 @@ tmg/
 | Module | Content |
 |---|---|
 | `chunks.py` | The chunk plan of a pool (attempt count, chunk size, seeds) and the on-disk markers (`CHUNK_DONE.json`, `DONE.json`) that make a pool resumable. |
+| `egl.py` | Offscreen rendering of the robosuite images: the renderer the launcher set (`TMG_RENDER`, EGL only) and the EGL device variables robosuite 1.5 needs (`apply`). |
 | `io_json.py` | JSON and JSON-lines helpers (`write_json`, `read_json`, `read_jsonl`, `append_jsonl`); `chunks.py` re-exports the first two. |
 | `layout.py` | Every result path and file name in one place: the pool, dataset, run and resets folders of a condition, the run-folder file names (`checkpoint.json`, `validation.jsonl`, `SELECTED.json`, ...), sidecar names, and `indexed_keys` for `demo_<i>`-style hdf5 keys. Standard library only. |
 | `rollouts.py` | Per-step records of evaluation rollouts (`<eval output>/rollouts/episode_%06d.npz`: the low-dimensional state of every step and the episode's success), written by `tmg eval` with `rollouts.record=true` and read by the Demo-SCORE curator; `task_state_keys` turns a task's state groups into observation keys. |
@@ -42,13 +43,15 @@ tmg/
 | `verify.py` | `verify_baseline`: one MimicGen chunk run two times with the same `mg_config.json`, without the grafts and with the grafts and `method=none`, compared byte for byte. It shows that the grafts change nothing when the method is off, not that our settings equal the authors' settings. MimicGen only (CP-Gen and the Isaac Lab generators are not deterministic from run to run on the GPU). |
 | `graft.py` | `Graft`: reads an official function's source, checks its hash, inserts our calls at named anchors in the syntax tree, recompiles. The official source is never copied or edited on disk. |
 | `execution.py` | `TrajectoryExecution`: the step bookkeeping of the MimicGen adapter (record segments, pre-noise labels, feeding the recorder), and `SegmentTable`, the waypoint-to-record-segment map that the CP-Gen runtime also uses. |
-| `seeds.py` | The random streams we derive from a chunk seed (per-attempt source pick of CP-Gen), named once so every adapter derives them the same way. |
+| `seeds.py` | The random streams we derive from a chunk seed (the source pick of CP-Gen, per attempt or per subtask), named once so every adapter derives them the same way. |
+| `fit_coefficients.py` | `tmg fit_coefficients`: fits the SkillMix model of a task on its randmix and unmix pools and writes the rule file. |
 | `scene_check.py` | `tmg check_scene`: resets a (task, scene) many times and reports contacts, overhang, falls, drift and reach. |
 | `method/` | SkillMix behind one hook interface. `interfaces.py` (`SegmentMixer`, `Method`, `build_method`), `skillmix.py` (SkillMix: the rule file, the softmax and randmix weights, the mixer), `success_model.py` (the per-source features and the rows of the fit), `event_mix.py` (event-aligned blending of segments), `grippers.py` (gripper event detectors: sign rule, hand closure), `source_select.py` (source selection through the same hook, no blending: the MinInter baseline's `min_interpolation` rule; `AttemptPlan` in `interfaces.py` is the whole attempt such a rule reads). No simulator imports. |
 | `simulators/` | Simulator-level helpers shared by adapters on the same simulator. `robosuite.py` registers environment classes with the scene ranges and the reach constraint on MimicGen's classes; `isaaclab.py` applies scene ranges to Isaac Lab environment configs, reads hand layouts and measured link poses; `isaaclab_tasks/` registers a GR1 pick-and-place environment with two cameras. |
 | `generators/` | One adapter per generator. `make_generator(cfg)` picks it from the `ADAPTERS` table by `generator.name` and imports only that adapter. Shared code: `robosuite_base.py` (base of the two robosuite adapters), `_sources.py` (download, md5, manifest), `_shared.py` (record summary, `RECORD_ERROR.json`), `_entry.py` (spec loading and graft installation in the chunk process). |
 
-Each adapter folder has the same four files:
+The adapter folders share four file roles (`autodata/` has only `adapter.py` and `runtime.py`: it runs the Isaac Lab
+entrypoint and sources):
 
 | File | Role |
 |---|---|
@@ -58,7 +61,7 @@ Each adapter folder has the same four files:
 | `sources.py` | Downloads and prepares the official source demonstrations. |
 
 `mimicgen/` also has `config_builder.py` (the official json config from the task template and our protocol). `cpgen/` also has
-`windows.py` (per-demonstration constraint windows of the source demonstrations) and `checkout.py` (puts CP-Gen's checkout on the path).
+`windows.py` (per-demonstration constraint windows of the source demonstrations), `checkout.py` (puts CP-Gen's checkout on the path), `mixing.py` (SkillMix on the re-solved constraints) and `noisy_replay.py` (the noisy-state replay and re-rendering that `tmg dataset` runs).
 `isaaclab/` is the Isaac Lab base (SoftMimicGen on its Isaac Lab fork; the chunk entrypoint and the mixing runtime, whose package-specific steps are hooks), `autodata/` the DexMimicGen generator (NVIDIA AutoData's `autodata_core` on Isaac Lab 3.0 with Arena: Pick Place, Microwave, Bottle Door). `cpgen/` is CP-Gen.
 
 ### Adding a method variant
@@ -73,7 +76,10 @@ See `tmg/generation/method/README.md`: the hook interface, the current values, a
 | `dataset.py` | `tmg dataset`: selects successful attempts of a finished pool and writes one robomimic-compatible hdf5 with the observation chosen (`image`: cameras and robot state; `low_dim`: robot and object state), the pool's action label, the executed and pre-noise actions, states, segment indices and source indices. `DemoLayout` says where each generator keeps its outputs. |
 | `curation/` | Dataset curation, the demonstration-selection baselines. `base.py`: the curator interface, the registry `CURATORS`, `build_curator`, the keep rules (`top`, `threshold`; always exactly `size` demonstrations) and `check_same_settings`, which refuses a dataset or a resumed run made with other curation settings. `deminf.py`: DemInf (mutual information of states and actions; two VAEs and a k-nearest-neighbour estimator). `demo_score.py`: Demo-SCORE (one classifier per base-policy checkpoint trained on its recorded rollouts, the one with the lowest cross-validation loss used; rollouts of the test split or of a policy trained on other data are refused). `dataset.py`'s `choose` calls them when `curation` is not `none`. The curators need torch. |
 | `pool_check.py` | `tmg check_pool`: reads a finished pool (the pilot before a full pool) the way `tmg dataset` would and reports chunk and record errors, record versions and, for a sample of successes, every camera's frames. The frames are read through `dataset.py`'s `stored_camera_frames` with the generator's `demo_layout()`, so the check finds them in the demonstration file or in `records/images_%06d.npz` without naming a generator. |
-| `loader.py` | `TrajectoryStore` (the whole file in RAM, images as uint8) and `FrameDataset` (one item per step with LeRobot delta indices for temporal stacking), `collate`, `to_device`, `compute_stats`. |
+| `rerender.py` | `tmg rerender`: renders the camera images of an image dataset again from its stored simulator states at another image size (224x224 for π0.5) in the evaluation environment; verifies first that rendering at the stored size reproduces the stored frames; worker processes, resumable chunk files, then a merge that changes nothing but the images, the camera size in `env_args` and a provenance record. |
+| `scene_model.py` | the scene XML of a demonstration that stores no `model_file`, rebuilt from its stored states by the task's `scene_model` block (bodies placed at another body's position in a chosen step; Square: peg1 under the final nut); used by `tmg rerender`. |
+| `h5read.py` | `read_datasets`: fills preallocated arrays from many hdf5 datasets, decompressing gzip chunks on a thread pool (HDF5 itself decompresses on one core). |
+| `loader.py` | `TrajectoryStore` (the whole file in RAM, one uint8 array per camera with the demos back to back) and `FrameDataset` (one item per step with LeRobot delta indices for temporal stacking), `collate`, `to_device`, `compute_stats` (image statistics from uint8 value counts, `channel_stats`). |
 | `images.py` | Camera frames: resizing, `to_uint8_frame`, and `camera_obs_key` (where a camera's frames sit in a pool or a dataset). |
 
 ## `tmg/policy/`: training and serving (train image)
@@ -82,8 +88,9 @@ See `tmg/generation/method/README.md`: the hook interface, the current values, a
 |---|---|
 | `lerobot_policies.py` | `POLICY_SPECS`: one `PolicySpec` per policy (stored config type, LeRobot config and policy classes, batch IO). Builds a LeRobot policy from our `policy` config and the dataset's features; `by_observation` blocks; `load_policy` from a checkpoint. |
 | `bc_rnn.py`, `nets.py` | BC-RNN in LeRobot's `PreTrainedPolicy` format (robomimic `BC_RNN_GMM` port: image encoders, LSTM, Gaussian mixture head; low-dim form without encoders). |
-| `normalize.py`, `io.py` | Per-key normalization outside the policies (`Normalizer`) and the `PolicyIO` that prepares batches and post-processes actions: our normalizer for BC-RNN and Diffusion Policy, LeRobot's processor pipelines for π0. |
+| `normalize.py`, `io.py` | Per-key normalization outside the policies (`Normalizer`) and the `PolicyIO` that prepares batches and post-processes actions: our normalizer for BC-RNN and Diffusion Policy, LeRobot's processor pipelines for π0 and π0.5. |
 | `ema.py` | Exponential moving average of the weights (Diffusion Policy evaluates the EMA copy). |
+| `schedules.py` | Learning-rate schedules of our own, picked by a policy config's `schedule` (π0.5: `warmup_then_cosine`, openpi's schedule; `preset` is the LeRobot config's). |
 | `trainer.py` | `tmg train`: the one loop for every policy (budget per policy and observation, gradient clip, checkpoints with resume, validation command hook) and `tmg select_checkpoint` (`select_checkpoint_cmd`). |
 | `server.py` | `tmg serve`: websocket server around one checkpoint (`info`, `reset`, `act`). |
 

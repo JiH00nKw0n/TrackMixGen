@@ -22,6 +22,7 @@ Per-step arrays (T steps, S segments)::
     seg_sub (S,) seg_kind (S,) seg_len (S,)   subtask index, kind (0 bridge, 1 skill), executed length per segment
     term__<signal> (T,)            subtask termination signals of the state AFTER the step
     succ_task (T,)                 task success predicate of the state AFTER the step
+    track_* columns: path following was removed (2026-11-22); they stay for the file format and hold the off values
     track_s_before, track_s_after (T,)   path follower: path variable before and after the step (NaN when off)
     track_ds_proposed, track_ds_actual (T,)  advance the rule proposed and the advance after event/end clamping
     track_k (T,)                   waypoint index the step commanded (-1 when off)
