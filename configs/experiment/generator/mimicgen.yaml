@@ -14,6 +14,9 @@ source_repo: amandlek/mimicgen_datasets      # Hugging Face dataset repo of the 
 # pinned checkout at /opt/src/mimicgen; set TMG_MIMICGEN_SRC to point elsewhere.
 source_root: ${oc.env:TMG_MIMICGEN_SRC,/opt/src/mimicgen}
 templates: mimicgen/exps/templates/robosuite
+# Generation name of the published official dataset of this generator (configs/experiment/generation/<name>.yaml), the
+# existing part of `generation=union_topup`.
+official_dataset: hub_baseline
 # Values of configs/experiment/method/<name>.yaml that this generator needs differently (none for MimicGen).
 # Example for a dexterous-hand generator: method_overrides: {skillmix: {mixing: {gripper_events: {type: closure,
 #   columns: [...]}}}}

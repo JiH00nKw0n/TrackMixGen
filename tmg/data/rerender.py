@@ -82,17 +82,18 @@ class StateRenderer(Protocol):
         """``{camera: (H, W, 3) uint8}`` of one flat simulator state, as the dataset stores frames."""
 
 
-class EnvStateRenderer:
-    """``StateRenderer`` on the evaluation environment of a composed config, with cameras of ``image_size``. A
-    demonstration without a scene XML is restored in the environment's own XML rebuilt by ``task.scene_model`` when
-    that is set (``tmg.data.scene_model``), else in a freshly reset environment."""
+class EnvStateRestorer:
+    """Restores stored simulator states in the evaluation environment of a composed config and reads the observation back
+    (``observe``). ``observation`` is the observation block the environment is built with (its cameras and image size; no
+    cameras: nothing is rendered). A demonstration without a scene XML is restored in the environment's own XML rebuilt by
+    ``task.scene_model`` when that is set (``tmg.data.scene_model``), else in a freshly reset environment. ``tmg rerender``
+    renders with it (``EnvStateRenderer``); ``tmg dataset`` reads the low-dimensional state of a union's demonstrations
+    (``tmg.data.union``)."""
 
-    def __init__(self, plain: dict, image_size):
+    def __init__(self, plain: dict, observation: dict):
         from tmg.evaluation.rollout import scene_env
         from tmg.generation.simulators.robosuite import load_scene_chain
 
-        observation = {**plain["observation"], "image_size": [int(v) for v in image_size]}
-        self.cameras = [str(c) for c in observation["cameras"]]
         scene = load_scene_chain(plain["scene"], plain["generator"]["name"])
         self.env = scene_env(plain, plain["task"], scene, observation)
         self.scene_model = SceneModelSpec.from_mapping(plain["task"].get("scene_model"))
@@ -121,14 +122,30 @@ class EnvStateRenderer:
             # no stored XML: the environment's own model after a reset, not whatever the previous demonstration loaded
             self.env.reset()
 
-    def render(self, state: np.ndarray) -> dict[str, np.ndarray]:
-        from tmg.evaluation.session import camera_frames
-
+    def observe(self, state: np.ndarray) -> dict:
+        """The observation dict of one flat simulator state (robomimic's ``reset_to``)."""
         payload = {"states": np.asarray(state)}
         if self._model is not None:        # robomimic loads the XML, then restores the state; later steps keep the model
             payload["model"], self._model = self._model, None
-        obs = self.env.reset_to(payload)
-        return {cam: frame.transpose(1, 2, 0) for cam, frame in camera_frames(obs, self.cameras).items()}
+        return self.env.reset_to(payload)
+
+    def close(self) -> None:
+        """Release the simulator."""
+        self.env.env.close()
+
+
+class EnvStateRenderer(EnvStateRestorer):
+    """``StateRenderer`` on the evaluation environment of a composed config, with cameras of ``image_size``."""
+
+    def __init__(self, plain: dict, image_size):
+        observation = {**plain["observation"], "image_size": [int(v) for v in image_size]}
+        self.cameras = [str(c) for c in observation["cameras"]]
+        super().__init__(plain, observation)
+
+    def render(self, state: np.ndarray) -> dict[str, np.ndarray]:
+        from tmg.evaluation.session import camera_frames
+
+        return {cam: frame.transpose(1, 2, 0) for cam, frame in camera_frames(self.observe(state), self.cameras).items()}
 
 
 @dataclass(frozen=True)

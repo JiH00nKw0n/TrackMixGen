@@ -1,0 +1,47 @@
+defaults:
+  - pool_robosuite_image
+  - _self_
+# The candidate set of the curation baselines when the pool of the existing dataset is gone (tmg/data/union.py,
+# docs/BASELINES.md section 2.1): the existing official dataset of 1,000 demonstrations plus the successes of a top-up pool
+# made now under the same settings. Not a pool: `tmg generate` refuses it. Order of work, same TASK, SCENE, SELECTION,
+# METHOD and OBSERVATION throughout:
+#   1. the parts:  make dataset GENERATION=<existing part>            (a download, or an existing file)
+#                  make generate GENERATION=pool_topup OVERRIDES="generation.attempts=<n>"
+#                  make dataset  GENERATION=pool_topup OVERRIDES="size=500"
+#   2. the union:  make dataset GENERATION=union_topup OVERRIDES="size=1500"
+#   3. curated:    make dataset GENERATION=union_topup CURATION=deminf OVERRIDES="curation.candidates=1500"
+# Datasets and runs are filed under `union_topup`, so they never share a path with those of a single pool.
+name: union_topup
+union:
+  parts:                          # in this order in the union file; each a dataset of this command's generator, task, scene,
+                                  # selection, method and observation under its own generation name (or an explicit `path`)
+                                  # (`path`: the file itself, when it is filed elsewhere)
+    existing: {generation: "${generator.official_dataset}", size: 1000, seed: 0, path: null}   # the published official dataset
+    topup: {generation: pool_topup, size: 500, seed: 0, path: null}                           # successes of the top-up pool
+  same_settings:                  # keys of the parts' resolved_config.yaml sidecars that must be equal
+    - scene
+    - selection
+    - method.name
+    - method.labels
+    - task.image_size
+    - task.num_sources
+    - generation.protocol.action_noise
+    - generation.protocol.interpolation_steps
+    - generation.protocol.num_fixed_steps
+    - generation.protocol.camera_names
+    - generation.protocol.camera_size
+    - generation.protocol.num_source_demos
+    - generator.commit
+    - generator.config
+    - generator.resolve_after_bridge
+    - generator.noisy_state_replay.enabled
+    - generator.noisy_state_replay.action_noise_std
+    - generator.noisy_state_replay.num_retries
+    - generator.noisy_state_replay.done_mode
+  duplicate_decimals: 9           # two demonstrations whose first simulator states agree to this many decimals are one attempt
+  states:                         # the low-dimensional state columns the curators read, restored from the stored simulator states
+    groups: [robot_state, object_state]   # task keys (as curation.state_groups and rollouts.state_groups)
+    env_from_dataset: ${oc.select:generator.env_from_dataset,false}   # true: the environment of the part's env_args (CP-Gen)
+    robot: Panda                  # robosuite robot of the environment (as tmg eval)
+    max_diff: 1.0e-3              # a state key the dataset stores itself may differ from its restored value by at most this
+    progress_every: 100           # print a line every this many demonstrations

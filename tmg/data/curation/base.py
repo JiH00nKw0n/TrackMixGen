@@ -7,7 +7,9 @@ and the same training and evaluation as the uniform draw.
 
     candidates   ``curation.candidates`` successes drawn uniformly from the pool with the dataset seed (null: all of
                  them). The curator sees only these, so a curated dataset is a subset of a defined candidate set; the
-                 uniform draw of the same seed and ``size=<candidates>`` is that same set.
+                 uniform draw of the same seed and ``size=<candidates>`` is that same set. With a union generation
+                 (``tmg.data.union``) the candidate set is the union of existing dataset files instead, written as the
+                 dataset of ``size=<candidates>``.
     scores       one number per candidate from the curator (higher: keep), from the candidates' low-dimensional states
                  (the task's ``curation.state_groups`` keys, concatenated) and actions (``DemoTable``).
     keep         ``curation.keep.rule``, always exactly ``size`` candidates: ``top`` keeps the ``size`` highest scores;

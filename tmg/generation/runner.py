@@ -250,6 +250,10 @@ def run_pool(cfg) -> dict:
     if generation.get("hub"):
         raise PoolError(f"generation={generation.get('name')} names a published dataset ({generation['hub'].get('repo_id')}): "
                         f"there is no pool to generate, `tmg dataset` downloads it")
+    if generation.get("union"):
+        raise PoolError(f"generation={generation.get('name')} is a union of existing datasets "
+                        f"({sorted(generation['union'].get('parts') or {})}): there is no pool to generate; generate the "
+                        f"pool of a part under that part's generation name")
     generator = make_generator(plain)
     output = Path(str(plain["output"])).expanduser()
     cluster = dict(plain["cluster"])

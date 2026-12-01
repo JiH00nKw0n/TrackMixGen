@@ -149,8 +149,8 @@ class MimicGenRuntime:
             self._replaced[subtask_ind] = int(mixed.source)
             if int(mixed.source) != context.primary:
                 start, end = (int(v) for v in all_inds[int(mixed.source), subtask_ind])
-                self._replaced_from[subtask_ind] = dict(src_demo_ind=int(mixed.source), src_subtask_start=start,
-                                                        src_subtask_end=end, src_obj_pose=object_poses[int(mixed.source)])
+                self._replaced_from[subtask_ind] = {"src_demo_ind": int(mixed.source), "src_subtask_start": start,
+                                                    "src_subtask_end": end, "src_obj_pose": object_poses[int(mixed.source)]}
         if not mixed.record.get("mixed"):
             return eef, targets, grippers
         new_eef = np.concatenate([np.asarray(mixed.eef_start)[None], np.asarray(eef)[1:]], axis=0)

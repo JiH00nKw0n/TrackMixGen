@@ -28,7 +28,8 @@ DemInf has no threshold of its own (the paper filters a chosen fraction), so it 
 Differences from the official code: PyTorch instead of JAX; the states are the task's low-dimensional state keys for
 every policy (the official robomimic image pipeline trains image VAEs), with both gripper finger positions where the
 official state keeps the first; the normalization statistics are over every step (the official ones leave out each
-episode's last step); batches are a random permutation of the steps instead of the official shuffle buffer. Needs torch (CPU is enough; ``curation.threads`` caps the threads).
+episode's last step); batches are a random permutation of the steps instead of the official shuffle buffer. Needs
+torch (CPU is enough; ``curation.threads`` caps the threads).
 """
 from __future__ import annotations
 
@@ -38,6 +39,7 @@ from itertools import pairwise
 import numpy as np
 
 from tmg.data.curation.base import CurationError, DemoTable, Scores, torch_setup
+
 
 def _divide_no_nan(a: np.ndarray, b: np.ndarray) -> np.ndarray:
     """``a / b`` per column with 0 where ``b`` is 0 (``tf.math.divide_no_nan``, as the official ``_normalize``): a constant

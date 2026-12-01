@@ -36,6 +36,10 @@ replace the files the chosen demos are read from (``prepare_selection``: CP-Gen'
 images and states; actions and records stay those of the chunk). The sidecar
 ``<stem>.DATASET.json`` lists the chosen (chunk, demo, attempt) triples and the pool's ``DONE.json`` summary;
 ``<stem>.resolved_config.yaml`` and the folder's ``provenance.json`` record the configuration.
+
+Two kinds of ``generation`` have no pool of their own: ``generation.hub`` downloads a published dataset file
+(``fetch_hub_dataset``), and ``generation.union`` joins existing dataset files into one candidate set and curates it
+(``build_union_dataset``, ``tmg.data.union``).
 """
 from __future__ import annotations
 
@@ -56,6 +60,17 @@ from tmg.core.records import IMAGES_FORMAT, LABELS_FORMAT, NPZ_FORMAT, RECORDS_D
 from tmg.core.rollouts import task_state_keys
 from tmg.data.curation import CurationError, DemoTable, build_curator, check_same_settings, enabled, keep
 from tmg.data.images import camera_obs_key, resize_frames
+from tmg.data.union import (
+    UnionError,
+    by_part,
+    check_parts,
+    parts_of,
+    read_candidates,
+    total_size,
+    union_block,
+    write_subset,
+    write_union,
+)
 
 SIDECAR = DATASET_SIDECAR
 
@@ -190,51 +205,77 @@ def base_dataset_path(plain: dict) -> str:
     return str(Path(plain["output"]).parent / dataset_name(int(curation["candidates"]), int(plain["seed"])))
 
 
+def score_and_keep(table: DemoTable, plain: dict) -> tuple[np.ndarray, np.ndarray, dict]:
+    """Score a candidate set with the command's curator and keep ``size`` of it: ``(kept indices ascending, the score of
+    every candidate, the record of the choice)``. The record holds the curator's settings, the keep rule, the candidate
+    count, the threshold and what ``keep`` says about the choice; the caller adds the per-candidate ``scores`` list, since
+    only it knows where a candidate came from. A ``threshold`` rule that had to fill the dataset from below the curator's
+    threshold prints a warning and marks the record ``filled``.
+    """
+    size, seed = int(plain["size"]), int(plain["seed"])
+    curation = dict(plain["curation"])
+    curator = build_curator(curation, seed=seed, context={"base_dataset": base_dataset_path(plain)})
+    scores = curator.scores(table)
+    rule = str((curation.get("keep") or {}).get("rule"))
+    kept, info = keep(scores, size, seed, rule)
+    if info.get("below_threshold_kept"):
+        print(f"[tmg] WARNING curation {curation.get('name')!r}: {info['above_threshold']} of {len(table)} candidates "
+              f"score above the curator's threshold, the dataset needs {size}; {info['below_threshold_kept']} kept "
+              f"demonstrations are at or below the threshold (rule {rule!r})", flush=True)
+    record = {"name": curation.get("name"), **curator.describe(), "keep": rule, "candidates": len(table),
+              "threshold": scores.threshold, **info, **scores.about}
+    return kept, np.asarray(scores.values, dtype=float), record
+
+
+def wanted_candidates(plain: dict) -> int:
+    """``curation.candidates`` of a command with a curation.
+
+    Raises:
+        DatasetError: the value is missing.
+    """
+    curation = dict(plain["curation"])
+    if curation.get("candidates") is None:
+        raise DatasetError(f"curation {curation.get('name')!r} needs curation.candidates (the size of the candidate set)")
+    return int(curation["candidates"])
+
+
 def choose(cands: list[Candidate], plain: dict, layout: DemoLayout) -> tuple[list[Candidate], dict | None]:
     """The candidates the dataset keeps and, with a curation, its record for the sidecar.
 
     ``curation`` off: ``select`` (the uniform draw), record None. Otherwise (``tmg.data.curation``): the candidate set is
     the uniform draw of ``curation.candidates`` successes with the dataset seed, the curator scores it from the task's
-    ``curation.state_groups`` keys and the actions, and ``curation.keep.rule`` picks exactly ``size`` of them. A
-    ``threshold`` rule that had to fill the dataset from below the curator's threshold prints a warning and marks the
-    record ``filled``.
+    ``curation.state_groups`` keys and the actions, and ``curation.keep.rule`` picks exactly ``size`` of them
+    (``score_and_keep``).
     """
     size, seed = int(plain["size"]), int(plain["seed"])
     curation = dict(plain.get("curation") or {})
     if not enabled(curation):
         return select(cands, size, seed), None
-    if curation.get("candidates") is None:
-        raise DatasetError(f"curation {curation.get('name')!r} needs curation.candidates (the size of the candidate set)")
-    wanted = int(curation["candidates"])
+    wanted = wanted_candidates(plain)
     if wanted <= size or wanted > len(cands):
         raise DatasetError(f"curation {curation.get('name')!r}: curation.candidates={wanted} must be larger than the dataset "
                            f"size {size} and at most the {len(cands)} successes of the pool")
-    curator = build_curator(curation, seed=seed, context={"base_dataset": base_dataset_path(plain)})
     considered = select(cands, wanted, seed)
-    scores = curator.scores(demo_table(considered, layout, task_state_keys(plain["task"], curation.get("state_groups"))))
-    rule = str((curation.get("keep") or {}).get("rule"))
-    kept, info = keep(scores, size, seed, rule)
-    if info.get("below_threshold_kept"):
-        print(f"[tmg] WARNING curation {curation.get('name')!r}: {info['above_threshold']} of {len(considered)} candidates "
-              f"score above the curator's threshold, the dataset needs {size}; {info['below_threshold_kept']} kept "
-              f"demonstrations are at or below the threshold (rule {rule!r})", flush=True)
-    record = {"name": curation.get("name"), **curator.describe(), "keep": rule, "candidates": len(considered),
-              "threshold": scores.threshold, **info, **scores.about,
-              "scores": [{"chunk": c["chunk"], "attempt": c["attempt"], "score": round(float(v), 6)}
-                         for c, v in zip(considered, scores.values)]}
+    table = demo_table(considered, layout, task_state_keys(plain["task"], curation.get("state_groups")))
+    kept, values, record = score_and_keep(table, plain)
+    record["scores"] = [{"chunk": c["chunk"], "attempt": c["attempt"], "score": round(float(v), 6)}
+                        for c, v in zip(considered, values)]
     return [considered[int(i)] for i in kept], record
 
 
 def check_reuse(output: Path, plain: dict) -> None:
     """An existing dataset file is kept only when it was made with the current curation settings
     (``tmg.data.curation.check_same_settings`` against the file's ``resolved_config.yaml`` sidecar; a file without that
-    sidecar counts as uncurated)."""
+    sidecar counts as uncurated) and, for a union generation, from the same parts (``generation.union``)."""
     saved = sidecar(output, RESOLVED_CONFIG)
+    made_with = load_plain(saved) if saved.exists() else {}
     try:
-        check_same_settings(load_plain(saved).get("curation") if saved.exists() else None, plain.get("curation"),
-                            f"dataset {output}")
+        check_same_settings(made_with.get("curation"), plain.get("curation"), f"dataset {output}")
     except CurationError as error:
         raise DatasetError(str(error)) from error
+    if union_block(made_with) != union_block(plain):
+        raise DatasetError(f"dataset {output} was made with another generation.union block ({union_block(made_with)}); it is "
+                           f"not reused. Rebuild it (overwrite=true) or write to another path")
 
 
 def _subtask_of_step(z) -> np.ndarray:
@@ -443,6 +484,8 @@ def build_dataset(cfg) -> dict:
         check_reuse(output, plain)
         print(f"[tmg] dataset exists, keeping it: {output}")
         return read_json(summary_path) if summary_path.exists() else {"path": str(output)}
+    if union_block(plain):
+        return build_union_dataset(plain, output)
     if (plain.get("generation") or {}).get("hub"):
         if enabled(plain.get("curation")):
             raise DatasetError(f"generation {plain['generation']['name']!r} downloads a published dataset file; a curation "
@@ -458,11 +501,7 @@ def build_dataset(cfg) -> dict:
     chosen, curated = choose(cands, plain, layout)
     # CP-Gen: the authors' noisy-state replay re-renders the chosen successes; the candidates then point at those files
     to_write, prepared = generator.prepare_selection(chosen, pool=pool, output=output, observation=plain["observation"])
-    meta = {"task": plain["task"]["name"], "generator": plain["generator"]["name"], "scene": plain["scene"]["name"],
-            "method": plain["method"]["name"], "generation": plain["generation"]["name"],
-            "observation": plain["observation"]["name"],
-            "label": str(plain["method"].get("labels", "executed")), "seed": int(plain["seed"]),
-            "curation": str((plain.get("curation") or {}).get("name", "none"))}
+    meta = dataset_meta(plain)
     stats = write_dataset(output, to_write, pool=pool, observation=plain["observation"], meta=meta, layout=layout)
     summary = {"path": str(output), "pool": str(pool), "candidates": len(cands), **stats, **meta,
                "chosen": [{k: c[k] for k in ("chunk", "demo_key", "attempt", "n_steps")} for c in chosen],
@@ -476,6 +515,71 @@ def build_dataset(cfg) -> dict:
     write_provenance(output.parent, extra={"command": "dataset", "output": str(output)})
     print(f"[tmg] dataset {output}: {stats['demos']} demos, {stats['steps']} steps, images {stats['image_shape']} "
           f"from {len(cands)} successes")
+    return summary
+
+
+def dataset_meta(plain: dict) -> dict:
+    """What ``data.attrs`` and the sidecar say about the command that made a dataset."""
+    return {"task": plain["task"]["name"], "generator": plain["generator"]["name"], "scene": plain["scene"]["name"],
+            "method": plain["method"]["name"], "generation": plain["generation"]["name"],
+            "observation": plain["observation"]["name"],
+            "label": str(plain["method"].get("labels", "executed")), "seed": int(plain["seed"]),
+            "curation": str((plain.get("curation") or {}).get("name", "none"))}
+
+
+def build_union_dataset(plain: dict, output: Path, observer_of=None) -> dict:
+    """``generation.union`` (``tmg.data.union``): the union of the parts' dataset files, or a curated subset of it.
+
+    ``curation`` off: ``size`` must be the sum of the parts; every demonstration of every part is written, with the
+    low-dimensional state columns the curators read. With a curation: ``curation.candidates`` must be that sum, the
+    candidate set is the union file (``base_dataset_path``: ``size=<candidates>``, the same seed, next to the output),
+    and the kept demonstrations are copied from it. ``observer_of`` replaces the state observer in tests. Returns the
+    sidecar summary.
+
+    Raises:
+        DatasetError: sizes that do not fit, a missing union file, or what ``tmg.data.union`` refuses.
+    """
+    size, seed = int(plain["size"]), int(plain["seed"])
+    curation = dict(plain.get("curation") or {})
+    name = plain["generation"]["name"]
+    meta = dataset_meta(plain)
+    try:
+        parts = parts_of(plain)
+        total = total_size(parts)
+        if not enabled(curation):
+            if size != total:
+                raise DatasetError(f"generation {name!r} is the union of {[(p.name, p.size) for p in parts]}: {total} "
+                                   f"demonstrations, the dataset path asks for size={size}; pass size={total}")
+            checked = check_parts(parts, plain)
+            stats = write_union(output, parts, plain, checked, **({"observer_of": observer_of} if observer_of else {}))
+            chosen = stats.pop("chosen")
+            summary = {"path": str(output), "union": checked["parts"], "candidates": total, **stats, **meta, "chosen": chosen}
+        else:
+            wanted = wanted_candidates(plain)
+            if wanted != total or size >= total:
+                raise DatasetError(f"curation {curation.get('name')!r} on generation {name!r}: the candidate set is the whole "
+                                   f"union ({total} demonstrations), so curation.candidates must be {total} (got {wanted}) "
+                                   f"and size smaller (got {size})")
+            base = Path(base_dataset_path(plain))
+            if not base.exists():
+                raise DatasetError(f"the union dataset {base} does not exist; build it first (tmg dataset generation={name} "
+                                   f"size={total} seed={seed} curation=none)")
+            cands = read_candidates(base, task_state_keys(plain["task"], curation.get("state_groups")), parts)
+            kept, values, record = score_and_keep(cands.table, plain)
+            record["union_dataset"] = str(base)
+            record["parts"] = by_part(cands.origin, kept)
+            record["scores"] = [{**o, "score": round(float(v), 6)} for o, v in zip(cands.origin, values)]
+            stats = write_subset(output, base, [cands.origin[int(i)]["demo"] for i in kept],
+                                 {"curation": meta["curation"], "seed": seed})
+            summary = {"path": str(output), "union": cands.record["parts"], "candidates": total, **stats, **meta,
+                       "chosen": [cands.origin[int(i)] for i in kept], "curation_record": record}
+    except UnionError as error:
+        raise DatasetError(str(error)) from error
+    write_json(sidecar(output, SIDECAR), summary)
+    dump_yaml(plain, sidecar(output, RESOLVED_CONFIG))
+    write_provenance(output.parent, extra={"command": "dataset", "output": str(output), "union": [p["path"] for p in summary["union"]]})
+    print(f"[tmg] dataset {output}: {summary['demos']} demos, {summary['steps']} steps, images {summary['image_shape']} "
+          f"from the union of {[(p['name'], p['demos']) for p in summary['union']]}", flush=True)
     return summary
 
 

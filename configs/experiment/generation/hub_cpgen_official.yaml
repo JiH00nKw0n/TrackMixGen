@@ -1,0 +1,12 @@
+defaults:
+  - hub
+  - _self_
+# The CP-Gen official datasets (CP-Gen's own source selection, no mixing; 1,000 demos per task, 84x84 images, EGL)
+# published as Mayfull/CPGen-official: <task>/n1000_seed0.hdf5 per task, made 2026-11-29/30 from pool_robosuite_image_xml
+# pools (each demo keeps its scene XML). Use with GENERATOR=cpgen SCENE=ours SELECTION=official METHOD=none
+# OBSERVATION=image GENERATION=hub_cpgen_official.
+name: hub_cpgen_official
+hub:
+  repo_id: Mayfull/CPGen-official
+  filename: ${task.name}/n1000_seed0.hdf5
+  made_with: {generator: cpgen, scene: ours, selection: official, method: none, observation: image}

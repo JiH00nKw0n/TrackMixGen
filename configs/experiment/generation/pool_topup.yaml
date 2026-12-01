@@ -1,0 +1,9 @@
+defaults:
+  - pool_robosuite_image
+  - _self_
+# A second pool of a condition whose dataset already exists (the top-up part of `union_topup`): the protocol of
+# `pool_robosuite_image` (images, noise 0.05, 5 interpolation steps) under its own folder and with chunk seeds of its own,
+# 40001, 40002, ..., so that no attempt of the existing pool (chunk seeds 30001, ...) is generated again. Attempts are set
+# per task on the command line (generation.attempts=...), enough for the successes the top-up dataset draws.
+name: pool_topup
+seed_offset: 40000                # chunk seeds are seed_offset + 1, + 2, ...

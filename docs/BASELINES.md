@@ -72,7 +72,8 @@ A curator scores a candidate set and the dataset keeps exactly `size` of the can
   that differ. `tmg train` writes the dataset's curation settings into the run folder (`dataset.curation`) and refuses to
   resume a run whose dataset was rebuilt with other settings.
 - **Published datasets.** A `generation` that downloads a published dataset file (`generation.hub`) has no pool to
-  choose from, so it stops when a curation is selected.
+  choose from, so it stops when a curation is selected. Section 2.1 gives the way to curate when the dataset exists
+  and its pool does not.
 
 Both curators need torch and run on the CPU. The dataset step runs in the simulator image: the robosuite image holds a
 CPU build of torch (2.6.0), which the DemInf test on the A100 used. `curation.threads` (default 8) caps the CPU threads
@@ -81,6 +82,55 @@ torch uses; without the cap torch took about 150 cores of the shared A100 machin
 For the policy stage of a curated dataset, `scripts/task_policy_pipeline.sh` and `scripts/run_policies_multigpu.sh`
 take `CURATION`, `CANDIDATES` and `CURATION_TAG` (the tag as it stands in the file names, for example `_deminf_c1500`),
 and `scripts/collect_results.py` takes `--tag`.
+
+### 2.1 Candidates from an existing dataset and a top-up pool (`generation=union_topup`)
+
+The pools of the published official datasets are gone, so 1,500 candidates cannot be drawn from one pool. A union
+generation (`tmg/data/union.py`, `configs/experiment/generation/union_topup.yaml`) takes the candidates from dataset
+files instead: the existing official dataset of 1,000 demonstrations (`existing`) and 500 successes of a new pool made
+under the same settings (`topup`, `GENERATION=pool_topup`, chunk seeds from 40001 so that no attempt of the existing
+pool is generated again). The curated dataset still has exactly 1,000 demonstrations.
+
+```bash
+C="TASK=coffee SCENE=ours SELECTION=official METHOD=none OBSERVATION=image"      # CP-Gen: add GENERATOR=cpgen
+make dataset  $C GENERATION=hub_baseline                                         # the existing part (CP-Gen: hub_cpgen_official)
+make generate $C GENERATION=pool_topup OVERRIDES="generation.attempts=<n>"       # the top-up pool
+make dataset  $C GENERATION=pool_topup OVERRIDES="size=500"                      # the top-up part
+make dataset  $C GENERATION=union_topup OVERRIDES="size=1500"                    # the union: the candidate set
+make dataset  $C GENERATION=union_topup CURATION=deminf OVERRIDES="curation.candidates=1500"
+make train    $C GENERATION=union_topup CURATION=deminf OVERRIDES="curation.candidates=1500" POLICY=diffusion_policy SEED=202601
+```
+
+Demo-SCORE follows section 4 with `GENERATION=union_topup`: its base policy trains on the union file
+(`OVERRIDES="dataset.size=1500"`), and its rollouts are checked against that file.
+
+- **Paths.** Datasets and runs are filed under `union_topup` (`.../none/union_topup/image/n1000_seed0_deminf_c1500.hdf5`),
+  so they never share a path with those of a single pool.
+- **Record.** Every demonstration of the union file carries `part` and `part_demo` (its key in the part's file); a
+  curated file adds `union_demo`. `curation_record` lists every candidate with its part and score (`scores`) and the
+  candidates and kept demonstrations per part (`parts`). `data.attrs["union"]` holds the parts' files with their md5.
+- **State columns.** An image dataset stores no object state. The union step restores every stored simulator state in
+  the evaluation environment (the restore of `tmg rerender`) and stores the task's `robot_state` and `object_state`
+  keys per demonstration (`curation_states`). The rollouts of Demo-SCORE come from the same environment's
+  observation. Where a part stores a key itself (the robot state), the restored values must equal the stored ones
+  within `union.states.max_diff`, or the step stops.
+- **CP-Gen.** Each part is a finished dataset, so the noisy-state replay has run on every candidate and the scored
+  states and actions are those the policies train on. (With a single pool, section 5, the pool's attempts are scored
+  and the replay runs after the choice.)
+- **Guards.** The step stops when a part is missing or holds another number of demonstrations; when a part's
+  `data.attrs` name another task, generator, scene, method or observation; when the parts differ in cameras, robot
+  state keys, environment class or camera size; when a setting listed in `union.same_settings` (scene, selection,
+  noise, interpolation, the generator's pinned commit and its generation values) differs between the parts'
+  `resolved_config.yaml` sidecars; and when two demonstrations start from the same simulator state. The uncurated
+  union needs `size` equal to the sum of the parts, a curated one `curation.candidates` equal to it. An existing file
+  made from other parts is not reused.
+- **Not checked by the code.** The renderer of the parts. The sidecar of a downloaded file records the download, not
+  the generation, so the renderer of a published dataset is known only from its documentation and a pixel check
+  (`tmg rerender` verifies a file's frames against its states). The top-up pool must be generated with the renderer of
+  the existing dataset.
+- **Budget.** The baseline's data cost is the existing 1,000 plus the top-up pool, as with a single pool of 1,500
+  successes. The top-up is not a uniform draw from the pool that made the existing 1,000: it comes from other chunk
+  seeds of the same scene distribution.
 
 ## 3. DemInf
 
@@ -159,7 +209,7 @@ message when `rollouts.record=true`.
 | Demo-SCORE | One classifier size ([8, 8]) and one classifier seed per checkpoint. The authors' example does the same; their sweep script can also vary sizes and seeds. | The example's values; more sizes or seeds would be further config values. |
 | Demo-SCORE | The classifier input is the robot and object state keys. The authors' robomimic example feeds the action only. | The same state columns as DemInf and as the recorded rollouts; a state says where the policy is, which is what transfers from rollouts to demonstrations. |
 | DemInf, Demo-SCORE | Every random choice of a curator (network initialization, batches, the draw above the threshold) is seeded by the dataset seed. | One seed defines a dataset; a curator seed of its own would be a further config value. |
-| DemInf, Demo-SCORE on CP-Gen | The scored states and actions are those of the pool's attempts. CP-Gen's noisy-state replay, which re-renders the chosen attempts, runs after the choice. | The replay is run only for the attempts the dataset keeps. |
+| DemInf, Demo-SCORE on CP-Gen | With a single pool, the scored states and actions are those of the pool's attempts. CP-Gen's noisy-state replay, which re-renders the chosen attempts, runs after the choice. With `generation=union_topup` (section 2.1) every candidate has been replayed and the replayed states are scored. | The replay is run only for the attempts the dataset keeps; a union's parts are finished datasets. |
 | Demo-SCORE | The dataset has exactly `size` demonstrations: a draw among the candidates above the threshold, filled by score when too few are above it. The authors keep all above the threshold. | The tables compare datasets of the same size. A filled dataset is marked in the record. |
 
 ## 6. What has been checked
@@ -186,6 +236,9 @@ message when `rollouts.record=true`.
   `discard_fraction: 0.5`, stopped with the message that names the `ksg` block instead of reusing the file.
 - Not checked: MinInter's predicted junction distances on a task whose later reference object has been moved by an
   earlier subtask (Three Piece Assembly). On Square, the pilot above, they match.
+- Union candidate set (`tests/unit/test_union.py`): the union file and its origin attributes, the restored state
+  columns on a stand-in simulator, every guard of section 2.1, a curated subset and its record, and the composed paths
+  for MimicGen and CP-Gen. Not yet run on a server: the state restore of a real dataset and a union of real files.
 - Not yet run: a full MinInter pool, a rollout recorded in robosuite, Demo-SCORE on real rollouts, and a policy trained
   on a curated dataset.
 - Not yet confirmed in a real run: that the evaluation observation holds the `object` key that `rollouts.state_groups`
