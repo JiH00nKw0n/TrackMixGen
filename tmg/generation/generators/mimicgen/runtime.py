@@ -56,6 +56,7 @@ class MimicGenRuntime:
         self._last_mix = None
         self._traj = None
         self._replaced: dict[int, int] = {}
+        self._replaced_from: dict[int, dict] = {}
 
     # generate() -----------------------------------------------------------------------------------
     def begin_attempt(self, env):
@@ -69,6 +70,7 @@ class MimicGenRuntime:
         self._traj = None
         self._carried = None
         self._replaced: dict[int, int] = {}                # subtask -> source a mixer replayed instead of the generator's pick
+        self._replaced_from: dict[int, dict] = {}          # subtask -> that source's record fields, when it differs from the pick
 
     def scene_extra(self, local_vars: dict, infos, all_inds, subtask_ind: int, object_name) -> dict:
         """What SkillMix needs of the current scene: the reference object's pose the segment is moved to and,
@@ -145,6 +147,10 @@ class MimicGenRuntime:
         self._last_mix = mixed.record
         if mixed.source is not None:
             self._replaced[subtask_ind] = int(mixed.source)
+            if int(mixed.source) != context.primary:
+                start, end = (int(v) for v in all_inds[int(mixed.source), subtask_ind])
+                self._replaced_from[subtask_ind] = dict(src_demo_ind=int(mixed.source), src_subtask_start=start,
+                                                        src_subtask_end=end, src_obj_pose=object_poses[int(mixed.source)])
         if not mixed.record.get("mixed"):
             return eef, targets, grippers
         new_eef = np.concatenate([np.asarray(mixed.eef_start)[None], np.asarray(eef)[1:]], axis=0)
@@ -152,7 +158,9 @@ class MimicGenRuntime:
 
     def record_subtask(self, local_vars: dict):
         """Grafted after the transformed segment is built: record the subtask's source, poses, junction and
-        stitch settings (plus the mix record), and the initial object poses on subtask 0.
+        stitch settings (plus the mix record), and the initial object poses on subtask 0. ``src_demo_ind``,
+        ``src_subtask_start``, ``src_subtask_end`` and ``src_obj_pose`` describe the source the subtask was replayed from:
+        the generator's pick, or the source a mixer replaced it by (then ``selected_src_demo_ind`` holds the pick).
         """
         subtask_ind = int(local_vars["subtask_ind"])
         info = local_vars["cur_datagen_info"]
@@ -175,6 +183,11 @@ class MimicGenRuntime:
             objects=info.object_poses,
             eef_pose=np.array(info.eef_pose),
         )
+        replaced = self._replaced_from.get(subtask_ind)
+        if replaced is not None:
+            # a mixer replayed another whole source (MinInter): the subtask's source fields describe that source, and the
+            # generator's own pick is kept beside them
+            meta.update(replaced, selected_src_demo_ind=meta["src_demo_ind"])
         if self._last_mix is not None:
             meta["mix"] = self._last_mix
         self.rec.add_subtask(**meta)

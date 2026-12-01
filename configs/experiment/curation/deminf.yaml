@@ -11,6 +11,10 @@ keep: {rule: top}                   # the `size` highest scores (DemInf has no t
 tag: _${.name}_c${.candidates}      # appended to the dataset file name and the run's policy folder
 device: auto                        # auto: cuda when available, else cpu
 threads: 8                          # CPU threads torch may use (null: torch's default, every core of the machine)
+normalization:                      # per column: gaussian | bounds | none (the official `structure`: the gripper opening of the
+                                    # state is not normalized, the gripper command of the action is scaled by its bounds)
+  state: {default: gaussian, keys: {robot0_gripper_qpos: none}}
+  action: {default: gaussian, columns: [{index: -1, mode: bounds}]}
 vae:
   hidden: [512, 512]
   state_z_dim: 12

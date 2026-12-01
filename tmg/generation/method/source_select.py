@@ -29,7 +29,8 @@ plans the free-space motion between them instead of interpolating, so Eq. 4 has 
 MinInter is not run on CP-Gen (``docs/BASELINES.md``, section 1).
 
 The attempt record's ``src_demo_inds`` lists the source every subtask was replayed from, so with this mixer the chosen
-source; the generator's own picks stay in ``selected_src_demo_inds`` and in each subtask's ``src_demo_ind``.
+source. So do each subtask's ``src_demo_ind``, ``src_subtask_start``, ``src_subtask_end`` and ``src_obj_pose``. The generator's
+own picks stay in ``selected_src_demo_inds`` (attempt) and ``selected_src_demo_ind`` (subtask).
 
 Adding a rule: a class with ``from_config(cfg)``, ``choose(plan) -> (source index, record dict)`` and ``describe()``,
 registered in ``RULES``, plus a method file that names it under its own ``name``.

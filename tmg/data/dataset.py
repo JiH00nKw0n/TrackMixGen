@@ -157,7 +157,7 @@ def demo_table(cands: list[Candidate], layout: DemoLayout, state_keys: list[str]
     Raises:
         DatasetError: a state key is not in the pool's demonstrations.
     """
-    states, actions = [], []
+    states, actions, widths = [], [], None
     open_files: dict[str, h5py.File] = {}
     try:
         for c in cands:
@@ -169,13 +169,15 @@ def demo_table(cands: list[Candidate], layout: DemoLayout, state_keys: list[str]
             if missing:
                 raise DatasetError(f"{c['chunk']}/{c['demo_key']}: curation state keys {missing} not in the pool")
             parts = [np.asarray(demo["obs"][k], dtype=np.float32) for k in state_keys]
-            states.append(np.concatenate([a.reshape(a.shape[0], -1) for a in parts], axis=1))
+            parts = [a.reshape(a.shape[0], -1) for a in parts]
+            widths = widths or [a.shape[1] for a in parts]
+            states.append(np.concatenate(parts, axis=1))
             a = np.asarray(demo[layout.actions_key], dtype=np.float32)
             actions.append(a.reshape(a.shape[0], -1))
     finally:
         for f in open_files.values():
             f.close()
-    return DemoTable(states=states, actions=actions, state_keys=list(state_keys))
+    return DemoTable(states=states, actions=actions, state_keys=list(state_keys), state_widths=widths)
 
 
 def base_dataset_path(plain: dict) -> str:

@@ -8,6 +8,7 @@ import yaml
 
 from tmg.config import CONFIGS_ROOT
 from tmg.core.poses import invert
+from tmg.core.records import _jsonable
 from tmg.generation.generators.mimicgen.runtime import MimicGenRuntime
 from tmg.generation.method.interfaces import AttemptPlan, Method, MixContext, build_method, check_plan_support
 from tmg.generation.method.source_select import (
@@ -204,3 +205,44 @@ def test_mimicgen_attempt_plan_reads_every_subtask_of_every_source_at_this_attem
     assert np.allclose(leading.segment_starts[1][0], pose(0.04)) and np.allclose(leading.segment_starts[1][1], pose(1.06))
     assert np.allclose(plan.segment_ends[0][0], pose(0.03, z=0.5))               # last TARGET pose of the segment
     assert np.allclose(plan.segment_ends[0][1], pose(1.05, z=0.5)) and np.allclose(plan.segment_ends[1][1], pose(1.09, z=0.5))
+
+
+def test_a_replaced_subtasks_record_describes_the_source_it_was_replayed_from():
+    """The runtime's two hooks on one subtask: the generator picked source 0, MinInter replays source 1, and the subtask
+    record's source fields are source 1's (the generator's pick is kept as ``selected_src_demo_ind``)."""
+    def info(shift, steps=10):
+        return SimpleNamespace(eef_pose=np.stack([pose(shift + 0.01 * t) for t in range(steps)]),
+                               target_pose=np.stack([pose(shift + 0.01 * t, z=0.5) for t in range(steps)]),
+                               gripper_action=np.zeros((steps, 1)),
+                               object_poses={"nut": np.stack([pose(shift, y=0.1 * t) for t in range(steps)])})
+
+    infos = [info(3.0), info(0.0)]                                               # source 1 starts at the current end effector
+    all_inds = np.array([[[0, 4]], [[2, 6]]])
+    generator = SimpleNamespace(src_dataset_infos=infos, task_spec=[{"object_ref": "nut", "num_interpolation_steps": 5,
+                                                                     "num_fixed_steps": 0, "action_noise": 0.05}])
+    cur = SimpleNamespace(eef_pose=pose(0.02), object_poses={"nut": pose(0.0, y=0.2)})
+    local = {"self": generator, "subtask_ind": 0, "subtask_object_name": "nut", "all_subtask_inds": all_inds,
+             "cur_datagen_info": cur, "cur_object_pose": cur.object_poses["nut"], "selected_src_demo_ind": 0,
+             "selected_src_subtask_inds": all_inds[0, 0], "src_subtask_object_pose": infos[0].object_poses["nut"][0],
+             "src_subtask_eef_poses": infos[0].eef_pose[0:4], "src_subtask_target_poses": infos[0].target_pose[0:4],
+             "src_subtask_gripper_actions": infos[0].gripper_action[0:4]}
+    runtime = MimicGenRuntime(Method(name="mininter", mixer=SourceSelectMixer(MinInterpolation(0.5))), 0, None)
+    runtime.begin_attempt(SimpleNamespace())
+    _eef, targets, _grippers = runtime.mix_segment(generator, local)
+    assert len(targets) == 4 and runtime._replaced == {0: 1}                    # source 1's segment [2, 6)
+    local.update(init_sequence=[SimpleNamespace(pose=pose(0.02))], transformed_eef_poses=[pose(0.02)])
+    runtime.record_subtask(local)
+    record = runtime.rec.subtasks[-1]
+    assert [record["src_demo_ind"], record["src_subtask_start"], record["src_subtask_end"]] == [1, 2, 6]
+    assert record["selected_src_demo_ind"] == 0 and record["mix"]["source"] == 1 and record["mix"]["source_a"] == 0
+    recorded = np.asarray(record["src_obj_pose"], dtype=float).reshape(-1)
+    assert np.allclose(recorded, np.asarray(_jsonable(infos[1].object_poses["nut"][2]), dtype=float).reshape(-1))   # at ITS segment start
+    # the generator's own pick stands: nothing is replaced and no pick is recorded beside it
+    runtime.begin_attempt(SimpleNamespace())
+    local.update(selected_src_demo_ind=1, selected_src_subtask_inds=all_inds[1, 0],
+                 src_subtask_object_pose=infos[1].object_poses["nut"][2], src_subtask_eef_poses=infos[1].eef_pose[2:6],
+                 src_subtask_target_poses=infos[1].target_pose[2:6], src_subtask_gripper_actions=infos[1].gripper_action[2:6])
+    runtime.mix_segment(generator, local)
+    runtime.record_subtask(local)
+    record = runtime.rec.subtasks[-1]
+    assert record["src_demo_ind"] == 1 and "selected_src_demo_ind" not in record

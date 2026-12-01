@@ -5,7 +5,10 @@ jhejna/demonstration-information. Ported from its robomimic state pipeline (``co
 ``scripts/quality/quality_estimators.py::ksg_estimator``); the values named below are the keys of the ``curation`` block
 and the committed file holds the official ones.
 
-1. Normalize the state columns and the action columns of the candidates to zero mean and unit variance.
+1. Normalize the state columns and the action columns of the candidates (``normalization``, per column ``gaussian``:
+   zero mean and unit variance; ``bounds``: the column's minimum and maximum to -1 and 1; ``none``: as it is). The
+   committed values are the official ``structure``: every state column gaussian except the gripper opening, which is
+   left as it is, and every action column gaussian except the gripper command, which is scaled by its bounds.
 2. Train two beta-VAEs on single steps, one on states and one on actions (``vae``: an MLP encoder and decoder of
    ``hidden`` units, latent sizes ``state_z_dim`` and ``action_z_dim``, loss = squared error summed over the columns +
    ``beta`` * KL, Adam at ``lr`` for ``steps`` updates of ``batch_size``). A step is encoded by the latent mean.
@@ -23,8 +26,9 @@ and the committed file holds the official ones.
 DemInf has no threshold of its own (the paper filters a chosen fraction), so it goes with ``curation.keep.rule: top``.
 
 Differences from the official code: PyTorch instead of JAX; the states are the task's low-dimensional state keys for
-every policy (the official robomimic image pipeline trains image VAEs); batches are a random permutation of the steps
-instead of the official shuffle buffer. Needs torch (CPU is enough; ``curation.threads`` caps the threads).
+every policy (the official robomimic image pipeline trains image VAEs), with both gripper finger positions where the
+official state keeps the first; the normalization statistics are over every step (the official ones leave out each
+episode's last step); batches are a random permutation of the steps instead of the official shuffle buffer. Needs torch (CPU is enough; ``curation.threads`` caps the threads).
 """
 from __future__ import annotations
 
@@ -35,14 +39,70 @@ import numpy as np
 
 from tmg.data.curation.base import CurationError, DemoTable, Scores, torch_setup
 
-STD_FLOOR = 1e-6                                   # a constant column is left at zero instead of divided by zero
+def _divide_no_nan(a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    """``a / b`` per column with 0 where ``b`` is 0 (``tf.math.divide_no_nan``, as the official ``_normalize``): a constant
+    column becomes zero instead of dividing by zero."""
+    return np.divide(a, b, out=np.zeros_like(a), where=np.broadcast_to(b, a.shape) != 0)
 
 
-def normalize(x: np.ndarray) -> np.ndarray:
-    """Columns to zero mean and unit variance (constant columns to zero)."""
+def _gaussian(x: np.ndarray) -> np.ndarray:
+    return _divide_no_nan(x - x.mean(axis=0), x.std(axis=0))
+
+
+def _bounds(x: np.ndarray) -> np.ndarray:
+    low, high = x.min(axis=0), x.max(axis=0)
+    return 2.0 * _divide_no_nan(x - low, high - low) - 1.0
+
+
+SCALERS = {"gaussian": _gaussian, "bounds": _bounds, "none": lambda x: x}     # the official NormalizationType values in use
+
+
+def column_modes(spec: Mapping | None, width: int, keys: list[str] | None = None, widths: list[int] | None = None) -> list[str]:
+    """The normalization mode of each of ``width`` columns from a ``normalization.state`` or ``.action`` block:
+    ``default`` for every column, replaced for the columns of the observation keys named in ``keys`` (``{key: mode}``; the
+    table's ``state_keys`` and ``state_widths`` say which columns those are) and for single columns in ``columns``
+    (``[{index, mode}]``, negative indices from the end). No block: every column ``gaussian``.
+
+    Raises:
+        CurationError: an unknown mode, a key the table does not have, or a column index outside the table.
+    """
+    spec = dict(spec or {})
+    modes = [str(spec.get("default", "gaussian"))] * int(width)
+    by_key = dict(spec.get("keys") or {})
+    if by_key:
+        if keys is None or widths is None or sum(widths) != width:
+            raise CurationError(f"normalization by observation key {sorted(by_key)} needs the table's key widths")
+        unknown = sorted(set(by_key) - set(keys))
+        if unknown:
+            raise CurationError(f"normalization names the keys {unknown}, the table has {list(keys)}")
+        start = 0
+        for key, n in zip(keys, widths):
+            if key in by_key:
+                modes[start:start + n] = [str(by_key[key])] * n
+            start += n
+    for entry in spec.get("columns") or []:
+        index = int(entry["index"])
+        if not -width <= index < width:
+            raise CurationError(f"normalization column {index} is outside the {width} columns")
+        modes[index] = str(entry["mode"])
+    wrong = sorted(set(modes) - set(SCALERS))
+    if wrong:
+        raise CurationError(f"normalization modes {wrong} unknown; known: {list(SCALERS)}")
+    return modes
+
+
+def normalize(x: np.ndarray, modes: list[str] | None = None) -> np.ndarray:
+    """Step 1: every column of ``x`` by its mode (``column_modes``; None: all ``gaussian``), as the official
+    ``openx.data.transforms._normalize``."""
     x = np.asarray(x, dtype=np.float32)
-    std = x.std(axis=0)
-    return (x - x.mean(axis=0)) / np.where(std < STD_FLOOR, 1.0, std)
+    modes = ["gaussian"] * x.shape[1] if modes is None else list(modes)
+    if len(modes) != x.shape[1]:
+        raise CurationError(f"{len(modes)} normalization modes for {x.shape[1]} columns")
+    out = x.copy()
+    for mode in set(modes):
+        columns = [i for i, m in enumerate(modes) if m == mode]
+        out[:, columns] = SCALERS[mode](x[:, columns])
+    return out
 
 
 def standardize(scores: np.ndarray, clip_percentiles) -> np.ndarray:
@@ -111,8 +171,10 @@ def train_vae(x: np.ndarray, *, z_dim: int, hidden, beta: float, lr: float, step
 class DemInf:
     """The curator of the module docstring."""
 
-    def __init__(self, *, vae: Mapping, ksg: Mapping, seed: int, device: str = "auto", threads: int | None = None):
+    def __init__(self, *, vae: Mapping, ksg: Mapping, seed: int, device: str = "auto", threads: int | None = None,
+                 normalization: Mapping | None = None):
         self.vae, self.ksg = dict(vae), dict(ksg)
+        self.normalization = {k: dict((normalization or {}).get(k) or {}) for k in ("state", "action")}
         self.threads = None if threads is None else int(threads)
         self.ks = [int(k) for k in self.ksg["ks"]]
         self.seed, self.device = int(seed), str(device)
@@ -121,10 +183,11 @@ class DemInf:
 
     @classmethod
     def from_config(cls, cfg: Mapping, *, seed: int, context: Mapping | None = None) -> DemInf:
-        return cls(vae=cfg["vae"], ksg=cfg["ksg"], seed=seed, device=str(cfg.get("device", "auto")), threads=cfg.get("threads"))
+        return cls(vae=cfg["vae"], ksg=cfg["ksg"], seed=seed, device=str(cfg.get("device", "auto")), threads=cfg.get("threads"),
+                   normalization=cfg.get("normalization"))
 
     def describe(self) -> dict:
-        return {"type": "deminf", "vae": self.vae, "ksg": self.ksg, "seed": self.seed}
+        return {"type": "deminf", "vae": self.vae, "ksg": self.ksg, "normalization": self.normalization, "seed": self.seed}
 
     def scores(self, table: DemoTable) -> Scores:
         import torch
@@ -134,8 +197,10 @@ class DemInf:
         torch.manual_seed(self.seed)                                          # network initialization
         lengths = np.array([len(s) for s in table.states])
         demo_of_step = np.repeat(np.arange(len(table)), lengths)
-        states = normalize(np.concatenate([np.asarray(s).reshape(len(s), -1) for s in table.states]))
-        actions = normalize(np.concatenate([np.asarray(a).reshape(len(a), -1) for a in table.actions]))
+        states = np.concatenate([np.asarray(s).reshape(len(s), -1) for s in table.states])
+        actions = np.concatenate([np.asarray(a).reshape(len(a), -1) for a in table.actions])
+        states = normalize(states, column_modes(self.normalization["state"], states.shape[1], table.state_keys, table.state_widths))
+        actions = normalize(actions, column_modes(self.normalization["action"], actions.shape[1]))
         if len(states) != len(actions):
             raise CurationError(f"{len(states)} state rows and {len(actions)} action rows: a demonstration's states and "
                                 f"actions differ in length")

@@ -47,6 +47,7 @@ class DemoTable:
     states: list                 # per demo: (T, D) float32, the keys of ``state_keys`` concatenated
     actions: list                # per demo: (T, A) float32
     state_keys: list[str]        # observation keys of the state columns, in order
+    state_widths: list[int] | None = None   # columns of each key, in the same order (None: not known)
 
     def __len__(self) -> int:
         return len(self.states)
@@ -74,10 +75,13 @@ RUNTIME_KEYS = ("device", "threads")               # how a curator runs, not wha
 
 
 def settings(cfg: Mapping | None) -> dict:
-    """The part of a ``curation`` block that decides which demonstrations are kept (everything but ``RUNTIME_KEYS``);
-    no block reads as ``curation=none``."""
-    block = dict(cfg or {"name": "none"})
-    return {k: v for k, v in block.items() if k not in RUNTIME_KEYS}
+    """The part of a ``curation`` block that decides which demonstrations are kept (everything but ``RUNTIME_KEYS``).
+    Every form of "no curation" reads the same, ``{"name": "none"}``: no block at all (a dataset or run made before
+    curation existed, or one fetched from the Hub) and a block that is not ``enabled`` (``curation/none.yaml``, whatever
+    other keys it carries). Without this an existing uncurated result would count as made with other settings."""
+    if not enabled(cfg):
+        return {"name": "none"}
+    return {k: v for k, v in dict(cfg).items() if k not in RUNTIME_KEYS}
 
 
 def check_same_settings(saved: Mapping | None, current: Mapping | None, where: str) -> None:

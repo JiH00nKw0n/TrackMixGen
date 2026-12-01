@@ -44,8 +44,9 @@ Two points about what is scored and recorded:
 - The object poses are those at the start of the attempt, as in the paper. The pose of an object that the robot carries
   in a later subtask is therefore the pose it had before it was picked up.
 - The attempt record's `src_demo_inds`, and the dataset's `src_demo_inds`, list the source every subtask was replayed
-  from, which is the source MinInter chose. The generator's own picks are kept in `selected_src_demo_inds` and in each
-  subtask's `src_demo_ind`.
+  from, which is the source MinInter chose. Each subtask's record describes that source too (`src_demo_ind`,
+  `src_subtask_start`, `src_subtask_end`, `src_obj_pose`). The generator's own picks are kept in
+  `selected_src_demo_inds` (attempt) and `selected_src_demo_ind` (subtask).
 
 ## 2. Curation baselines: the common part
 
@@ -87,7 +88,9 @@ Two beta-VAEs embed the states and the actions. A k-nearest-neighbour (KSG) esti
 high when the state determines the action, and a demonstration's score is the mean over its steps. No policy is trained.
 The values in `configs/experiment/curation/deminf.yaml` are those of the authors' robomimic state pipeline: hidden
 layers 512 and 512, latent sizes 12 (state) and 6 (action), beta 0.05, 50,000 updates of batch 256, and an estimate
-over 4 passes of batches of 1,024 with k = 5, 6, 7. As in the authors' `estimate_quality`, every step is scored in every
+over 4 passes of batches of 1,024 with k = 5, 6, 7. The columns are normalized as in the authors' config
+(`curation.normalization`): zero mean and unit variance, except the gripper opening of the state (left as it is) and
+the gripper command of the action (its minimum and maximum scaled to -1 and 1). As in the authors' `estimate_quality`, every step is scored in every
 pass (`discard_fraction: 0.0`), a last batch shorter than 1,024 is not scored, and the step scores are clipped to their
 1st and 99th percentiles and standardized before they are averaged per demonstration.
 
@@ -151,6 +154,7 @@ message when `rollouts.record=true`.
 | MinInter | Implemented for MimicGen only. | The paper's distance is defined on the interpolation between replayed segments, and the paper evaluates MimicGen only. CP-Gen has no such interpolation, so MinInter is not run on it (decision of 2026-11-30). |
 | DemInf | PyTorch instead of JAX; uniform random batches instead of the authors' shuffle buffer. | The images have torch, not JAX. |
 | DemInf | Low-dimensional states for every policy. The authors' image pipeline trains image VAEs. | One scoring input for all policies of a task. |
+| DemInf | The state holds both gripper finger positions (the authors keep the first), and the normalization statistics are over every step (the authors leave out each episode's last step). | The task's `robot_state` keys as they are stored; the last step changes the statistics by a negligible amount. |
 | DemInf | `keep.rule=top` with a fixed dataset size. The paper filters a chosen fraction. | The tables compare datasets of the same size. |
 | Demo-SCORE | One classifier size ([8, 8]) and one classifier seed per checkpoint. The authors' example does the same; their sweep script can also vary sizes and seeds. | The example's values; more sizes or seeds would be further config values. |
 | Demo-SCORE | The classifier input is the robot and object state keys. The authors' robomimic example feeds the action only. | The same state columns as DemInf and as the recorded rollouts; a state says where the policy is, which is what transfers from rollouts to demonstrations. |

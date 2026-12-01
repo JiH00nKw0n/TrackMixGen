@@ -113,7 +113,8 @@ with every segment moved to the sampled scene (`O_now inv(O_src) E_src`), and th
 for every subtask of the attempt. The record of each subtask keeps `source` (the picked one), `source_a` (the generator's
 own pick), `interpolation` (the total per source) and `junctions` (the picked source's junction distances). The attempt
 record's `src_demo_inds` lists the source every subtask was replayed from, so the picked one; the generator's own picks
-are kept in `selected_src_demo_inds`.
+are kept in `selected_src_demo_inds`. Each subtask's `src_demo_ind`, `src_subtask_start`, `src_subtask_end` and
+`src_obj_pose` describe the replayed source as well, with the generator's pick in `selected_src_demo_ind`.
 
 A rule that decides once per attempt needs every subtask at the start. `MixContext.plan` (`AttemptPlan`) carries that: the
 current end-effector pose and, per subtask, the reference object's pose now and in every source and the first and last

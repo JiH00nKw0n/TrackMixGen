@@ -43,6 +43,8 @@ from tmg.data.dataset import (
 
 TASK = {"name": "square", "robot_state": ["robot0_eef_pos", "robot0_gripper_qpos"], "object_state": ["object"]}
 
+BASE = ["task=square", "scene=ours", "generation=pool_robosuite_image"]      # command-line choices of the composed configs
+
 
 # keep rules -----------------------------------------------------------------------------------------------------------
 def test_keep_top_takes_the_highest_scores_and_the_earlier_candidate_on_ties():
@@ -91,12 +93,36 @@ def test_build_curator_is_off_without_enabled_and_names_unknown_types():
 
 
 def test_curation_settings_ignore_how_a_curator_runs_and_name_what_changed():
-    block = {"name": "deminf", "candidates": 1400, "keep": {"rule": "top"}, "device": "cpu", "threads": 8}
-    assert settings(block) == {"name": "deminf", "candidates": 1400, "keep": {"rule": "top"}} and settings(None) == {"name": "none"}
+    block = {"name": "deminf", "enabled": True, "candidates": 1400, "keep": {"rule": "top"}, "device": "cpu", "threads": 8}
+    assert settings(block) == {"name": "deminf", "enabled": True, "candidates": 1400, "keep": {"rule": "top"}}
     check_same_settings(block, {**block, "device": "cuda", "threads": 2}, "dataset x")
-    check_same_settings(None, {"name": "none"}, "dataset x")
     with pytest.raises(CurationError, match="dataset x was made with other curation settings \\(keep: .*threshold.*not reused"):
         check_same_settings(block, {**block, "keep": {"rule": "threshold"}}, "dataset x")
+    with pytest.raises(CurationError, match="name: 'none' -> 'deminf'"):
+        check_same_settings(None, block, "dataset x")
+
+
+def test_every_form_of_no_curation_is_the_same_setting(tmp_path):
+    """A dataset or run made before curation existed (no sidecar, or a sidecar without the block) and one fetched from
+    the Hub must be reusable under the committed ``curation/none.yaml``."""
+    from tmg.config import dump_yaml
+    from tmg.core.layout import RESOLVED_CONFIG, sidecar
+    from tmg.policy.trainer import dataset_curation
+
+    none = resolved(compose("dataset", BASE))["curation"]                     # the committed none.yaml
+    assert none == {"name": "none", "enabled": False, "tag": ""}
+    assert settings(None) == settings({}) == settings({"name": "none"}) == settings(none) == {"name": "none"}
+    check_same_settings(None, none, "dataset x")
+    check_same_settings({"name": "none"}, none, "run x")                      # what an earlier run folder recorded
+    output = tmp_path / "n3_seed0.hdf5"
+    output.write_bytes(b"")
+    check_reuse(output, {"curation": none})                                   # no sidecar at all
+    dump_yaml({"size": 3}, sidecar(output, RESOLVED_CONFIG))                  # a sidecar written before curation existed
+    check_reuse(output, {"curation": none})
+    assert dataset_curation(output) == {"name": "none"}
+    dump_yaml({"curation": none}, sidecar(output, RESOLVED_CONFIG))
+    check_reuse(output, {"curation": none})
+    assert dataset_curation(output) == {"name": "none"}
 
 
 # the dataset step -------------------------------------------------------------------------------------------------------
@@ -358,6 +384,31 @@ CLASSIFIER = {"hidden_sizes": [8, 8], "dropout": 0.0, "lr": 1e-2, "weight_decay"
               "weight_ratio": 4}
 
 
+def test_deminf_normalizes_every_column_by_its_mode_as_the_official_structure():
+    from tmg.data.curation.deminf import column_modes, normalize
+
+    deminf = resolved(compose("dataset", [*BASE, "curation=deminf", "curation.candidates=1500"]))["curation"]
+    # the committed file: gripper opening of the state as it is, gripper command of the action by its bounds
+    keys, widths = ["robot0_eef_pos", "robot0_eef_quat", "robot0_gripper_qpos", "object"], [3, 4, 2, 14]
+    state = column_modes(deminf["normalization"]["state"], 23, keys, widths)
+    assert state == ["gaussian"] * 7 + ["none"] * 2 + ["gaussian"] * 14
+    assert column_modes(deminf["normalization"]["action"], 7) == ["gaussian"] * 6 + ["bounds"]
+    assert column_modes(None, 2) == ["gaussian", "gaussian"]
+    x = np.array([[1.0, 5.0, 0.02, -1.0], [3.0, 5.0, 0.04, 1.0], [5.0, 5.0, 0.03, 1.0]])
+    out = normalize(x, ["gaussian", "gaussian", "none", "bounds"])
+    assert np.allclose(out[:, 0], (x[:, 0] - 3.0) / x[:, 0].std()) and np.allclose(out[:, 1], 0.0)   # constant column: zero
+    assert np.allclose(out[:, 2], x[:, 2]) and np.allclose(out[:, 3], [-1.0, 1.0, 1.0])
+    assert np.allclose(normalize(np.array([[2.0], [2.0]]), ["bounds"]), -1.0)   # official: 2 * divide_no_nan(0, 0) - 1
+    with pytest.raises(CurationError, match="names the keys \\['gripper'\\]"):
+        column_modes({"keys": {"gripper": "none"}}, 23, keys, widths)
+    with pytest.raises(CurationError, match="needs the table's key widths"):
+        column_modes({"keys": {"object": "none"}}, 23)
+    with pytest.raises(CurationError, match="column 7 is outside the 7 columns"):
+        column_modes({"columns": [{"index": 7, "mode": "bounds"}]}, 7)
+    with pytest.raises(CurationError, match="modes \\['minmax'\\] unknown"):
+        column_modes({"default": "minmax"}, 3)
+
+
 def test_demo_score_trains_one_classifier_per_checkpoint_and_keeps_the_one_the_last_checkpoint_prefers(tmp_path):
     pytest.importorskip("torch")
     from tmg.data.curation.demo_score import DemoScore
@@ -423,9 +474,6 @@ def test_demo_score_refuses_rollouts_it_cannot_learn_from(tmp_path):
 
 
 # configs and paths ------------------------------------------------------------------------------------------------------
-BASE = ["task=square", "scene=ours", "generation=pool_robosuite_image"]
-
-
 def test_no_curation_keeps_the_dataset_and_run_paths():
     data = resolved(compose("dataset", BASE))
     run = resolved(compose("train", [*BASE, "policy=diffusion_policy", "seed=202601"]))
