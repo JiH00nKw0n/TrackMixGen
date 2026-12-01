@@ -211,11 +211,18 @@ class IsaacLabGenerator(SyntheticDataGenerator):
         return [sys.executable, "-m", ENTRYPOINT, "--spec", str(spec_path)]
 
     def chunk_result(self, spec: ChunkSpec) -> dict | None:
-        """Validate the records and count the exported episodes; None when the chunk did not finish."""
+        """Validate the records and count the exported episodes; None when the chunk did not finish.
+
+        What ``chunk.attempts`` counts is the protocol's (``generation.protocol.guarantee``, written into the official
+        config by the entrypoint): successes when true, attempts when false. A chunk has finished when its records hold
+        that many of them. Counting attempt records in a guaranteed chunk would accept a process that died after
+        ``attempts`` attempts with fewer successes (2026-12-01, Pick Place: two chunks of 250 ended by an Isaac Sim crash
+        at 233 and 209 successes and were recorded as done)."""
         folder = Path(spec.folder)
         records = read_attempts(folder / RECORDS_DIR)
         attempts = int(spec.chunk["attempts"])
-        if len(records) < attempts:
+        guaranteed = bool((spec.protocol or {}).get("guarantee", True))
+        if (sum(1 for r in records if r.get("success")) if guaranteed else len(records)) < attempts:
             return None
         validate_records(folder / RECORDS_DIR, attempts)
         exported = 0

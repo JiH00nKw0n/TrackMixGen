@@ -348,3 +348,28 @@ def test_the_twosize_generation_is_pool_isaac_plus_the_second_size(tmp_path, mon
     assert two["output"].endswith("pool_isaac_twosize/image_highres/n1000_seed0.hdf5") and two["observation"]["image_size"] == [224, 224]
     assert make_generator(two).extra_image_sizes() == [[224, 224]]
     assert NPZ_FORMAT == "attempt_%06d.npz" and sized_images_format((224, 224)) == "images_224x224_%06d.npz"
+
+
+# ---- a guaranteed chunk has finished when it has its successes ---------------------------------------------------------------
+def test_a_guaranteed_chunk_that_died_short_of_its_successes_has_not_finished(tmp_path, monkeypatch):
+    import json
+
+    gen, spec = soft_spec(tmp_path, monkeypatch, "pool_isaac_twosize")           # 250 per chunk, protocol.guarantee true
+    monkeypatch.setattr(gen, "records_check", lambda records, folder: {})
+    records = tmp_path / "pool_isaac_twosize" / "records"
+    records.mkdir(parents=True)
+
+    def write(successes, failures):
+        lines = [{"attempt": i, "success": i < successes, "n_steps": 1, "npz": NPZ_FORMAT % i} for i in range(successes + failures)]
+        (records / "attempts.jsonl").write_text("".join(json.dumps(line) + "\n" for line in lines))
+
+    assert spec.protocol["guarantee"] is True and spec.chunk["attempts"] == 250
+    write(233, 94)                       # 327 attempt records, the process died at 233 successes (Pick Place, 2026-12-01)
+    assert gen.chunk_result(spec) is None
+    write(250, 93)
+    assert gen.chunk_result(spec) == {"attempts": 343, "successes": 250, "exported_episodes": 0, "generated_hdf5": None}
+    counted = ChunkSpec(**{**vars(spec), "protocol": {**spec.protocol, "guarantee": False}})       # attempts count attempts
+    write(100, 149)
+    assert gen.chunk_result(counted) is None
+    write(100, 150)
+    assert gen.chunk_result(counted)["successes"] == 100
