@@ -1,0 +1,12 @@
+defaults:
+  - hub
+  - _self_
+# The MinInter baseline datasets of MimicGen (method=mininter: the source with the least interpolation per attempt).
+# Published as Mayfull/Mimicgen-mininter (one file per task, 1,000 demos, 84x84 images). Use with GENERATOR=mimicgen SCENE=ours SELECTION=official
+# METHOD=mininter OBSERVATION=image GENERATION=hub_mininter. Not uploaded yet (2026-12-01): the repository name is fixed here so
+# that the upload and every later download use the same one.
+name: hub_mininter
+hub:
+  repo_id: Mayfull/Mimicgen-mininter
+  filename: ${task.name}.hdf5
+  made_with: {generator: mimicgen, scene: ours, selection: official, method: mininter, observation: image}

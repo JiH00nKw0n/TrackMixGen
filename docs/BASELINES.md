@@ -195,6 +195,20 @@ cross-validation loss and its threshold, and names the chosen one.
 Rollout recording is implemented for the robosuite generators (MimicGen, CP-Gen). The Isaac Lab evaluation stops with a
 message when `rollouts.record=true`.
 
+### Published names
+
+The baseline datasets are published as `<generator>-<method>`, like `Mayfull/Mimicgen-skillmix` and
+`Mayfull/CPGen-official`. The repository of each is a `generation` config, so uploads and downloads take the name from
+one place. None is uploaded yet (2026-12-01).
+
+| Dataset | Repository | Config |
+|---|---|---|
+| MimicGen MinInter | `Mayfull/Mimicgen-mininter` | `generation=hub_mininter` (`METHOD=mininter`) |
+| MimicGen DemInf | `Mayfull/Mimicgen-deminf` | `generation=hub_deminf` |
+| MimicGen Demo-SCORE | `Mayfull/Mimicgen-demoscore` | `generation=hub_demo_score` |
+| CP-Gen DemInf | `Mayfull/CPGen-deminf` | `generation=hub_cpgen_deminf` |
+| CP-Gen Demo-SCORE | `Mayfull/CPGen-demoscore` | `generation=hub_cpgen_demo_score` |
+
 ## 5. Differences from the authors' code
 
 | Baseline | Difference | Reason |

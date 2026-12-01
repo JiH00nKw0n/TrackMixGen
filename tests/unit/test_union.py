@@ -324,3 +324,20 @@ def test_an_existing_union_dataset_made_from_other_parts_is_not_reused(data_root
     with pytest.raises(ds.DatasetError, match="was made with another generation.union block"):
         ds.check_reuse(out, command("size=7", "generation.union.states.max_diff=0.5"))
     assert ds.build_dataset(compose("dataset", [*CHOICES, *SHRINK, "size=7"]))["demos"] == 7        # kept, not rebuilt
+
+
+@pytest.mark.parametrize(("generation", "generator", "method", "repo", "filename"), [
+    ("hub_mininter", "mimicgen", "mininter", "Mayfull/Mimicgen-mininter", "coffee.hdf5"),
+    ("hub_deminf", "mimicgen", "none", "Mayfull/Mimicgen-deminf", "coffee.hdf5"),
+    ("hub_demo_score", "mimicgen", "none", "Mayfull/Mimicgen-demoscore", "coffee.hdf5"),
+    ("hub_cpgen_deminf", "cpgen", "none", "Mayfull/CPGen-deminf", "coffee/n1000_seed0.hdf5"),
+    ("hub_cpgen_demo_score", "cpgen", "none", "Mayfull/CPGen-demoscore", "coffee/n1000_seed0.hdf5"),
+])
+def test_the_baseline_datasets_have_their_repositories_in_the_configs(generation, generator, method, repo, filename, data_root):
+    plain = resolved(compose("dataset", [f"generator={generator}", "task=coffee", "scene=ours", "selection=official",
+                                         f"method={method}", f"generation={generation}"]))
+    hub = plain["generation"]["hub"]
+    assert (hub["repo_id"], hub["filename"]) == (repo, filename)
+    assert dict(hub["made_with"]) == {"generator": generator, "scene": "ours", "selection": "official", "method": method,
+                                      "observation": "image"}
+    assert plain["output"].endswith(f"/datasets/{generator}/coffee/ours/official/{method}/{generation}/image/n1000_seed0.hdf5")

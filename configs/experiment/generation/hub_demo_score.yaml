@@ -1,0 +1,12 @@
+defaults:
+  - hub
+  - _self_
+# The Demo-SCORE baseline datasets of MimicGen: 1,000 of the 1,500 union_topup candidates kept by curation=demo_score.
+# Published as Mayfull/Mimicgen-demoscore (one file per task, 1,000 demos, 84x84 images). Use with GENERATOR=mimicgen SCENE=ours SELECTION=official
+# METHOD=none OBSERVATION=image GENERATION=hub_demo_score. Not uploaded yet (2026-12-01): the repository name is fixed here so
+# that the upload and every later download use the same one.
+name: hub_demo_score
+hub:
+  repo_id: Mayfull/Mimicgen-demoscore
+  filename: ${task.name}.hdf5
+  made_with: {generator: mimicgen, scene: ours, selection: official, method: none, observation: image}
