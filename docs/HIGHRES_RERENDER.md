@@ -251,3 +251,24 @@ replaced by newly generated normal demonstrations, so every dataset keeps 1,000.
   exclude_first_frame_jump.ratio=3 refill_from=[pool_isaac_twosize_topup]"`; a replacement takes the index of the demonstration it replaces, the decision
   is taken on the stored frames so `image` and `image_highres` hold the same demonstrations, and
   `<stem>.REPLACEMENTS.json` lists what was replaced by what with both measurements.
+
+**Isaac Sim crashes of the Pick Place image pool** (2026-11-30/12-01; investigation ended without a confirmed cause, user
+decision 2026-12-01). Three of the four chunk processes of the first Pick Place SkillMix pool (4 processes on one GPU,
+cameras at 128 and 224) died with exit 139 after 4.0, 5.4 and 5.9 hours (attempts 203, 289, 327). What was measured:
+
+- The same stack and offsets all three times: `libomni.syntheticdata.plugin.so` (+0x3171d, from +0x32d90), called from
+  the action graph (`omni.graph.action_core`, `omni.graph.exec`) during the Kit application update, that is the camera
+  annotators' post-render graph; no warning or error before it, no out-of-memory record, free memory 118 GB.
+- No leak: resident memory (15.7 to 17.1 GB), GPU memory (7.2 to 7.5 GB per process), threads (471) and file descriptors
+  (about 332) of Pick Place processes are the same after half an hour and after hours.
+- Not at a fixed point of an attempt: 9 s and 50 s after the previous attempt's record (an attempt takes about 63 s).
+- Where it did not happen: the regeneration of two chunks (2 processes, 4 h each), the Microwave and Bottle Door pools
+  (one camera at 512, 71 process-hours), Rope and Towel (four cameras with the twins, the Isaac Lab 2.x stack, 65
+  process-hours), the Pick Place pools without cameras (80 chunks) and 164 Pick Place evaluation logs.
+- Open hypotheses, none tested: the four Camera sensors of the two-size recording on Isaac Lab 3.0 (the twins); four
+  Isaac Sim processes on one GPU under a loaded machine; the three renders per reset of the Pick Place environment.
+
+What the code does about it: a guaranteed chunk counts as finished only with its successes (a process that died after
+that many attempts was recorded as done before), a crashed chunk runs again (`generation.chunk_retries`), and Pick Place
+official is generated in small chunks (40 x 25 successes, `generation.chunk=25`, `generation.chunk_retries=3`) so that a
+crash costs little.
