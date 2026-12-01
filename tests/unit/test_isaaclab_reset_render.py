@@ -54,7 +54,7 @@ def test_the_committed_generators_say_which_resets_render():
         assert ResetRender.from_config(cfg["generator"], cfg["task"]) == ResetRender(num_rerenders=1)
     for task in ("rope", "towel"):                                # SoftMimicGen's environments render at their own reset
         cfg = generator("softmimicgen", task)
-        assert cfg["generator"]["reset_render"] is None and ResetRender.from_config(cfg["generator"], cfg["task"]) == ResetRender()
+        assert ResetRender.from_config(cfg["generator"], cfg["task"]) == ResetRender()        # nothing asked for
 
 
 # ---- ResetRender.configure: the environment's own reset ------------------------------------------------------------------
@@ -496,3 +496,14 @@ def test_the_topup_generation_is_the_twosize_pool_with_other_seeds(tmp_path, mon
     assert ds["exclude_first_frame_jump"] == {"threshold": 15, "ratio": 3} and ds["refill_from"] == ["pool_isaac_twosize_topup"]
     plain = resolved(compose("dataset", [*args, "generation=pool_isaac_twosize"]))
     assert plain["exclude_first_frame_jump"] is None and plain["refill_from"] == []
+
+
+def test_a_topup_chunk_sets_the_first_reset_renders_for_both_generators(tmp_path, monkeypatch):
+    more = "generator.reset_render.first_reset_renders=3"
+    monkeypatch.setenv("TMG_DATA_ROOT", str(tmp_path))
+    cfg = resolved(compose("generate", ["generator=softmimicgen", "task=rope", "scene=ours", "method=none", "generation=pool_isaac_twosize_topup", more]))
+    soft = make_generator(cfg).prepare_chunk(plan_chunks(12, 12, 31000)[0], tmp_path / "soft")
+    assert soft.extra["reset_render"] == {"num_rerenders": 0, "sync_physics_seconds": None, "settle_renders": 0, "first_reset_renders": 3}
+    assert soft.chunk == {"index": 0, "seed": 31001, "attempts": 12}
+    dex = dex_spec(tmp_path, monkeypatch, "pool_isaac_twosize_topup", more)
+    assert dex.extra["reset_render"] == {"num_rerenders": 1, "sync_physics_seconds": None, "settle_renders": 0, "first_reset_renders": 3}
