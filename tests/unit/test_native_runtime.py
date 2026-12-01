@@ -1,9 +1,12 @@
 """Native dispatch must preserve host paths and never stop a server it did not start."""
+import importlib.util
 import json
 import os
+import socket
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 REPO = Path(__file__).resolve().parents[2]
 
@@ -58,3 +61,41 @@ esac
     assert result.returncode != 0
     assert "serve-detached" in calls.read_text()
     assert "serve-stop" not in calls.read_text()
+
+
+def load_native_runtime():
+    """scripts/native_runtime.py as a module (it is a script, not part of the package)."""
+    spec = importlib.util.spec_from_file_location("native_runtime", REPO / "scripts" / "native_runtime.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_server_records_are_kept_per_host(tmp_path, monkeypatch):
+    """Two hosts that share a data root keep their records apart, so the same server name (the same port) on both
+    never names the other host's PID."""
+    native = load_native_runtime()
+    assert native.server_records(str(tmp_path)) == tmp_path.resolve() / "native_servers" / socket.gethostname()
+    monkeypatch.setattr(native.socket, "gethostname", lambda: "gpu-0-0")
+    first = native.server_records(str(tmp_path))
+    monkeypatch.setattr(native.socket, "gethostname", lambda: "gpu-1-sub-0")
+    second = native.server_records(str(tmp_path))
+    assert first != second and first.parent == second.parent == tmp_path.resolve() / "native_servers"
+    assert native.server_records(str(tmp_path), host="gpu-0-0") == first
+
+
+def test_serve_stop_ignores_the_record_another_host_wrote(tmp_path, monkeypatch):
+    """A record of the same name written by another host (with a PID that is alive here: this test's own) is not this
+    host's: serve-stop signals nothing and leaves that record untouched."""
+    native = load_native_runtime()
+    other = native.server_records(str(tmp_path), host="other-host")
+    other.mkdir(parents=True)
+    record = {"pid": os.getpid(), "start_ticks": native.process_identity(os.getpid()), "command": ["x"], "started_at": 0.0}
+    (other / "tmg-serve-26120.json").write_text(json.dumps(record))
+    signalled = []
+    monkeypatch.setattr(native.os, "killpg", lambda pid, sig: signalled.append(pid))
+    monkeypatch.setattr(native.socket, "gethostname", lambda: "this-host")
+    native.server(SimpleNamespace(action="serve-stop", name="tmg-serve-26120", data_root=str(tmp_path)))
+    assert signalled == []
+    assert json.loads((other / "tmg-serve-26120.json").read_text()) == record
+    assert not (native.server_records(str(tmp_path)) / "tmg-serve-26120.json").exists()

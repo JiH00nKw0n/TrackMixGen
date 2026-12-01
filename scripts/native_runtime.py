@@ -72,11 +72,23 @@ def process_identity(pid: int):
         return None
 
 
+def server_records(data_root: str, host: str | None = None) -> Path:
+    """The folder of this host's server records: ``<data root>/native_servers/<host name>``.
+
+    A record names a process by its PID and start ticks, which mean something only on the host that started it, and a
+    server name is its port (``tmg-serve-<port>``). On a data root shared by several hosts (Kakao: one GPFS for both GPU
+    nodes) one folder for all hosts let the second host's ``serve-start`` on the same port overwrite the first host's
+    record; the first host's ``serve-stop`` then found a PID that was not its own and left its servers running
+    (2026-12-01: six π0.5 servers stayed on each of two GPUs and the next trainings there ran out of memory).
+    """
+    return Path(data_root).resolve() / "native_servers" / (host or socket.gethostname())
+
+
 def server(args):
-    """Start or stop the exact process recorded for this server name, under a file lock."""
+    """Start or stop the exact process recorded for this server name on this host, under a file lock."""
     if not re.fullmatch(r"[A-Za-z0-9_.-]+", args.name):
         raise ValueError("unsafe server name")
-    folder = Path(args.data_root).resolve() / "native_servers"
+    folder = server_records(args.data_root)
     folder.mkdir(parents=True, exist_ok=True)
     record = folder / f"{args.name}.json"
     with (folder / f"{args.name}.lock").open("a") as lock:
