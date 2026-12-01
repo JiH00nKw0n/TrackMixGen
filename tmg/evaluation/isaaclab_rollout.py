@@ -238,15 +238,16 @@ def observation_input(obs_dict: dict, observation: dict) -> dict:
 
 
 def run_episode(env, success_term, policy: PolicyClient, reset: Scene, task: dict, observation: dict, *, horizon: int, seed: int,
-                reset_render: ResetRender | None = None) -> dict:
+                reset_render: ResetRender | None = None, first_reset: bool = False) -> dict:
     """Play one seed-fixed scene; returns ``{"success", "steps", "error", "initial"}``. ``reset_render``: what is done after
-    the reset so that the first observation shows the reset scene (``ResetRender.refresh``; None: nothing)."""
+    the reset so that the first observation shows the reset scene (``ResetRender.refresh``; None: nothing); ``first_reset``:
+    this is the first reset of the process (``reset_render.first_reset_renders``)."""
     import torch
 
     try:
         seed_all(int(reset["seed"]), env)
         obs_dict, _ = env.reset()
-        obs_dict = (reset_render.refresh(env) if reset_render is not None else None) or obs_dict
+        obs_dict = (reset_render.refresh(env, first=first_reset) if reset_render is not None else None) or obs_dict
         reset_success_term(success_term, [0])        # class-based terms keep per-environment progress state
         initial = initial_placement(env)
         policy.reset(seed, task.get("instruction"))
@@ -281,9 +282,13 @@ def play_isaaclab(plain: dict, todo: list[Scene], checkpoint: str, horizon: int,
     print(f"[tmg] Isaac Lab environment {task_id} on {device}; reset render {reset_render.as_dict()}; success term {getattr(success_term.func, '__name__', success_term.func)} "
           f"called after every step", flush=True)
 
+    episodes = []                       # the first reset of this process may render more (reset_render.first_reset_renders)
+
     def run_one(policy, reset, seed):
         # the scene seed goes first in the row, before success/steps/error/initial
-        result = run_episode(env, success_term, policy, reset, task, obs_cfg, horizon=horizon, seed=seed, reset_render=reset_render)
+        episodes.append(int(reset["seed"]))
+        result = run_episode(env, success_term, policy, reset, task, obs_cfg, horizon=horizon, seed=seed, reset_render=reset_render,
+                             first_reset=len(episodes) == 1)
         return {"scene_seed": int(reset["seed"]), **result}
 
     try:

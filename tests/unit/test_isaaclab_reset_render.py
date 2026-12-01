@@ -32,11 +32,11 @@ from tmg.generation.simulators.isaaclab_render import ResetRender
 # ---- ResetRender: the settings -------------------------------------------------------------------------------------------
 def test_reset_render_reads_the_generator_block_and_the_task_overrides_keys():
     assert ResetRender.from_mapping(None) == ResetRender() == ResetRender.from_config({}, {})
-    assert not ResetRender().refreshes and ResetRender().as_dict() == {"num_rerenders": 0, "sync_physics_seconds": None, "settle_renders": 0}
+    assert not ResetRender().refreshes() and ResetRender().as_dict() == {"num_rerenders": 0, "sync_physics_seconds": None, "settle_renders": 0}
     generator = {"reset_render": {"num_rerenders": 1, "sync_physics_seconds": 1e-6}}
     assert ResetRender.from_config(generator, {}) == ResetRender(1, 1e-6, 0)
     assert ResetRender.from_config(generator, {"reset_render": {"sync_physics_seconds": None, "settle_renders": 2}}) == ResetRender(1, None, 2)
-    assert ResetRender(1).refreshes is False and ResetRender(0, 1e-6).refreshes and ResetRender(0, None, 1).refreshes
+    assert ResetRender(1).refreshes() is False and ResetRender(0, 1e-6).refreshes() and ResetRender(0, None, 1).refreshes()
     with pytest.raises(KeyError, match="unknown keys"):
         ResetRender.from_mapping({"rerenders": 1})
     with pytest.raises(ValueError):
@@ -373,3 +373,126 @@ def test_a_guaranteed_chunk_that_died_short_of_its_successes_has_not_finished(tm
     assert gen.chunk_result(counted) is None
     write(100, 150)
     assert gen.chunk_result(counted)["successes"] == 100
+
+
+# ---- the first reset of a process -----------------------------------------------------------------------------------------
+def test_first_reset_renders_run_after_the_first_reset_only_and_stay_out_of_older_chunk_specs(physx):
+    plain = ResetRender(num_rerenders=1)
+    assert "first_reset_renders" not in plain.as_dict()                 # a chunk made before the key existed: same identity
+    warm = ResetRender.from_mapping({"num_rerenders": 1, "first_reset_renders": 2})
+    assert warm.as_dict()["first_reset_renders"] == 2 and ResetRender.from_mapping(warm.as_dict()) == warm
+    assert warm.refreshes(first=True) and not warm.refreshes() and not plain.refreshes(first=True)
+    env = RenderedEnv(physx)
+    assert warm.refresh(env) is None and env.renders == 0               # a later reset: the environment's own render
+    assert warm.refresh(env, first=True) == {"camera_obs": {"cam": 2}} and env.renders == 2 and env.obs_buf == {"camera_obs": {"cam": 2}}
+    assert not any(isinstance(c, tuple) and c[0] == "simulate" for c in physx)        # no physics call
+    with pytest.raises(ValueError):
+        ResetRender(first_reset_renders=-1)
+
+
+def test_the_runtime_marks_only_its_first_attempt_as_the_first_reset(torch, tmp_path, physx):
+    from tests.unit.test_isaaclab_runtime import FakeEnv, Method0, soft_layout
+    from tmg.generation.generators.isaaclab.runtime import SoftMimicGenRuntime
+
+    env = FakeEnv(torch)
+    rendered = RenderedEnv(physx)
+    env.sim, env.scene, env.observation_manager, env.physics_dt = rendered.sim, rendered.scene, rendered.observation_manager, rendered.physics_dt
+    generator = types.SimpleNamespace(env=env)
+    runtime = SoftMimicGenRuntime(Method0(None), soft_layout(), tmp_path, reset_render=ResetRender(first_reset_renders=3))
+    runtime.begin_attempt(generator, 0)
+    assert rendered.renders == 3
+    runtime.end_attempt(generator, 0, {"success": False})
+    runtime.begin_attempt(generator, 0)
+    assert rendered.renders == 3                                         # the second attempt renders nothing more
+
+
+# ---- tmg dataset: demonstrations whose first frame jumps are replaced ---------------------------------------------------------
+def test_the_first_frame_jump_rule_needs_both_the_threshold_and_the_ratio():
+    from tmg.data.dataset import FirstFrameJump
+
+    rule = FirstFrameJump.from_mapping({"threshold": 15, "ratio": 3})
+    assert FirstFrameJump.from_mapping(None) is None and rule == FirstFrameJump(15.0, 3.0)
+    frames = np.zeros((4, 2, 2, 3), np.uint8)
+    frames[0] = 40
+    frames[2] = 5
+    assert FirstFrameJump.differences(frames) == (40.0, 5.0) and FirstFrameJump.differences(frames[:2]) is None
+    assert rule.jumps({"a": (40.0, 5.0)}) and rule.jumps({"a": (1.0, 1.0), "b": (16.0, 5.0)})      # any camera
+    assert not rule.jumps({"a": (40.0, 14.0)})          # a fast scene: frame 1 against 2 moves as much
+    assert not rule.jumps({"a": (14.0, 1.0)})           # below the threshold
+    assert not rule.jumps({"a": None})                  # fewer than three frames
+
+
+def test_jumping_demonstrations_are_replaced_in_place_by_refill_successes_that_do_not_jump():
+    from tmg.data.dataset import FirstFrameJump, replace_first_frame_jumps
+
+    def cand(name, d01, pool=None):
+        return {"chunk": "seed1", "demo_key": name, "attempt": int(name[1:]), "n_steps": 5, "d": {"cam": (d01, 2.0)}, **({"pool": pool} if pool else {})}
+
+    chosen = [cand("d0", 40.0), cand("d1", 3.0), cand("d2", 2.0), cand("d3", 30.0)]
+    refill = [cand("r0", 50.0, "/top"), cand("r1", 2.5, "/top"), cand("r2", 2.0, "/top"), cand("r3", 2.0, "/top")]
+    measured = []
+    out, manifest = replace_first_frame_jumps(chosen, refill, FirstFrameJump(15.0, 3.0), lambda c: measured.append(c["demo_key"]) or c["d"])
+    assert [c["demo_key"] for c in out] == ["r1", "d1", "d2", "r2"]                 # the others keep their index
+    assert measured == ["d0", "r0", "r1", "d1", "d2", "d3", "r2"]                   # each candidate measured once, r3 never read
+    assert [(r["index"], r["excluded"]["demo_key"], r["replacement"]["demo_key"], r["replacement"]["pool"]) for r in manifest["replaced"]] == \
+        [(0, "d0", "r1", "/top"), (3, "d3", "r2", "/top")]
+    assert [p["demo_key"] for p in manifest["refill_passed_over"]] == ["r0"] and manifest["checked"] == 4
+    assert manifest["rule"] == {"threshold": 15.0, "ratio": 3.0} and manifest["replaced"][0]["excluded"]["differences"] == {"cam": (40.0, 2.0)}
+    same, nothing = replace_first_frame_jumps(chosen[1:3], [], FirstFrameJump(15.0, 3.0), lambda c: c["d"])
+    assert same == chosen[1:3] and nothing["replaced"] == []
+    with pytest.raises(DatasetError, match="generate more refill successes"):
+        replace_first_frame_jumps(chosen, refill[:1], FirstFrameJump(15.0, 3.0), lambda c: c["d"])
+
+
+@pytest.mark.parametrize("layout", [IN_FILE, IN_RECORDS])
+def test_a_dataset_with_the_rule_holds_the_same_demonstrations_at_every_image_size(tmp_path, layout):
+    from tmg.data.dataset import (
+        FirstFrameJump,
+        candidate_records_dir,
+        first_frame_differences,
+        refill_candidates,
+        replace_first_frame_jumps,
+    )
+
+    def frames_of(jump_attempts):
+        state = {"attempt": -2}
+
+        def make(cam, n):
+            if cam == CAMERAS[0]:
+                state["attempt"] += 2                     # make_pool writes the even attempts, camera by camera
+            frames = np.full((n, 8, 8, 3), 100, np.uint8)
+            frames[0] = 20 if state["attempt"] in jump_attempts else 99
+            return frames
+        return make
+
+    pool = make_pool(tmp_path / "main" / "pool", layout, attempts=6, frames_of=frames_of({0}))        # successes 0, 2, 4; attempt 0 jumps
+    top = make_pool(tmp_path / "main" / "topup", layout, attempts=4, frames_of=frames_of({0}))       # successes 0, 2; attempt 0 jumps too
+    cands, refill = candidates(pool, layout), refill_candidates([top], layout)
+    assert [c["attempt"] for c in cands] == [0, 2, 4] and all(c["pool"] == str(top) for c in refill)
+    assert candidate_records_dir(pool, refill[0]) == top / "chunks" / "seed1" / "records"
+    assert first_frame_differences(pool, cands[0], CAMERAS, layout) == {"front": [80.0, 0.0], "wrist": [80.0, 0.0]}
+    chosen, manifest = replace_first_frame_jumps(cands, refill, FirstFrameJump(15.0, 3.0), lambda c: first_frame_differences(pool, c, CAMERAS, layout))
+    assert [(c.get("pool"), c["attempt"]) for c in chosen] == [(str(top), 2), (None, 2), (None, 4)]
+    assert len(manifest["replaced"]) == 1 and len(manifest["refill_passed_over"]) == 1
+    firsts = []                                           # the frames the writer reads for the chosen demonstrations
+    for c in chosen:
+        with h5py.File(c["demo_file"], "r") as f:
+            frames = dict(_camera_frames(c, f["data"][c["demo_key"]], CAMERAS, {"image_size": [8, 8]}, layout, candidate_records_dir(pool, c)))
+            firsts.append(sorted({int(arr[0, 0, 0, 0]) for arr in frames.values()}))
+    assert firsts == [[99], [99], [99]]                   # no demonstration of the dataset starts with the jumping frame
+    with pytest.raises(DatasetError, match="not finished"):
+        refill_candidates([tmp_path / "nowhere"], layout)
+
+
+def test_the_topup_generation_is_the_twosize_pool_with_other_seeds(tmp_path, monkeypatch):
+    monkeypatch.setenv("TMG_DATA_ROOT", str(tmp_path))
+    args = ["generator=softmimicgen", "task=rope", "scene=ours", "selection=official"]
+    full = resolved(compose("generate", [*args, "generation=pool_isaac_twosize"]))
+    top = resolved(compose("generate", [*args, "generation=pool_isaac_twosize_topup"]))
+    assert top["generation"]["protocol"] == full["generation"]["protocol"]
+    assert (top["generation"]["attempts"], top["generation"]["chunk"], top["generation"]["seed_offset"]) == (12, 12, 31000)
+    ds = resolved(compose("dataset", [*args, "generation=pool_isaac_twosize", "exclude_first_frame_jump={threshold: 15, ratio: 3}",
+                                      "refill_from=[pool_isaac_twosize_topup]"]))
+    assert ds["exclude_first_frame_jump"] == {"threshold": 15, "ratio": 3} and ds["refill_from"] == ["pool_isaac_twosize_topup"]
+    plain = resolved(compose("dataset", [*args, "generation=pool_isaac_twosize"]))
+    assert plain["exclude_first_frame_jump"] is None and plain["refill_from"] == []

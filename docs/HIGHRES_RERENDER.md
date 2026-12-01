@@ -232,3 +232,19 @@ absolute difference of frame 0 against frame 1, in brackets frame 1 against fram
 `num_rerenders: 1` alone corrects frame 0. `sync_physics_seconds: 1.0e-6` at a generation reset made no attempt in 27
 minutes (the PhysX call from inside AutoData's reset loop does not return) and is not used for resets; it stays the
 setting of `tmg rerender` (`generator.replay`).
+
+**Demonstrations whose first frame still jumps** (2026-12-01). In the regenerated pools the remaining ones are attempt 0 of
+each chunk process (Microwave official: 2 of 1,000, SkillMix: 4 of 1,000; frame 0 against frame 1 at 35 to 46 where the
+other demonstrations have 9): the first observation of a freshly started simulator. User decision 2026-12-01: they are
+replaced by newly generated normal demonstrations, so every dataset keeps 1,000.
+
+- Rule (`tmg/data/dataset.py` `FirstFrameJump`, one rule for every dataset): per camera on the pool's stored frames,
+  d01 = mean absolute uint8 difference of frame 0 against frame 1, d12 = of frame 1 against frame 2; a demonstration is
+  left out when d01 > 15 and d01 > 3 x d12 for any camera.
+- Replacements: `GENERATION=pool_isaac_twosize_topup` (12 successes, chunk seeds 31001..., otherwise the full pool's
+  settings and rule file), generated with `generator.reset_render.first_reset_renders` so that its own first attempt
+  renders more after the first reset; a top-up success that jumps is passed over all the same.
+- Dataset: `make dataset ... OVERRIDES="size=1000 exclude_first_frame_jump={threshold:15,ratio:3}
+  refill_from=[pool_isaac_twosize_topup]"`; a replacement takes the index of the demonstration it replaces, the decision
+  is taken on the stored frames so `image` and `image_highres` hold the same demonstrations, and
+  `<stem>.REPLACEMENTS.json` lists what was replaced by what with both measurements.

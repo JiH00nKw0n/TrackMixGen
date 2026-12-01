@@ -181,6 +181,7 @@ class IsaacLabRuntime:
         after every reset so that the first observation shows the reset scene (``ResetRender.refresh``; None: nothing)."""
         self.frames = frames if frames is not None else FrameCapture((), ())
         self.reset_render = reset_render if reset_render is not None else ResetRender()
+        self._attempts_begun = 0                      # resets of this process so far (the first one may render more)
         self.method = method
         self.layout = layout
         self.held_rule = held_rule
@@ -417,8 +418,9 @@ class IsaacLabRuntime:
         self._carried, self._reads, self._mixes, self._scene_errors, self._not_mixed = {}, {}, {}, 0, False
         self.rec.begin_attempt()
         self.frames.begin()
-        if self.reset_render.refreshes:                             # the first observation shows this attempt's reset scene
-            self.reset_render.refresh(self.environment(generator))
+        first, self._attempts_begun = self._attempts_begun == 0, self._attempts_begun + 1
+        if self.reset_render.refreshes(first):                      # the first observation shows this attempt's reset scene
+            self.reset_render.refresh(self.environment(generator), first=first)
         self._seg_id = -1
         if self.method.mixer is not None:
             self.method.mixer.begin_attempt()              # a new attempt draws new randmix weights

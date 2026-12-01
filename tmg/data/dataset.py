@@ -46,6 +46,7 @@ from __future__ import annotations
 
 import json
 import shutil
+from collections.abc import Mapping
 from dataclasses import dataclass, fields, replace
 from pathlib import Path
 from typing import TypedDict
@@ -69,6 +70,7 @@ from tmg.core.records import (
 from tmg.data.images import camera_obs_key, resize_frames
 
 SIDECAR = DATASET_SIDECAR
+REPLACEMENTS = "REPLACEMENTS.json"      # sidecar of a dataset built with exclude_first_frame_jump (``replace_first_frame_jumps``)
 
 
 @dataclass(frozen=True)
@@ -200,8 +202,109 @@ def _subtask_of_step(z) -> np.ndarray:
 
 
 def candidate_records_dir(pool: Path, c: Candidate) -> Path:
-    """``<pool>/chunks/<chunk>/records`` of a candidate."""
-    return Path(pool) / CHUNKS_DIR / c["chunk"] / RECORDS_DIR
+    """``<pool>/chunks/<chunk>/records`` of a candidate; a candidate of another pool (``refill_candidates``) names its own."""
+    return Path(c.get("pool") or pool) / CHUNKS_DIR / c["chunk"] / RECORDS_DIR
+
+
+@dataclass(frozen=True)
+class FirstFrameJump:
+    """The rule by which a demonstration's first stored frame counts as not showing its own first scene.
+
+    Measure, per camera, on the frames as the pool stores them (uint8): ``d01`` = mean absolute difference of frame 0
+    against frame 1 and ``d12`` = of frame 1 against frame 2. The demonstration jumps when for any camera
+    ``d01 > threshold`` and ``d01 > ratio * d12``: frame 0 differs from frame 1 by far more than one control step moves
+    the picture. (The first observation of a freshly started Isaac Sim process can be such a frame: attempt 0 of a
+    chunk process, measured 2026-11-30/12-01.) A demonstration of fewer than three frames is never said to jump.
+    """
+
+    threshold: float
+    ratio: float
+
+    @classmethod
+    def from_mapping(cls, settings: Mapping | None) -> FirstFrameJump | None:
+        """From ``exclude_first_frame_jump`` of the dataset command (None: no rule)."""
+        if not settings:
+            return None
+        return cls(threshold=float(settings["threshold"]), ratio=float(settings["ratio"]))
+
+    @staticmethod
+    def differences(frames: np.ndarray) -> tuple[float, float] | None:
+        """``(d01, d12)`` of ``(T, H, W, 3)`` uint8 frames; None with fewer than three frames."""
+        if len(frames) < 3:
+            return None
+        first = np.asarray(frames[:3]).astype(np.int16)
+        return float(np.abs(first[0] - first[1]).mean()), float(np.abs(first[1] - first[2]).mean())
+
+    def jumps(self, differences: Mapping[str, tuple[float, float] | None]) -> bool:
+        """Whether any camera of ``{camera: (d01, d12)}`` jumps."""
+        return any(d is not None and d[0] > self.threshold and d[0] > self.ratio * d[1] for d in differences.values())
+
+
+def first_frame_differences(pool: Path, c: Candidate, cameras: list[str], layout: DemoLayout) -> dict:
+    """``{camera: [d01, d12]}`` of a candidate's stored frames (``FirstFrameJump.differences``; rounded for the manifest)."""
+    with h5py.File(c["demo_file"], "r") as f:
+        demo = f["data"][c["demo_key"]]
+        out = {}
+        for cam, _, frames in stored_camera_frames(c, demo, cameras, layout, candidate_records_dir(pool, c)):
+            d = FirstFrameJump.differences(frames)
+            out[cam] = None if d is None else [round(d[0], 2), round(d[1], 2)]
+        return out
+
+
+def refill_candidates(pools: list[Path], layout: DemoLayout) -> list[Candidate]:
+    """The successes of further finished pools, in pool, chunk and attempt order, each naming its pool (``pool``).
+
+    Raises:
+        DatasetError: a pool is not finished.
+    """
+    out = []
+    for pool in pools:
+        if not (Path(pool) / POOL_DONE).exists():
+            raise DatasetError(f"refill pool {pool} is not finished (no {POOL_DONE})")
+        out += [{**c, "pool": str(pool)} for c in candidates(Path(pool), layout)]
+    return out
+
+
+def replace_first_frame_jumps(chosen: list[Candidate], refill: list[Candidate], rule: FirstFrameJump, differences) -> tuple[list, dict]:
+    """The selection with every demonstration whose first frame jumps replaced by the next refill candidate that does not.
+
+    A replacement takes the place of the demonstration it replaces, so the other demonstrations keep their index.
+    ``differences(candidate) -> {camera: (d01, d12)}`` is measured once per candidate.
+
+    Returns:
+        ``(selection, manifest)``; the manifest names the rule, every replaced demonstration with its replacement and
+        both measurements, and the refill candidates passed over because they jump themselves.
+
+    Raises:
+        DatasetError: the refill candidates run out.
+    """
+    spare = iter(refill)
+    out, replaced, passed_over = [], [], []
+
+    def named(c: Candidate, d: dict) -> dict:
+        return {**({"pool": c["pool"]} if c.get("pool") else {}), "chunk": c["chunk"], "demo_key": c["demo_key"],
+                "attempt": c["attempt"], "n_steps": c["n_steps"], "differences": d}
+
+    for index, c in enumerate(chosen):
+        d = differences(c)
+        if not rule.jumps(d):
+            out.append(c)
+            continue
+        for r in spare:
+            dr = differences(r)
+            if not rule.jumps(dr):
+                out.append(r)
+                replaced.append({"index": index, "excluded": named(c, d), "replacement": named(r, dr)})
+                break
+            passed_over.append(named(r, dr))
+        else:
+            raise DatasetError(f"{len(replaced) + 1} or more demonstrations' first frame jumps and the refill pools hold only "
+                               f"{len(refill)} successes ({len(passed_over)} of them jump too): generate more refill successes")
+    manifest = {"rule": {"threshold": rule.threshold, "ratio": rule.ratio},
+                "metric": "mean absolute uint8 difference per camera at the pool's stored size: d01 = frame 0 against 1, "
+                          "d12 = frame 1 against 2; a demonstration jumps when d01 > threshold and d01 > ratio * d12 for any camera",
+                "checked": len(chosen), "replaced": replaced, "refill_candidates": len(refill), "refill_passed_over": passed_over}
+    return out, manifest
 
 
 def recorded_frames_file(c: Candidate, layout: DemoLayout, records: Path, image_size=None) -> Path | None:
@@ -451,6 +554,20 @@ def build_dataset(cfg) -> dict:
     layout = replace(DemoLayout.from_mapping(generator.demo_layout()), sized_images=generator.extra_image_sizes())
     cands = candidates(pool, layout)
     chosen = select(cands, int(plain["size"]), int(plain["seed"]))
+    # demonstrations whose first frame does not show their first scene, replaced by successes of further pools of the
+    # same settings (decided on the frames as the pool stores them, so every observation gets the same demonstrations)
+    rule = FirstFrameJump.from_mapping(plain.get("exclude_first_frame_jump"))
+    jump_manifest = None
+    if rule is not None:
+        cameras = [str(c) for c in (plain["task"].get("cameras") or [])]
+        if not cameras:
+            raise DatasetError("exclude_first_frame_jump needs the task's cameras in the pool")
+        refill_pools = [pool.parent / str(name) for name in (plain.get("refill_from") or [])]
+        chosen, jump_manifest = replace_first_frame_jumps(chosen, refill_candidates(refill_pools, layout), rule,
+                                                          lambda c: first_frame_differences(pool, c, cameras, layout))
+        jump_manifest["refill_pools"] = [str(p) for p in refill_pools]
+        print(f"[tmg] first-frame jumps: {len(jump_manifest['replaced'])} of {jump_manifest['checked']} demonstrations replaced "
+              f"(rule {jump_manifest['rule']}, {jump_manifest['refill_candidates']} refill successes)", flush=True)
     # CP-Gen: the authors' noisy-state replay re-renders the chosen successes; the candidates then point at those files
     to_write, prepared = generator.prepare_selection(chosen, pool=pool, output=output, observation=plain["observation"])
     meta = {"task": plain["task"]["name"], "generator": plain["generator"]["name"], "scene": plain["scene"]["name"],
@@ -459,10 +576,13 @@ def build_dataset(cfg) -> dict:
             "label": str(plain["method"].get("labels", "executed")), "seed": int(plain["seed"])}
     stats = write_dataset(output, to_write, pool=pool, observation=plain["observation"], meta=meta, layout=layout)
     summary = {"path": str(output), "pool": str(pool), "candidates": len(cands), **stats, **meta,
-               "chosen": [{k: c[k] for k in ("chunk", "demo_key", "attempt", "n_steps")} for c in chosen],
+               "chosen": [{k: c[k] for k in ("pool", "chunk", "demo_key", "attempt", "n_steps") if k in c} for c in chosen],
                "pool_done": read_json(pool / POOL_DONE)}
     if prepared is not None:
         summary["prepared"] = prepared
+    if jump_manifest is not None:        # also on its own next to the file: which demonstrations were replaced, and by which
+        summary["first_frame_jump"] = jump_manifest
+        write_json(sidecar(output, REPLACEMENTS), jump_manifest)
     write_json(summary_path, summary)
     dump_yaml(plain, sidecar(output, RESOLVED_CONFIG))
     write_provenance(output.parent, extra={"command": "dataset", "output": str(output)})

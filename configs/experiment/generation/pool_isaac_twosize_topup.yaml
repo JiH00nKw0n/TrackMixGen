@@ -1,0 +1,13 @@
+defaults:
+  - pool_isaac_twosize
+  - _self_
+# A few further successes made exactly like the `pool_isaac_twosize` pool of the same generator, task, scene, selection and
+# method (same code path, cameras at both image sizes, same rule file), with chunk seeds of their own (31001...), for
+# `make dataset ... OVERRIDES="exclude_first_frame_jump={threshold: 15, ratio: 3} refill_from=[pool_isaac_twosize_topup]"`:
+# they take the place of the demonstrations of the full pool whose first frame jumps (the first attempt of a freshly
+# started simulator process; tmg/data/dataset.py FirstFrameJump). One chunk of 12 successes: a full pool has 4 chunk
+# processes, hence at most a handful of such demonstrations.
+name: pool_isaac_twosize_topup
+attempts: 12
+chunk: 12
+seed_offset: 31000

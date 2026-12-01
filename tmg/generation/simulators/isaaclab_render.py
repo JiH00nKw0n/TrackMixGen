@@ -18,6 +18,12 @@ task may override keys with ``task.reset_render``):
     takes the simulator's state only at a physics call (``tmg rerender`` on the DexMimicGen stack, ``generator.replay``).
 ``settle_renders``
     further render-and-read passes of ``refresh``.
+``first_reset_renders``
+    render-and-read passes of ``refresh`` after the FIRST reset of a process only. The first observation of a freshly
+    started simulator can show a picture that is not the reset scene even where the later resets are right (measured
+    2026-11-30: in the regenerated Microwave pools the only demonstrations whose frame 0 still jumps are attempt 0 of
+    each chunk process). 0 (the default) does nothing and is left out of the chunk spec, so chunks made before the key
+    existed keep their identity.
 
 ``sync_physics`` and ``render_observation`` are the two steps themselves; ``tmg rerender`` (``tmg.evaluation.isaaclab_replay``)
 draws a written state with the same two functions.
@@ -65,10 +71,11 @@ class ResetRender:
     num_rerenders: int = 0
     sync_physics_seconds: float | None = None
     settle_renders: int = 0
+    first_reset_renders: int = 0
 
     def __post_init__(self):
-        if self.num_rerenders < 0 or self.settle_renders < 0:
-            raise ValueError(f"reset_render: num_rerenders and settle_renders must not be negative ({self})")
+        if self.num_rerenders < 0 or self.settle_renders < 0 or self.first_reset_renders < 0:
+            raise ValueError(f"reset_render: the render counts must not be negative ({self})")
         if self.sync_physics_seconds is not None and self.sync_physics_seconds <= 0:
             raise ValueError(f"reset_render.sync_physics_seconds must be positive or null, got {self.sync_physics_seconds}")
 
@@ -82,7 +89,8 @@ class ResetRender:
         sync = settings.get("sync_physics_seconds")
         return cls(num_rerenders=int(settings.get("num_rerenders") or 0),
                    sync_physics_seconds=None if sync is None else float(sync),
-                   settle_renders=int(settings.get("settle_renders") or 0))
+                   settle_renders=int(settings.get("settle_renders") or 0),
+                   first_reset_renders=int(settings.get("first_reset_renders") or 0))
 
     @classmethod
     def from_config(cls, generator_cfg: Mapping, task: Mapping) -> ResetRender:
@@ -90,12 +98,15 @@ class ResetRender:
         return cls.from_mapping({**dict(generator_cfg.get("reset_render") or {}), **dict(task.get("reset_render") or {})})
 
     def as_dict(self) -> dict:
-        return asdict(self)
+        """The settings as written into a chunk spec; ``first_reset_renders`` only when it is set (module docstring)."""
+        out = asdict(self)
+        if not self.first_reset_renders:
+            del out["first_reset_renders"]
+        return out
 
-    @property
-    def refreshes(self) -> bool:
-        """Whether ``refresh`` does anything (a physics call or settle renders after the reset)."""
-        return self.sync_physics_seconds is not None or self.settle_renders > 0
+    def refreshes(self, first: bool = False) -> bool:
+        """Whether ``refresh`` does anything after a reset (``first``: the first reset of the process)."""
+        return self.sync_physics_seconds is not None or self.settle_renders > 0 or (first and self.first_reset_renders > 0)
 
     def configure(self, env_cfg) -> dict:
         """Make the environment's own reset render at least ``num_rerenders`` times; never lowers what the config has.
@@ -123,17 +134,18 @@ class ResetRender:
         raise AttributeError(f"reset_render.num_rerenders = {self.num_rerenders}, but the environment config has neither "
                              f"{RERENDER_COUNT} nor {RERENDER_FLAG}")
 
-    def refresh(self, env) -> dict | None:
+    def refresh(self, env, first: bool = False) -> dict | None:
         """After a reset: the physics call (when set), then the cameras rendered and the observation computed again, once
-        plus ``settle_renders`` times. The new observation also replaces ``env.obs_buf`` (what the recorder and the frame
-        capture of a generation read). Returns it, or None when nothing is to be done."""
-        if not self.refreshes:
+        plus ``settle_renders`` times, and ``first_reset_renders`` more times after the ``first`` reset of the process. The
+        new observation also replaces ``env.obs_buf`` (what the recorder and the frame capture of a generation read).
+        Returns it, or None when nothing is to be done."""
+        if not self.refreshes(first):
             return None
         obs = None
         if self.sync_physics_seconds is not None:
             sync_physics(self.sync_physics_seconds)
             obs = render_observation(env)
-        for _ in range(self.settle_renders):
+        for _ in range(self.settle_renders + (self.first_reset_renders if first else 0)):
             obs = render_observation(env)
         env.obs_buf = obs
         return obs
