@@ -242,8 +242,11 @@ replaced by newly generated normal demonstrations, so every dataset keeps 1,000.
   d01 = mean absolute uint8 difference of frame 0 against frame 1, d12 = of frame 1 against frame 2; a demonstration is
   left out when d01 > 15 and d01 > 3 x d12 for any camera.
 - Replacements: `GENERATION=pool_isaac_twosize_topup` (12 successes, chunk seeds 31001..., otherwise the full pool's
-  settings and rule file), generated with `generator.reset_render.first_reset_renders` so that its own first attempt
-  renders more after the first reset; a top-up success that jumps is passed over all the same.
+  settings and rule file). The DexMimicGen top-ups are generated with `generator.reset_render.first_reset_renders`, which
+  adds renders inside the environment's own reset until the first attempt is reset; a top-up success that jumps is passed
+  over all the same. (A first version rendered from the runtime's callback after the first reset; at a SoftMimicGen
+  reset that raised "Cannot enter into task ... while another task ... is being executed", 2026-12-01, so a generation
+  renders only inside the environment's reset.)
 - Dataset: `make dataset ... OVERRIDES="size=1000 exclude_first_frame_jump.threshold=15
   exclude_first_frame_jump.ratio=3 refill_from=[pool_isaac_twosize_topup]"`; a replacement takes the index of the demonstration it replaces, the decision
   is taken on the stored frames so `image` and `image_highres` hold the same demonstrations, and

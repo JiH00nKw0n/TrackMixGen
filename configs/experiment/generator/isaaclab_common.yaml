@@ -67,13 +67,14 @@ replay:
 # done, the environment's own reset is trusted (SoftMimicGen's environments render at their reset: Rope and Towel frame 0
 # against frame 1 differ by 0.33 and 0.17 where the next pair differs by 0.36 and 0.24, measured 2026-11-30).
 #   num_rerenders: the environment's reset renders at least this many times (never lowers the environment's own value).
-#   sync_physics_seconds: null, or one PhysX call of that duration after the reset, then the cameras are rendered and
-#     the observation is computed again (the `replay` key of the same name does this for a written state).
-#   settle_renders: further render-and-read passes after the reset.
-#   first_reset_renders: render-and-read passes after the FIRST reset of a process only (the first observation of a freshly
-#     started simulator can be a picture that is not the reset scene: attempt 0 of a chunk process in the regenerated
-#     Microwave pools). 0 here; the top-up pools set it (docs/HIGHRES_RERENDER.md). Unset it is not written into a chunk
-#     spec, so chunks made before the key existed keep their identity.
+#   first_reset_renders: that many more renders inside the environment's reset until the first episode of the process is
+#     reset (the first observation of a freshly started simulator can be a picture that is not the reset scene: attempt 0
+#     of a chunk process in the regenerated Microwave pools). 0 here; the DexMimicGen top-up pools set it
+#     (docs/HIGHRES_RERENDER.md). Needs an environment with a render count (Isaac Lab 3.0). Unset it is not written into
+#     a chunk spec, so chunks made before the key existed keep their identity.
+#   sync_physics_seconds, settle_renders: EVALUATION and state replay only (a physics call, then render-and-read passes
+#     after the reset). A generation does not apply them: from inside the generator's event loop they do not return
+#     (measured 2026-11-30 and 2026-12-01).
 # A task may override keys with `task.reset_render`. Part of a chunk's identity when the chunk stores cameras (the
 # pictures differ); a chunk without cameras is the same chunk with or without it.
 reset_render:

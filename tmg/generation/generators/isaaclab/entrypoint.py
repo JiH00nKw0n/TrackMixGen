@@ -73,9 +73,13 @@ def wrap_setup_env_config(namespace: dict, spec: dict) -> None:
         print(f"[tmg] scene {scene.get('name')}: {'ranges applied ' + json.dumps(applied) if applied else 'official ranges kept'}", flush=True)
         added = add_lowdim_terms(env_cfg, spec["task"])       # low-dim object terms, recorded with the policy group
         print(f"[tmg] low-dim observation terms: {json.dumps(added) if added else 'none'}", flush=True)
-        rendered = ResetRender.from_mapping(spec["extra"].get("reset_render")).configure(env_cfg)
+        reset_render = ResetRender.from_mapping(spec["extra"].get("reset_render"))
+        rendered = reset_render.configure(env_cfg)
         if rendered:              # the first observation of an attempt shows its reset scene
             print(f"[tmg] reset render: {json.dumps(rendered)}", flush=True)
+        if reset_render.refreshes():    # a physics call or a render from inside the generator's event loop does not return
+            print(f"[tmg] reset render: sync_physics_seconds and settle_renders are for evaluation and state replay and are "
+                  f"NOT applied in a generation ({json.dumps(reset_render.as_dict())})", flush=True)
         sized = dict(spec["extra"].get("sized_images") or {})
         if sized:                 # the cameras at further image sizes, recorded in the same run
             added_cameras = add_sized_cameras(env_cfg, sized["cameras"], sized["stored_size"], sized["sizes"])

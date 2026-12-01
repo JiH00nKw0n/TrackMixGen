@@ -177,11 +177,12 @@ class IsaacLabRuntime:
                  frames: FrameCapture | None = None, reset_render: ResetRender | None = None):
         """``method``: built with the layout's end effectors (``build_method(..., arms=layout.eefs)``). ``held_rule``: the
         hold test of the chunk spec's ``scene_reading``; None makes no test (a carried object counts as held). ``frames``:
-        the camera frames this runtime stores itself (``frames.FrameCapture``; None: none). ``reset_render``: what is done
-        after every reset so that the first observation shows the reset scene (``ResetRender.refresh``; None: nothing)."""
+        the camera frames this runtime stores itself (``frames.FrameCapture``; None: none). ``reset_render``: the reset
+        render settings of the chunk; the entrypoint has written them into the environment config, and the runtime takes
+        ``first_reset_renders`` off again once the first attempt is reset (``ResetRender.lower_after_first_reset``)."""
         self.frames = frames if frames is not None else FrameCapture((), ())
         self.reset_render = reset_render if reset_render is not None else ResetRender()
-        self._attempts_begun = 0                      # resets of this process so far (the first one may render more)
+        self._attempts_begun = 0                      # attempts begun in this process (the first one's reset rendered more)
         self.method = method
         self.layout = layout
         self.held_rule = held_rule
@@ -418,9 +419,11 @@ class IsaacLabRuntime:
         self._carried, self._reads, self._mixes, self._scene_errors, self._not_mixed = {}, {}, {}, 0, False
         self.rec.begin_attempt()
         self.frames.begin()
-        first, self._attempts_begun = self._attempts_begun == 0, self._attempts_begun + 1
-        if self.reset_render.refreshes(first):                      # the first observation shows this attempt's reset scene
-            self.reset_render.refresh(self.environment(generator), first=first)
+        if self._attempts_begun == 0:              # the first attempt has been reset: its further renders are not needed again
+            lowered = self.reset_render.lower_after_first_reset(self.environment(generator).cfg) if self.reset_render.first_reset_renders else None
+            if lowered is not None:
+                print(f"[tmg] reset render: the first attempt is reset, the environment's reset renders {lowered} time(s) from now on", flush=True)
+        self._attempts_begun += 1
         self._seg_id = -1
         if self.method.mixer is not None:
             self.method.mixer.begin_attempt()              # a new attempt draws new randmix weights

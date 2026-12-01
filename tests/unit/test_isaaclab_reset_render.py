@@ -81,6 +81,50 @@ def test_configure_sets_the_flag_of_isaac_lab_2_and_does_nothing_unasked():
         ResetRender(1).configure(types.SimpleNamespace())
 
 
+def test_first_reset_renders_are_added_to_the_environments_count_and_taken_off_after_the_first_reset():
+    plain = ResetRender(num_rerenders=1)
+    assert "first_reset_renders" not in plain.as_dict()                 # a chunk made before the key existed: same identity
+    warm = ResetRender.from_mapping({"num_rerenders": 1, "first_reset_renders": 3})
+    assert warm.as_dict()["first_reset_renders"] == 3 and ResetRender.from_mapping(warm.as_dict()) == warm and not warm.refreshes()
+    arena = types.SimpleNamespace(num_rerenders_on_reset=0, rerender_on_reset=False)
+    assert warm.configure(arena) == {"num_rerenders_on_reset": 4}       # 1 at every reset, 3 more at the first
+    assert warm.lower_after_first_reset(arena) == 1 and arena.num_rerenders_on_reset == 1
+    pick_place = types.SimpleNamespace(num_rerenders_on_reset=0, rerender_on_reset=True)     # the flag counts as one render
+    assert warm.configure(pick_place) == {"num_rerenders_on_reset": 4} and warm.lower_after_first_reset(pick_place) == 1
+    assert plain.lower_after_first_reset(arena) is None and arena.num_rerenders_on_reset == 1
+    with pytest.raises(AttributeError, match="has only rerender_on_reset"):                  # Isaac Lab 2.x: one render or none
+        ResetRender(first_reset_renders=2).configure(types.SimpleNamespace(rerender_on_reset=True))
+    with pytest.raises(ValueError):
+        ResetRender(first_reset_renders=-1)
+
+
+def test_a_generation_renders_only_inside_the_environments_reset(torch, tmp_path, physx):
+    """The runtime makes no render or physics call of its own (from inside the generator's event loop they do not
+    return): it only takes the first reset's further renders off the environment's count, once."""
+    from tests.unit.test_isaaclab_runtime import FakeEnv, Method0, soft_layout
+    from tmg.generation.generators.isaaclab.runtime import SoftMimicGenRuntime
+
+    env = FakeEnv(torch)
+    env.cfg = types.SimpleNamespace(num_rerenders_on_reset=4)
+    env.obs_buf = {"policy": {"cam": frame(128, 7)}}
+    generator = types.SimpleNamespace(env=env)
+    runtime = SoftMimicGenRuntime(Method0(None), soft_layout(), tmp_path, frames=FrameCapture(["cam"], [FrameStream.sized([224, 224])]),
+                                  reset_render=ResetRender(num_rerenders=1, sync_physics_seconds=1e-6, settle_renders=2, first_reset_renders=3))
+    runtime.begin_attempt(generator, 0)
+    assert env.cfg.num_rerenders_on_reset == 1 and physx == []          # lowered once; no physics call, no render
+    runtime.frames.capture(env, 0)
+    runtime.end_attempt(generator, 0, {"success": True})
+    assert np.load(record_file(tmp_path, sized_images_format([224, 224]), 0))["cam"].shape == (1, 224, 224, 3)
+    runtime.begin_attempt(generator, 0)
+    assert env.cfg.num_rerenders_on_reset == 1                           # not lowered again
+    runtime.frames.capture(env, 0)
+    runtime.end_attempt(generator, 0, {"success": False})                # a failed attempt stores no frames
+    assert not record_file(tmp_path, sized_images_format([224, 224]), 1).exists()
+    plain = SoftMimicGenRuntime(Method0(None), soft_layout(), None)      # the default: no frames, nothing to lower
+    assert not plain.frames and plain.reset_render == ResetRender()
+
+
+
 # ---- ResetRender.refresh: after the reset ---------------------------------------------------------------------------------
 class RenderedEnv:
     """An environment whose observation is the number of renders made so far."""
@@ -139,8 +183,9 @@ def test_the_evaluation_hands_the_policy_the_refreshed_first_observation(physx, 
     policy = types.SimpleNamespace(reset=lambda seed, instruction: None, act=lambda obs: np.zeros(3))   # wrong width: ends the episode
     term = types.SimpleNamespace(func=lambda env: [False], params={})
     args = (env, term, policy, {"seed": 5}, {}, {})
-    rollout.run_episode(*args, horizon=3, seed=1, reset_render=ResetRender(sync_physics_seconds=1e-6))
-    assert seen == [{"camera_obs": {"cam": 1}}]
+    env.cfg = types.SimpleNamespace(num_rerenders_on_reset=3)
+    rollout.run_episode(*args, horizon=3, seed=1, reset_render=ResetRender(sync_physics_seconds=1e-6, first_reset_renders=2), first_reset=True)
+    assert seen == [{"camera_obs": {"cam": 1}}] and env.cfg.num_rerenders_on_reset == 1     # the first reset's renders taken off
     rollout.run_episode(*args, horizon=3, seed=1)                                 # default: the reset's own observation
     assert seen[1] is env.obs_buf
 
@@ -227,32 +272,6 @@ def test_the_chunk_spec_says_which_frames_each_runtime_stores():
     assert not frame_capture_of({"extra": {"sized_images": sized}}, stored=True, cameras=[], image_size=[128, 128])    # a pool without cameras
     assert reset_render_of({"extra": {}}) == ResetRender()
     assert reset_render_of({"extra": {"reset_render": {"num_rerenders": 1, "sync_physics_seconds": 1e-6, "settle_renders": 0}}}) == ResetRender(1, 1e-6)
-
-
-def test_the_soft_runtime_refreshes_after_the_reset_and_writes_the_further_size_of_a_success(torch, tmp_path, physx):
-    from tests.unit.test_isaaclab_runtime import FakeEnv, Method0, soft_layout
-    from tmg.generation.generators.isaaclab.runtime import SoftMimicGenRuntime
-
-    env = FakeEnv(torch)
-    rendered = RenderedEnv(physx)
-    env.sim, env.scene, env.observation_manager, env.physics_dt = rendered.sim, rendered.scene, rendered.observation_manager, rendered.physics_dt
-    env.obs_buf = {"policy": {"cam": frame(128, 1)}}
-    generator = types.SimpleNamespace(env=env)
-    runtime = SoftMimicGenRuntime(Method0(None), soft_layout(), tmp_path, frames=FrameCapture(["cam"], [FrameStream.sized([224, 224])]),
-                                  reset_render=ResetRender(sync_physics_seconds=1e-6))
-    runtime.begin_attempt(generator, 0)
-    assert physx[:2] == [("simulate", 1e-6, 0.0), "fetch"] and env.obs_buf == {"camera_obs": {"cam": 1}}   # the reset scene, rendered
-    env.obs_buf = {"policy": {"cam": frame(128, 7)}}
-    runtime.frames.capture(env, 0)
-    runtime.end_attempt(generator, 0, {"success": True})
-    assert np.load(record_file(tmp_path, sized_images_format([224, 224]), 0))["cam"].shape == (1, 224, 224, 3)
-    runtime.begin_attempt(generator, 0)
-    env.obs_buf = {"policy": {"cam": frame(128, 8)}}
-    runtime.frames.capture(env, 0)
-    runtime.end_attempt(generator, 0, {"success": False})                          # a failed attempt stores no frames
-    assert not record_file(tmp_path, sized_images_format([224, 224]), 1).exists()
-    plain = SoftMimicGenRuntime(Method0(None), soft_layout(), None)                # the default: no frames, no refresh
-    assert not plain.frames and plain.reset_render == ResetRender()
 
 
 @pytest.fixture
@@ -375,37 +394,6 @@ def test_a_guaranteed_chunk_that_died_short_of_its_successes_has_not_finished(tm
     assert gen.chunk_result(counted)["successes"] == 100
 
 
-# ---- the first reset of a process -----------------------------------------------------------------------------------------
-def test_first_reset_renders_run_after_the_first_reset_only_and_stay_out_of_older_chunk_specs(physx):
-    plain = ResetRender(num_rerenders=1)
-    assert "first_reset_renders" not in plain.as_dict()                 # a chunk made before the key existed: same identity
-    warm = ResetRender.from_mapping({"num_rerenders": 1, "first_reset_renders": 2})
-    assert warm.as_dict()["first_reset_renders"] == 2 and ResetRender.from_mapping(warm.as_dict()) == warm
-    assert warm.refreshes(first=True) and not warm.refreshes() and not plain.refreshes(first=True)
-    env = RenderedEnv(physx)
-    assert warm.refresh(env) is None and env.renders == 0               # a later reset: the environment's own render
-    assert warm.refresh(env, first=True) == {"camera_obs": {"cam": 2}} and env.renders == 2 and env.obs_buf == {"camera_obs": {"cam": 2}}
-    assert not any(isinstance(c, tuple) and c[0] == "simulate" for c in physx)        # no physics call
-    with pytest.raises(ValueError):
-        ResetRender(first_reset_renders=-1)
-
-
-def test_the_runtime_marks_only_its_first_attempt_as_the_first_reset(torch, tmp_path, physx):
-    from tests.unit.test_isaaclab_runtime import FakeEnv, Method0, soft_layout
-    from tmg.generation.generators.isaaclab.runtime import SoftMimicGenRuntime
-
-    env = FakeEnv(torch)
-    rendered = RenderedEnv(physx)
-    env.sim, env.scene, env.observation_manager, env.physics_dt = rendered.sim, rendered.scene, rendered.observation_manager, rendered.physics_dt
-    generator = types.SimpleNamespace(env=env)
-    runtime = SoftMimicGenRuntime(Method0(None), soft_layout(), tmp_path, reset_render=ResetRender(first_reset_renders=3))
-    runtime.begin_attempt(generator, 0)
-    assert rendered.renders == 3
-    runtime.end_attempt(generator, 0, {"success": False})
-    runtime.begin_attempt(generator, 0)
-    assert rendered.renders == 3                                         # the second attempt renders nothing more
-
-
 # ---- tmg dataset: demonstrations whose first frame jumps are replaced ---------------------------------------------------------
 def test_the_first_frame_jump_rule_needs_both_the_threshold_and_the_ratio():
     from tmg.data.dataset import FirstFrameJump
@@ -501,12 +489,10 @@ def test_the_topup_generation_is_the_twosize_pool_with_other_seeds(tmp_path, mon
     assert plain["exclude_first_frame_jump"] == {"threshold": None, "ratio": None} and plain["refill_from"] == []
 
 
-def test_a_topup_chunk_sets_the_first_reset_renders_for_both_generators(tmp_path, monkeypatch):
+def test_a_topup_chunk_carries_the_first_reset_renders(tmp_path, monkeypatch):
     more = "generator.reset_render.first_reset_renders=3"
-    monkeypatch.setenv("TMG_DATA_ROOT", str(tmp_path))
-    cfg = resolved(compose("generate", ["generator=softmimicgen", "task=rope", "scene=ours", "method=none", "generation=pool_isaac_twosize_topup", more]))
-    soft = make_generator(cfg).prepare_chunk(plan_chunks(12, 12, 31000)[0], tmp_path / "soft")
-    assert soft.extra["reset_render"] == {"num_rerenders": 0, "sync_physics_seconds": None, "settle_renders": 0, "first_reset_renders": 3}
-    assert soft.chunk == {"index": 0, "seed": 31001, "attempts": 12}
     dex = dex_spec(tmp_path, monkeypatch, "pool_isaac_twosize_topup", more)
     assert dex.extra["reset_render"] == {"num_rerenders": 1, "sync_physics_seconds": None, "settle_renders": 0, "first_reset_renders": 3}
+    cfg = resolved(compose("generate", ["generator=softmimicgen", "task=rope", "scene=ours", "method=none", "generation=pool_isaac_twosize_topup"]))
+    soft = make_generator(cfg).prepare_chunk(plan_chunks(12, 12, 31000)[0], tmp_path / "soft")
+    assert "reset_render" not in soft.extra and soft.chunk["seed"] == 31001          # SoftMimicGen renders at its own reset

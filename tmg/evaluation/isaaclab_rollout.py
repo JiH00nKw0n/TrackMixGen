@@ -241,13 +241,16 @@ def run_episode(env, success_term, policy: PolicyClient, reset: Scene, task: dic
                 reset_render: ResetRender | None = None, first_reset: bool = False) -> dict:
     """Play one seed-fixed scene; returns ``{"success", "steps", "error", "initial"}``. ``reset_render``: what is done after
     the reset so that the first observation shows the reset scene (``ResetRender.refresh``; None: nothing); ``first_reset``:
-    this is the first reset of the process (``reset_render.first_reset_renders``)."""
+    this is the first reset of the process (its ``reset_render.first_reset_renders`` are taken off the environment's count)."""
     import torch
 
     try:
         seed_all(int(reset["seed"]), env)
         obs_dict, _ = env.reset()
-        obs_dict = (reset_render.refresh(env, first=first_reset) if reset_render is not None else None) or obs_dict
+        if reset_render is not None:
+            if first_reset:              # the further renders of the first reset are not needed again
+                reset_render.lower_after_first_reset(env.cfg)
+            obs_dict = reset_render.refresh(env) or obs_dict
         reset_success_term(success_term, [0])        # class-based terms keep per-environment progress state
         initial = initial_placement(env)
         policy.reset(seed, task.get("instruction"))
