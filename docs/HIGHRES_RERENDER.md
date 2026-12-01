@@ -244,7 +244,7 @@ replaced by newly generated normal demonstrations, so every dataset keeps 1,000.
 - Replacements: `GENERATION=pool_isaac_twosize_topup` (12 successes, chunk seeds 31001..., otherwise the full pool's
   settings and rule file), generated with `generator.reset_render.first_reset_renders` so that its own first attempt
   renders more after the first reset; a top-up success that jumps is passed over all the same.
-- Dataset: `make dataset ... OVERRIDES="size=1000 exclude_first_frame_jump={threshold:15,ratio:3}
-  refill_from=[pool_isaac_twosize_topup]"`; a replacement takes the index of the demonstration it replaces, the decision
+- Dataset: `make dataset ... OVERRIDES="size=1000 exclude_first_frame_jump.threshold=15
+  exclude_first_frame_jump.ratio=3 refill_from=[pool_isaac_twosize_topup]"`; a replacement takes the index of the demonstration it replaces, the decision
   is taken on the stored frames so `image` and `image_highres` hold the same demonstrations, and
   `<stem>.REPLACEMENTS.json` lists what was replaced by what with both measurements.

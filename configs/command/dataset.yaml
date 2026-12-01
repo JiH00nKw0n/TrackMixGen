@@ -21,12 +21,13 @@ overrides: []
 size: 1000                        # successful demonstrations to select, uniformly without replacement
 seed: 0                           # selection seed
 overwrite: false                  # rebuild an existing file
-# Demonstrations whose FIRST stored frame does not show their own first scene (tmg/data/dataset.py FirstFrameJump): null, or
-# {threshold, ratio}: per camera, d01 = mean absolute difference of frame 0 against frame 1 and d12 = of frame 1 against 2
+# Demonstrations whose FIRST stored frame does not show their own first scene (tmg/data/dataset.py FirstFrameJump); no rule
+# while threshold is null. With threshold and ratio set (exclude_first_frame_jump.threshold=15
+# exclude_first_frame_jump.ratio=3): per camera, d01 = mean absolute difference of frame 0 against frame 1 and d12 = of frame 1 against 2
 # (uint8, the pool's stored frames); a demonstration is left out when d01 > threshold and d01 > ratio * d12 for any camera.
 # Each one is replaced, at its own index, by the next success of the `refill_from` pools that does not jump: generation
 # names of further finished pools made with the same generator, task, scene, selection and method (folders next to this
 # pool). The decision is taken on the stored frames, so the datasets of every observation hold the same demonstrations;
 # what was replaced by what is written to <stem>.REPLACEMENTS.json and into the DATASET.json.
-exclude_first_frame_jump: null
+exclude_first_frame_jump: {threshold: null, ratio: null}
 refill_from: []

@@ -222,9 +222,15 @@ class FirstFrameJump:
 
     @classmethod
     def from_mapping(cls, settings: Mapping | None) -> FirstFrameJump | None:
-        """From ``exclude_first_frame_jump`` of the dataset command (None: no rule)."""
-        if not settings:
+        """From ``exclude_first_frame_jump`` of the dataset command; no rule (None) while its ``threshold`` is null.
+
+        Raises:
+            ValueError: a threshold without a ratio.
+        """
+        if not settings or settings.get("threshold") is None:
             return None
+        if settings.get("ratio") is None:
+            raise ValueError("exclude_first_frame_jump.threshold is set, so exclude_first_frame_jump.ratio must be too")
         return cls(threshold=float(settings["threshold"]), ratio=float(settings["ratio"]))
 
     @staticmethod

@@ -412,6 +412,9 @@ def test_the_first_frame_jump_rule_needs_both_the_threshold_and_the_ratio():
 
     rule = FirstFrameJump.from_mapping({"threshold": 15, "ratio": 3})
     assert FirstFrameJump.from_mapping(None) is None and rule == FirstFrameJump(15.0, 3.0)
+    assert FirstFrameJump.from_mapping({"threshold": None, "ratio": None}) is None          # the command's default: no rule
+    with pytest.raises(ValueError, match="ratio must be too"):
+        FirstFrameJump.from_mapping({"threshold": 15, "ratio": None})
     frames = np.zeros((4, 2, 2, 3), np.uint8)
     frames[0] = 40
     frames[2] = 5
@@ -491,11 +494,11 @@ def test_the_topup_generation_is_the_twosize_pool_with_other_seeds(tmp_path, mon
     top = resolved(compose("generate", [*args, "generation=pool_isaac_twosize_topup"]))
     assert top["generation"]["protocol"] == full["generation"]["protocol"]
     assert (top["generation"]["attempts"], top["generation"]["chunk"], top["generation"]["seed_offset"]) == (12, 12, 31000)
-    ds = resolved(compose("dataset", [*args, "generation=pool_isaac_twosize", "exclude_first_frame_jump={threshold: 15, ratio: 3}",
+    ds = resolved(compose("dataset", [*args, "generation=pool_isaac_twosize", "exclude_first_frame_jump.threshold=15", "exclude_first_frame_jump.ratio=3",
                                       "refill_from=[pool_isaac_twosize_topup]"]))
     assert ds["exclude_first_frame_jump"] == {"threshold": 15, "ratio": 3} and ds["refill_from"] == ["pool_isaac_twosize_topup"]
     plain = resolved(compose("dataset", [*args, "generation=pool_isaac_twosize"]))
-    assert plain["exclude_first_frame_jump"] is None and plain["refill_from"] == []
+    assert plain["exclude_first_frame_jump"] == {"threshold": None, "ratio": None} and plain["refill_from"] == []
 
 
 def test_a_topup_chunk_sets_the_first_reset_renders_for_both_generators(tmp_path, monkeypatch):
