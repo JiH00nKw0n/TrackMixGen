@@ -1,0 +1,17 @@
+defaults:
+  - pool_isaac_twosize
+  - _self_
+# `pool_isaac_twosize` for an Isaac Lab-Arena task whose kitchen scene comes from LightWheel's DEV endpoint
+# (LW_API_ENDPOINT=https://api-dev.lightwheel.net, given to the containers by the caller: Makefile DOCKER_EXTRA). User
+# decision 2026-12-02 for Bottle Door: the production API (api.lightwheel.net) answered 504 from 2026-12-01 on, and the
+# floorplan `robocasa-robocasakitchen-1-2` the dev endpoint serves places the toaster and the knife block on the counter
+# the other way round than the scene production served until 2026-11-30 (same kitchen, refrigerator and physics; the
+# pictures differ by 8 in mean absolute difference, measured 2026-12-01/02). So the official and the SkillMix Bottle Door
+# pools are both generated anew here, in folders of their own, and every dataset, policy and evaluation of this
+# generation sees one background. The pools made with the production scene stay under `pool_isaac_twosize`.
+# `asset_source` is a record only (it changes nothing in the generation); the version marker and md5 of the scene file
+# used are written next to the pools and datasets (ASSETS.json).
+name: pool_isaac_twosize_devapi
+asset_source:
+  lightwheel_endpoint: https://api-dev.lightwheel.net
+  floorplan: robocasa-robocasakitchen-1-2
