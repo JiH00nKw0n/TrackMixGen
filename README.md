@@ -11,7 +11,7 @@ baseline runs end to end on one GPU machine with `scripts/run_isaaclab_baseline.
 The MimicGen baseline (seven tasks, Diffusion Policy and BC-RNN on images) runs with `scripts/run_mimicgen_baseline.sh`, and
 `docs/MIMICGEN_BASELINE_RUNBOOK.md` is its hand-off guide (Korean).
 Pipeline: source demonstrations, generation pools, SkillMix rule files, datasets, policies (BC-RNN, Diffusion
-Policy, π0 through LeRobot 0.6.1), fixed-scene evaluation through a policy server. Every command composes one
+Policy, π0 and π0.5 through LeRobot 0.6.1), fixed-scene evaluation through a policy server. Every command composes one
 config and writes one output folder with the resolved config and a provenance record.
 
 This document is written to the rules of ASD-STE100 (Simplified Technical English). Four documents describe the
@@ -30,13 +30,13 @@ logic, its inputs and its outputs.
 |---|---|
 | `tmg/cli.py` | Command line entry point. `tmg <stage> key=value ...` composes the config of the stage and runs it. `tmg show <stage> ...` prints the composed config. |
 | `tmg/config/` | Hydra composition. `compose(stage, overrides)` reads `configs/command/<stage>.yaml` and the groups it names from the `machine` and `experiment` layers, then resolves every interpolation. |
-| `tmg/core/records.py` | The attempt recorder. For each attempt it writes one `attempt_%06d.npz` with the target poses, the measured poses, the commands before and after noise, the segment ids and the follower state of every step, and 1 line in `attempts.jsonl`. |
+| `tmg/core/records.py` | The attempt recorder. For each attempt it writes one `attempt_%06d.npz` with the target poses, the measured poses, the commands before and after noise, the segment ids and the path-follower columns (kept for the format, empty since path following was removed) of every step, and 1 line in `attempts.jsonl`. |
 | `tmg/core/chunks.py` | Chunk planning. A pool of N attempts is split into chunks of at most `chunk` attempts, each with its own seed, so that a pool can be resumed chunk by chunk. |
 | `tmg/core/poses.py`, `actions.py`, `workers.py`, `provenance.py` | Pose arithmetic, action column grouping by joint name prefix, worker count selection, and the `provenance.json` writer (code revision, package versions, image, host). |
 | `tmg/generation/base.py` | `SyntheticDataGenerator`, the abstract class every generator adapter implements. It defines `fetch_sources`, `prepare_chunk`, `chunk_result` and `demo_layout`, builds the chunk spec (`_spec`), and gives a default `chunk_command` that runs the adapter's `entrypoint_module`. |
 | `tmg/generation/runner.py` | `run_pool`. It plans the chunks, skips the finished ones, runs the others in parallel processes, validates each result, and writes `DONE.json`. |
 | `tmg/generation/verify.py` | `verify_baseline`. It runs one MimicGen chunk two times with the same `mg_config.json`. The first run has no grafts. The second run has the grafts and `method=none`. Then it compares the outputs byte for byte. This shows that the grafts change nothing when the method is off. It does not show that our generation settings are equal to the settings of the authors. |
-| `tmg/generation/execution.py` | `TrajectoryExecution`. This is the step-by-step bookkeeping that is the same for every generator. It applies the path follower, counts the random draws, keeps the labels before noise and feeds the recorder. |
+| `tmg/generation/execution.py` | `TrajectoryExecution`. This is the step-by-step bookkeeping of the MimicGen adapter. It keeps the segment table and the action labels (executed or before noise) and feeds the recorder. `SegmentTable` is also used by the CP-Gen runtime. |
 | `tmg/generation/method/` | SkillMix. `skillmix.py` is the source mixer and reads the rule file. `success_model.py` computes the per-source features and the rows of the fit. `grippers.py` finds the gripper events. `interfaces.py` defines the `SegmentMixer` and `Method` protocols and `build_method(cfg)`. |
 | `tmg/generation/simulators/` | Scene handling. `scenes.py` reads a generator's scene files (`configs/experiment/generator/<generator>/scene/`) and their inheritance chain for every generator. `robosuite.py` validates the placement bounds and registers an environment class with the configured bounds and reach constraint. |
 | `tmg/generation/generators/` | One folder per generator adapter (`mimicgen/`, `cpgen/`, `isaaclab/` for SoftMimicGen, `autodata/` for DexMimicGen). In each, `runtime.py` holds the callbacks the grafted code calls, `adapter.py` builds the chunk config, `entrypoint.py` is the chunk process and `sources.py` downloads and prepares the source demonstrations. Code the adapters share sits next to the folders: `robosuite_base.py` (the robosuite adapter base), `_sources.py` (download, md5, manifest), `_shared.py` (record summary, record-error file), `_entry.py` (chunk process start-up). `tmg/generation/graft.py` edits an official function's syntax tree. |
@@ -45,9 +45,9 @@ logic, its inputs and its outputs.
 | `tests/unit/` | Unit tests that run without a simulator. |
 | `Makefile` | The commands of section 3. Each target runs inside the docker image. |
 
-The two method hooks are the only places where the method changes the generator. The mixer changes the source
-segment of a subtask before the generator moves it to the current scene. The follower chooses the command of
-each control step while the trajectory of a subtask executes. When both hooks are off, the inserted calls draw no
+The method hook is the only place where the method changes the generator. The mixer changes the source
+segment of a subtask before the generator moves it to the current scene. (The second hook, the path follower, was
+removed on 2026-11-22.) When the method is off, the inserted calls draw no
 random numbers. For MimicGen, `make verify-baseline` (section 3.4) shows that the run is then identical, byte for byte,
 to a run of the same generator config without the grafts. CP-Gen and the Isaac Lab generators do not give the same
 result from run to run on the GPU, so this check does not apply to them.
@@ -81,14 +81,14 @@ tmg generate generator=mimicgen task=square scene=ours selection=ours method=ski
 | Group | Files | Meaning |
 |---|---|---|
 | `paths` | `local` | The data root. `TMG_DATA_ROOT` overrides it. Inside the images it is `/data`. |
-| `cluster` | `local`, `isaac`, `a100`, `ada` | Container runtime, worker count, data root of one machine. `ada` is the single-GPU hand-off machine of the Isaac Lab baseline (`docs/ISAACLAB_BASELINE_RUNBOOK.md`). |
-| `generator` | `mimicgen` | The generator adapter, its pinned commit, and the source hashes of the grafted functions. |
+| `cluster` | `local`, `isaac`, `a100`, `ada`, `aws`, `pod`, `kakao` | Container runtime, worker count, data root of one machine. `ada` is the single-GPU hand-off machine of the Isaac Lab baseline (`docs/ISAACLAB_BASELINE_RUNBOOK.md`), `aws` an AWS instance with four T4 GPUs, `pod` native Python environments inside a GPU Pod, `kakao` the Kakao Cloud B200 pods (native environments, EGL). |
+| `generator` | `mimicgen`, `softmimicgen`, `dexmimicgen`, `cpgen` | The generator adapter, its pinned commit, and the source hashes of the grafted functions. |
 | `task` | MimicGen: `square`, `coffee`, `threading`, `stack_three`, `hammer_cleanup`, `mug_cleanup`, `three_piece_assembly`. SoftMimicGen: `rope`, `towel`, `jenga`. DexMimicGen: `pick_place`, `microwave`, `bottle_door`. CP-Gen: `coffee`, `threading`, `three_piece_assembly`, `hammer_cleanup`, `mug_cleanup` | The task of the chosen generator. |
-| `scene` | `official_d1`, `ours` | Object placement. `official_d1` runs the generator's own distribution unchanged and lists its ranges. `ours` keeps each D1 centre, doubles the x and y widths, clips to 0.35 m of the table centre, pulls back where the 2026-10-26 scene check found robot contacts, and redraws until every object is within 0.85 m of the robot base. |
-| `method` | `none`, `skillmix` | `none` runs the official generator unchanged. `skillmix` blends the source demonstrations of every subtask with the softmax weights of the task's fitted rule file (`tmg/generation/method/README.md`). A generator may override a few values through `method_overrides` in its own file. |
-| `generation` | `pool_robosuite_image`, `pool_robosuite_lowdim`, `pool_isaac`, `pool_unmix`, `imported_official`, and small configs under `test/` (`test/pilot20`, `test/pilot20_images`, `test/pilot50`, `test/pool_robosuite_lowdim_onesrc`) | The attempt count, the chunk size, the seed offset and the generator protocol (noise, interpolation steps, whether cameras are rendered). `pool_robosuite_image` stores images, `pool_robosuite_lowdim` is the same pool without them. `pool_isaac` is the Isaac Lab pool (1,000 successes in 4 chunks). The Isaac Lab generators keep the official source selection, action noise and interpolation steps. From the protocol block they read only `guarantee` (true here, so the count is a count of successes, which is not the official setting of Microwave and Bottle Door) and, for DexMimicGen, `camera_names`. The adapters also apply the scene ranges, add the low-dim observation terms, prepare and reset the Arena success term, and run Pick Place in our camera environment when cameras are stored (`docs/GENERATORS.md` section 2.1). `pool_unmix` is the 2,000-attempt pool of the SkillMix fit (control and, under the name `pool_randmix`, randmix), `imported_official` the name under which an official dataset is imported. The pool folder is named after the config's `name` (the `test/` folder is not part of the path). |
+| `scene` | `official_d1`, `ours` (MimicGen; the other generators name their official scenes `official_d0`, `official_wide` or `official`) | Object placement. `official_d1` runs the generator's own distribution unchanged and lists its ranges. `ours` keeps each D1 centre, doubles the x and y widths, clips to 0.35 m of the table centre, pulls back where the 2026-10-26 scene check found robot contacts, and redraws until every object is within 0.85 m of the robot base. Hammer Cleanup, Mug Cleanup, Threading and Three Piece Assembly were narrowed again on 2026-11-04, about halfway towards D1 (the scene file gives the values). |
+| `method` | `none`, `skillmix`, `skillmix_sample` | `none` runs the official generator unchanged. `skillmix` blends the source demonstrations of every subtask with the softmax weights of the task's fitted rule file (`tmg/generation/method/README.md`). `skillmix_sample` is `skillmix` with the single source of a subtask drawn at random when the fit gives no blend (`mixing.single_source: sample`). A generator may override a few values through `method_overrides` in its own file. |
+| `generation` | `pool_robosuite_image`, `pool_robosuite_lowdim`, `pool_isaac`, `pool_unmix`, `pool_robosuite_image_xml`, `imported_official`, `hub`, `hub_baseline`, `hub_highres`, `hub_baseline_highres`, and small configs under `test/` (`test/pilot20`, `test/pilot20_images`, `test/pilot50`, `test/smoke200`, `test/pool_robosuite_lowdim_onesrc`) | The attempt count, the chunk size, the seed offset and the generator protocol (noise, interpolation steps, whether cameras are rendered). `pool_robosuite_image` stores images, `pool_robosuite_lowdim` is the same pool without them. `pool_isaac` is the Isaac Lab pool (1,000 successes in 4 chunks). The Isaac Lab generators keep the official source selection, action noise and interpolation steps. From the protocol block they read only `guarantee` (true here, so the count is a count of successes, which is not the official setting of Microwave and Bottle Door) and, for DexMimicGen, `camera_names`. The adapters also apply the scene ranges, add the low-dim observation terms, prepare and reset the Arena success term, and run Pick Place in our camera environment when cameras are stored (`docs/GENERATORS.md` section 2.1). `pool_unmix` is the 2,000-attempt pool of the SkillMix fit (control and, under the name `pool_randmix`, randmix), `imported_official` the name under which an official dataset is imported. `pool_robosuite_image_xml` is `pool_robosuite_image` under its own folder for the CP-Gen pools made again with each demo's scene XML kept (`model_file`). `hub` and `hub_baseline` are no pools: they name published datasets that `make dataset` downloads (section 3.10); `hub_highres` and `hub_baseline_highres` are their 224x224 copies (section 3.11). The pool folder is named after the config's `name` (the `test/` folder is not part of the path). |
 | `observation` | `image`, `image_highres`, `low_dim` | What the policy sees. `image`: the task's cameras (84x84) and the robot state, the paper setting. `image_highres`: the same at 224x224, π0.5's input size (datasets made by `make rerender`, `docs/HIGHRES_RERENDER.md`). `low_dim`: the robot state and the task's object state (`task.object_state`, no images), for method exploration. The name selects the dataset variant; its `kind` (`image` or `low_dim`) selects the policy's `by_observation` values and the training batch size. |
-| `policy` | `bc_rnn`, `diffusion_policy`, `pi0` | Model values, with one override block per observation (`by_observation`). `pi0` has no low-dim form. |
+| `policy` | `bc_rnn`, `diffusion_policy`, `pi0`, `pi05` | Model values, with one override block per observation (`by_observation`). `pi0` and `pi05` have no low-dim form. |
 | `training` | `default` | Batch size and update budget per policy and observation, epoch length, checkpoint interval, gradient clip, selection rule. |
 | `evaluation` | `default` | Fixed scene counts (validation 25, test 300 per training seed), the training seeds 202601, 202602, 202603, the scene seed 202600 (robosuite: stored states. Isaac Lab: per-scene reset seeds), the policy server address. |
 
@@ -278,8 +278,16 @@ make train   $C POLICY=bc_rnn SEED=202601
 ```
 
 The driver does the same for every task without generating: `GENERATION=hub SELECTION=ours METHOD=skillmix
-scripts/run_mimicgen_baseline.sh`. Evaluate with the renderer the published images were made with (`RENDER`; see the rendering note in
-`docs/MIMICGEN_BASELINE_RUNBOOK.md`): a policy trained on EGL images is evaluated with EGL.
+scripts/run_mimicgen_baseline.sh`.
+
+The MimicGen official (baseline) datasets are published the same way (`Mayfull/Mimicgen-official`, named
+`Mayfull/Mimicgen-baseline` until 2026-11-30; a copy of `Ever2after/mimicgen-baseline-image-n1000`). Use
+`GENERATION=hub_baseline` with `SELECTION=official METHOD=none` (`configs/experiment/generation/hub_baseline.yaml`).
+
+Evaluate with the renderer the published images were made with (see the rendering note in
+`docs/MIMICGEN_BASELINE_RUNBOOK.md`): a policy trained on EGL images is evaluated with EGL, the only renderer of main. The
+official datasets are EGL renders too, although their pools are older than the EGL switch of this repository (pixel check
+on the A100, 2026-11-27).
 
 ### 3.11 Train π0.5 on 224x224 images
 

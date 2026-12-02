@@ -1,4 +1,4 @@
-"""TrackMixGen: synthetic demonstration generators with the TrackMix method, datasets, policies and evaluation.
+"""TrackMixGen: synthetic demonstration generators with the SkillMix method, datasets, policies and evaluation.
 
 Where to read: ``README.md`` at the repository root explains the code structure and how to run an experiment;
 ``tmg/README.md`` describes this package folder by folder and module by module; ``configs/README.md`` describes

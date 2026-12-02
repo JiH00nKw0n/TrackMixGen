@@ -14,6 +14,7 @@ import time
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
+NVIDIA_EGL_VENDOR = "/usr/share/glvnd/egl_vendor.d/10_nvidia.json"   # the host driver's EGL vendor file (libglvnd)
 
 
 def runtime_environment(image: str, data_root: str) -> tuple[Path, dict[str, str]]:
@@ -44,13 +45,11 @@ def runtime_environment(image: str, data_root: str) -> tuple[Path, dict[str, str
                 value += ":" + env[key]
             env[key] = value
     if image in {"robosuite", "cpgen"}:
-        # kakao (2026-11-26): MuJoCo offscreen rendering through libglvnd from the sysgl conda env; NVIDIA's EGL vendor
-        # of the host driver (render egl) or Mesa's (render mesa); checkouts of the image under <root>/src/<image>
+        # kakao (2026-11-26): MuJoCo offscreen rendering through libglvnd from the sysgl conda env with NVIDIA's EGL vendor
+        # of the host driver (EGL only, as in the containers); checkouts of the image under <root>/src/<image>
         sysgl = root / "envs/sysgl"
         env["LD_LIBRARY_PATH"] = f"{sysgl / 'lib'}" + (":" + env["LD_LIBRARY_PATH"] if env.get("LD_LIBRARY_PATH") else "")
-        mesa = env.get("TMG_RENDER") == "mesa"
-        env["__EGL_VENDOR_LIBRARY_FILENAMES"] = (str(sysgl / "share/glvnd/egl_vendor.d/50_mesa.json") if mesa
-                                                 else "/usr/share/glvnd/egl_vendor.d/10_nvidia.json")
+        env["__EGL_VENDOR_LIBRARY_FILENAMES"] = NVIDIA_EGL_VENDOR
         env["MUJOCO_GL"] = env["PYOPENGL_PLATFORM"] = "egl"
         env["TMG_MIMICGEN_SRC"] = str(root / "src" / image / "mimicgen")
         if image == "cpgen":
@@ -73,11 +72,23 @@ def process_identity(pid: int):
         return None
 
 
+def server_records(data_root: str, host: str | None = None) -> Path:
+    """The folder of this host's server records: ``<data root>/native_servers/<host name>``.
+
+    A record names a process by its PID and start ticks, which mean something only on the host that started it, and a
+    server name is its port (``tmg-serve-<port>``). On a data root shared by several hosts (Kakao: one GPFS for both GPU
+    nodes) one folder for all hosts let the second host's ``serve-start`` on the same port overwrite the first host's
+    record; the first host's ``serve-stop`` then found a PID that was not its own and left its servers running
+    (2026-12-01: six π0.5 servers stayed on each of two GPUs and the next trainings there ran out of memory).
+    """
+    return Path(data_root).resolve() / "native_servers" / (host or socket.gethostname())
+
+
 def server(args):
-    """Start or stop the exact process recorded for this server name, under a file lock."""
+    """Start or stop the exact process recorded for this server name on this host, under a file lock."""
     if not re.fullmatch(r"[A-Za-z0-9_.-]+", args.name):
         raise ValueError("unsafe server name")
-    folder = Path(args.data_root).resolve() / "native_servers"
+    folder = server_records(args.data_root)
     folder.mkdir(parents=True, exist_ok=True)
     record = folder / f"{args.name}.json"
     with (folder / f"{args.name}.lock").open("a") as lock:

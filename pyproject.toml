@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "tmg"
 version = "0.1.0"
-description = "TrackMixGen: path following and demonstration mixing on top of MimicGen-style synthetic demonstration generators"
+description = "TrackMixGen: SkillMix demonstration mixing on top of MimicGen-style synthetic demonstration generators"
 readme = "README.md"
 requires-python = ">=3.10"
 license = {text = "MIT"}

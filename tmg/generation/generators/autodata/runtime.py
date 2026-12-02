@@ -1,5 +1,5 @@
 """The ``_tmg`` callbacks for AutoData's generator (the DexMimicGen stack): the Isaac Lab runtime re-targeted at AutoData's
-anchors, plus source mixing and the shared-path tracking loop on AutoData's classes.
+anchors, plus source mixing on AutoData's classes.
 
 AutoData (``autodata_core``) keeps the algorithm of Isaac Lab Mimic but not its code, so the grafts land elsewhere:
 

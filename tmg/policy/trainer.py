@@ -2,7 +2,8 @@
 
 What the loop does, in order:
 
-1. Load the dataset into memory (``tmg.data.loader``), build the policy from the ``policy`` config and the
+1. Load the dataset into memory (``tmg.data.loader``; the image chunks are decompressed on ``training.num_threads``
+   threads), build the policy from the ``policy`` config and the
    dataset features (``tmg.policy.lerobot_policies``), and derive the delta indices for temporal stacking
    from the policy config, so the batches always match the model.
 2. Prepare batches through the policy family's ``PolicyIO`` (``tmg.policy.io``): our normalizer with this
@@ -59,7 +60,8 @@ from tmg.data.loader import FrameDataset, TrajectoryStore, collate, compute_stat
 from tmg.policy import rotation
 from tmg.policy.ema import EMA
 from tmg.policy.io import PolicyIO, make_io, uses_pipeline
-from tmg.policy.lerobot_policies import build_optimizer, build_policy, image_resize, normalization_modes, task_policy_overrides
+from tmg.policy.lerobot_policies import (build_optimizer, build_policy, build_scheduler, image_resize, normalization_modes,
+                                         task_policy_overrides)
 from tmg.policy.normalize import exceeds_unit_range, global_min_max
 
 
@@ -201,13 +203,18 @@ def _setup(cfg) -> TrainSetup:
     device = str(plain.get("device", "cuda"))
     if device.startswith("cuda") and not torch.cuda.is_available():
         raise RuntimeError("device=cuda but no GPU is visible")
-    torch.set_num_threads(int(training.get("num_threads", 8)))
+    num_threads = int(training.get("num_threads", 8))
+    torch.set_num_threads(num_threads)
     seed_all(int(plain["seed"]))
 
     # the kind of observation (image | low_dim), not its name: every image observation (image, image_highres) shares the
     # policies' image values and budget; the name only files the dataset and the run
     observation = str(plain["observation"]["kind"])
-    store = TrajectoryStore.load(Path(plain["dataset"]["path"]), action_key=str(training.get("action_key", "actions")))
+    t0 = time.time()
+    store = TrajectoryStore.load(Path(plain["dataset"]["path"]), action_key=str(training.get("action_key", "actions")),
+                                 workers=num_threads)
+    print(f"[tmg] dataset in memory: {store.num_demos} demos / {store.num_frames} frames, {store.nbytes / 2**30:.1f} GiB, "
+          f"{time.time() - t0:.0f} s ({num_threads} threads)", flush=True)
     # absolute pose actions (CP-Gen): the authors' 6D rotation, normalized only in the position (tmg.policy.rotation)
     action_rotation = rotation.check(str((plain.get("generator") or {}).get("action_rotation") or rotation.AXIS_ANGLE))
     if action_rotation == rotation.ROTATION_6D:
@@ -253,8 +260,7 @@ def _setup(cfg) -> TrainSetup:
                            task=str(plain["task"].get("instruction")) if plain["task"].get("instruction") else None)
     batch_size, updates = policy_budget(training, str(policy_cfg["name"]), observation, plain.get("updates"))
     optimizer = build_optimizer(str(policy_cfg["name"]), config, policy)
-    scheduler_preset = config.get_scheduler_preset()
-    scheduler = scheduler_preset.build(optimizer, updates) if scheduler_preset is not None else None
+    scheduler = build_scheduler(policy_cfg, config, optimizer, updates)
     ema = EMA(policy) if policy_cfg.get("ema", False) else None
     clip = float(policy_setting(training, str(policy_cfg["name"]), "grad_clip_norm", 0) or 0)
     per_epoch = int(training["updates_per_epoch"])

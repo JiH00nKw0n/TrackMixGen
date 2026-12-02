@@ -20,8 +20,7 @@ That function runs after the script's imports and before its ``main()``:
    is set from ``generation.protocol.guarantee`` (true: ``--generation_num_trials`` counts successes, the official value;
    false: it counts attempts, for the test pilots and the SkillMix fit pools) and the overrides are logged;
 3. installs the grafts (:func:`install_runtime`): the ``install_from_spec`` of ``spec["extra"]["runtime_module"]`` (AutoData's
-   runtime for DexMimicGen) or, when the spec names none, of ``isaaclab.runtime``; both also install the shared-path
-   ``generate`` when tracking is on.
+   runtime for DexMimicGen) or, when the spec names none, of ``isaaclab.runtime``.
 
 The official script file is never modified; only the in-memory copy run by this process is.
 """

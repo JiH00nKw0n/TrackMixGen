@@ -6,8 +6,8 @@
 - ``diffusion_policy``: LeRobot's ``DiffusionPolicy`` with the official image U-Net values written into
   ``DiffusionConfig`` (the config file lists only the fields that differ from LeRobot's defaults);
 - ``pi0``: LeRobot's ``PI0Policy`` from the hub weights (stage 6);
-- ``pi05``: LeRobot's ``PI05Policy`` from the DROID hub weights ``lerobot/pi05_droid`` with the parameters named in the
-  policy config's ``freeze`` list frozen (DiscoDemo's scheme, decision 2026-11-20).
+- ``pi05``: LeRobot's ``PI05Policy`` from the hub weights the policy config names (``pretrained_path``,
+  ``lerobot/pi05_base``) with the parameters named in the policy config's ``freeze`` list frozen (empty: all train).
 
 The three are one table, ``POLICY_SPECS``: our policy name, the LeRobot config type that ``config.json`` stores
 (``tmg_bc_rnn``, ``diffusion``, ``pi0``, ``pi05``; what ``load_policy`` reads back), the config and policy classes (imported
@@ -272,6 +272,31 @@ def build_optimizer(name: str, config, policy):
 
     return torch.optim.AdamW(params, lr=preset.lr, betas=tuple(preset.betas), eps=preset.eps,
                              weight_decay=preset.weight_decay)
+
+
+def build_scheduler(policy_cfg: dict, config, optimizer, updates: int):
+    """The learning-rate scheduler of a policy, or None when it has none (BC-RNN).
+
+    ``policy_cfg['schedule']`` names it: ``preset`` (the default) is the scheduler of the LeRobot config
+    (``config.get_scheduler_preset()``); a name of ``tmg.policy.schedules.SCHEDULES`` (``warmup_then_cosine``) builds that
+    class from the preset's numbers (warmup and decay updates, peak and final rate: the config's ``scheduler_*`` and
+    ``optimizer_lr`` values), so the policy config states them once.
+
+    Raises:
+        ValueError: an unknown schedule name, or a named schedule for a config without a scheduler preset.
+    """
+    from tmg.policy.schedules import SCHEDULES
+
+    preset = config.get_scheduler_preset()
+    name = str(policy_cfg.get("schedule") or "preset")
+    if name == "preset":
+        return preset.build(optimizer, updates) if preset is not None else None
+    if name not in SCHEDULES:
+        raise ValueError(f"unknown schedule {name!r} of policy {policy_cfg.get('name')!r}; known: preset, {', '.join(SCHEDULES)}")
+    if preset is None:
+        raise ValueError(f"schedule {name!r} takes its numbers from the scheduler preset, which policy {policy_cfg.get('name')!r} has not")
+    return SCHEDULES[name](num_warmup_steps=int(preset.num_warmup_steps), num_decay_steps=int(preset.num_decay_steps),
+                           peak_lr=float(preset.peak_lr), decay_lr=float(preset.decay_lr)).build(optimizer, updates)
 
 
 def normalization_modes(config: PreTrainedConfig) -> dict[str, str]:

@@ -39,7 +39,7 @@ hand_term: null
 # target links (2026-10-26 analysis of the Isaac Lab Mimic GR1 controller; Arena's GR1 uses the same links)
 measure_links: {left: left_hand_pitch_link, right: right_hand_pitch_link}
 # randn_like draws of AutoData's target_eef_pose_to_action per step, in order: left pos, left quat, right pos, right quat;
-# a hand whose noise scale is zero at that step draws nothing (the tracking loop's noise ledger tolerates fewer draws)
+# a hand whose noise scale is zero at that step draws nothing
 noise_draw_shapes: [3, 4, 3, 4]
 # Per-step subtask signals (2026-11-27, read in the isaaclab-dex image), which decide a task's fit.reached (how
 # tmg fit_coefficients tells which subtasks an attempt reached; a task-config key outside the chunk identity): AutoData reads

@@ -20,7 +20,7 @@ from tmg.core.records import RECORDS_DIR
 from tmg.generation.method.fit_layout import FitLayout
 
 # The renderer a chunk spec without one counts as (``tmg.core.egl.renderer``): such a spec was written before 2026-11-22,
-# when the robosuite images rendered with Mesa, or by an Isaac Lab image, which renders with Isaac Sim and always compares
+# when the robosuite images still could render with Mesa (the A100 did), or by an Isaac Lab image, which renders with Isaac Sim and always compares
 # equal to itself. Main renders with EGL only; keeping "mesa" here makes an old Mesa pool refused, not silently mixed.
 LEGACY_RENDER = "mesa"
 # Task-config keys that say how finished records are READ (``task.fit``: the fit layout of ``tmg fit_coefficients``;

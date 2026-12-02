@@ -17,7 +17,7 @@ SoftMimicGen (Isaac Lab fork) adapter, each a hook of ``IsaacLabGenerator.prepar
   options after ``--`` (``provider_args``); a task without it (Pick Place) lists the modules to import before the
   environment is built (``register_modules``, plus ``camera_module`` for our camera environment ``camera_env``).
 - The grafts target AutoData's anchors (``runtime.py`` of this package); the chunk process is the Isaac Lab
-  entrypoint with ``runtime_module`` set to that module. Source mixing and path tracking are wired there too.
+  entrypoint with ``runtime_module`` set to that module. Source mixing is wired there too.
 - Cameras: Isaac Lab's recorder stores the ``policy`` observation group only. Arena keeps its head camera
   (``robot_pov_cam_rgb``, 512x512) in a ``camera_obs`` group and our Pick Place camera environment puts its two 128x128
   cameras in a ``camera_obs`` group as well, so no generated hdf5 carries images; the runtime captures the task's cameras
