@@ -112,8 +112,14 @@ Demo-SCORE follows section 4 with `GENERATION=union_topup`: its base policy trai
 - **State columns.** An image dataset stores no object state. The union step restores every stored simulator state in
   the evaluation environment (the restore of `tmg rerender`) and stores the task's `robot_state` and `object_state`
   keys per demonstration (`curation_states`). The rollouts of Demo-SCORE come from the same environment's
-  observation. Where a part stores a key itself (the robot state), the restored values must equal the stored ones
-  within `union.states.max_diff`, or the step stops.
+  observation. Where a part stores a key itself (the robot state), the stored values must be reproduced within
+  `union.states.max_diff`, or the step stops. A stored row is reproduced when it equals the observation at its state
+  or the observation as it is read right after the simulator step that produced the state. The two differ: robosuite's
+  `step` ends on the integration of the positions, so the end-effector position and quaternion a generator records
+  next to a state are the kinematics of the simulator substep before (2 ms earlier), and the restore runs the forward
+  pass. At 1.4 rad/s the quaternions differ by 1.4e-3 (Coffee and Threading, 2026-12-03). The second reading takes the
+  positions back by one timestep along the stored velocities (`EnvStateRestorer.observe_after_step`). The stored
+  `curation_states` are the observation at the state.
 - **CP-Gen.** Each part is a finished dataset, so the noisy-state replay has run on every candidate and the scored
   states and actions are those the policies train on. (With a single pool, section 5, the pool's attempts are scored
   and the replay runs after the choice.)

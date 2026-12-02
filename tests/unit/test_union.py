@@ -261,10 +261,85 @@ def test_the_union_refuses_a_repeated_attempt_and_states_the_environment_does_no
         build(plain)
     build_parts(plain)
     with pytest.raises(ds.DatasetError, match="union part 'existing' demo_0: the restored robot0_eef_pos differs from the stored "
-                                              "one by 0.01 .*does not reproduce the dataset"):
+                                              "one by 0.01 at step [0-5] .*0 of 6 steps were also compared.*does not reproduce the dataset"):
         build(plain, Observer(shift=0.01))
     assert not Path(plain["output"]).exists()        # nothing is left under the dataset's name
     build(plain, Observer(shift=1e-5))               # within union.states.max_diff
+
+
+class SteppedObserver(Observer):
+    """A simulator whose pose sensors, right after a step, hold the pose of the substep before: the quaternion of the state
+    taken back by ``LAG`` along the velocity column (state[11]). ``observe`` reads the pose at the state."""
+
+    LAG = 0.002
+
+    def __init__(self, after_step: bool = True):
+        super().__init__()
+        self.after_step_calls = 0
+        if after_step:
+            self.observe_after_step = self._after_step
+
+    def _after_step(self, state):
+        self.after_step_calls += 1
+        return recorded_after_step(state)
+
+
+def recorded_after_step(state) -> dict:
+    s = np.asarray(state, dtype=np.float64)
+    return {**Observer().observe(s), "robot0_eef_quat": s[3:7] - SteppedObserver.LAG * s[11]}
+
+
+def record_after_steps(path: Path, speed: float) -> int:
+    """Rewrite a part as a generator records it: the first row of every demo read at its state (after the reset), every
+    later row right after a simulator step, with the velocity column set to ``speed``. Returns the rows read after a step."""
+    stepped = 0
+    with h5py.File(path, "r+") as f:
+        for key in f["data"]:
+            g = f["data"][key]
+            states = g["states"][()]
+            states[:, 11] = speed
+            g["states"][...] = states
+            quat = np.stack([recorded_after_step(s)["robot0_eef_quat"] for s in states])
+            quat[0] = states[0, 3:7]
+            g["obs"]["robot0_eef_quat"][...] = quat.astype(np.float32)
+            g["obs"]["robot_state"][:, 3:7] = quat.astype(np.float32)
+            stepped += len(states) - 1
+    return stepped
+
+
+def test_a_row_recorded_right_after_a_simulator_step_is_reproduced_by_the_reading_after_a_step(data_root):
+    """Coffee and Threading on the A100 (2026-12-03): the stored end-effector quaternion is the pose of the substep before
+    the stored state; at 1.4 rad/s it is 1.4e-3 from the pose at the state, above union.states.max_diff."""
+    plain = command("size=7")
+    parts = build_parts(plain)
+    stepped = sum(record_after_steps(p.path, speed=0.7) for p in parts)              # 0.002 * 0.7 = 1.4e-3 per component
+    with pytest.raises(ds.DatasetError, match="union part 'existing' demo_0: the restored robot0_eef_quat differs from the stored "
+                                              "one by 0.0014 at step [1-5] .*0.0014 from the observation at the state; 0 of 6 steps"):
+        build(plain, SteppedObserver(after_step=False))          # an observer that reads at the state only
+    observer = SteppedObserver()
+    summary = build(plain, observer)
+    assert summary["demos"] == 7 and observer.after_step_calls == stepped            # only the rows outside the limit are read twice
+    with h5py.File(plain["output"], "r") as f:                   # the curation states stay the observation at the state
+        demo = f["data"]["demo_0"]
+        assert np.allclose(demo["curation_states"][:, 3:7], demo["states"][:, 3:7], atol=1e-6)
+    slow = command("size=7", "seed=1")
+    for p in build_parts(slow):
+        record_after_steps(p.path, speed=0.2)                    # 4e-4: within the limit at the state already
+    observer = SteppedObserver()
+    build(slow, observer)
+    assert observer.after_step_calls == 0
+
+
+def test_a_row_that_matches_neither_reading_is_still_refused(data_root):
+    plain = command("size=7")
+    parts = build_parts(plain)
+    record_after_steps(parts[0].path, speed=0.7)
+    with h5py.File(parts[0].path, "r+") as f:
+        f["data"]["demo_1"]["obs"]["robot0_eef_quat"][3, 0] += 0.01       # 0.01 from the reading after a step, 0.0086 from the other
+    with pytest.raises(ds.DatasetError, match="union part 'existing' demo_1: the restored robot0_eef_quat differs from the stored "
+                                              "one by 0.0086 at step 3 .*does not reproduce the dataset"):
+        build(plain, SteppedObserver())
+    assert not Path(plain["output"]).exists()
 
 
 # curated subsets ----------------------------------------------------------------------------------------------------------

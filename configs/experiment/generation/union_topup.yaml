@@ -44,4 +44,5 @@ union:
     env_from_dataset: ${oc.select:generator.env_from_dataset,false}   # true: the environment of the part's env_args (CP-Gen)
     robot: Panda                  # robosuite robot of the environment (as tmg eval)
     max_diff: 1.0e-3              # a state key the dataset stores itself may differ from its restored value by at most this
+                                  # (from the observation at the state, or from the one read right after a simulator step)
     progress_every: 100           # print a line every this many demonstrations

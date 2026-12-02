@@ -82,6 +82,12 @@ class StateRenderer(Protocol):
         """``{camera: (H, W, 3) uint8}`` of one flat simulator state, as the dataset stores frames."""
 
 
+def raw_mujoco(wrapped, attribute: str):
+    """The ``mujoco`` struct behind robosuite's ``sim.model`` / ``sim.data`` wrapper (``_model`` / ``_data``), or the
+    object itself when it is not wrapped."""
+    return getattr(wrapped, attribute, wrapped)
+
+
 class EnvStateRestorer:
     """Restores stored simulator states in the evaluation environment of a composed config and reads the observation back
     (``observe``). ``observation`` is the observation block the environment is built with (its cameras and image size; no
@@ -128,6 +134,26 @@ class EnvStateRestorer:
         if self._model is not None:        # robomimic loads the XML, then restores the state; later steps keep the model
             payload["model"], self._model = self._model, None
         return self.env.reset_to(payload)
+
+    def observe_after_step(self, state: np.ndarray) -> dict:
+        """The observation of ``state`` as a generator read it right after the simulator step that produced the state.
+
+        A MuJoCo step computes the kinematics of the positions it starts from and then integrates the positions with the
+        new velocities; robosuite's ``step`` ends there, without a forward pass. Sensors that read body and site poses
+        (end-effector position and quaternion, object poses) therefore still hold the kinematics of the substep before,
+        while the stored state holds the integrated positions. This reading restores the state, takes the positions back
+        by one simulator timestep along the stored velocities (``mj_integratePos`` with the negative timestep, the
+        inverse of the step's integration), runs the forward pass and reads the observation. The demonstration's model
+        must be loaded (``observe`` of the same demonstration was called before).
+        """
+        import mujoco
+
+        sim = self.env.env.sim
+        sim.set_state_from_flattened(np.asarray(state))
+        model, data = raw_mujoco(sim.model, "_model"), raw_mujoco(sim.data, "_data")
+        mujoco.mj_integratePos(model, data.qpos, data.qvel, -float(model.opt.timestep))
+        sim.forward()
+        return self.env.get_observation()
 
     def close(self) -> None:
         """Release the simulator."""

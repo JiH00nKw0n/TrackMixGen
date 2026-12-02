@@ -26,8 +26,12 @@ environment (``tmg.data.rerender.EnvStateRestorer``, the restore ``tmg rerender`
 of ``union.states.groups`` per demonstration as ``curation_states`` (key order and widths in ``data.attrs``). The
 rollouts Demo-SCORE learns from are recorded from the same environment's observation, so demonstrations and rollouts
 share their state columns by construction. Where a demonstration stores one of these keys itself (the robot state), the
-restored values must equal the stored ones within ``union.states.max_diff``, or the step stops: the environment does not
-reproduce the dataset.
+stored values must be reproduced within ``union.states.max_diff``, or the step stops: the environment does not reproduce
+the dataset. A stored row counts as reproduced when it equals one of the two readings a simulator gives for its state
+(``stored_row_differences``): the observation at the state, or the observation as it is read right after the simulator
+step that produced the state (``observe_after_step``). robosuite's ``step`` ends on the integration, so its pose
+sensors (end-effector position and quaternion) then still hold the kinematics of the substep before, and a generator
+records exactly that next to the state; at 1.4 rad/s the quaternion of the two readings differs by 1.4e-3.
 
 Checks before anything is written (``check_parts``): every part exists with its ``size`` demonstrations; its
 ``data.attrs`` name the task, generator, scene, method and observation of the command, and the parts agree in cameras,
@@ -68,7 +72,9 @@ class UnionError(RuntimeError):
 
 class StateObserver(Protocol):
     """Restores stored simulator states and returns the observation (``tmg.data.rerender.EnvStateRestorer``). An
-    observer with a ``close()`` method is closed when its part is done."""
+    observer with a ``close()`` method is closed when its part is done. One with ``observe_after_step(state)`` also gives
+    the observation as a generator read it right after the simulator step that produced the state
+    (``stored_row_differences``)."""
 
     def start_demo(self, model: str | None, states: np.ndarray) -> None:
         ...
@@ -235,12 +241,41 @@ def parts_identity(rows: list[dict]) -> list[dict]:
     return [{k: row[k] for k in ("name", "generation", "size", "seed", "path")} for row in rows]
 
 
+def stored_row_differences(observer: StateObserver, states: np.ndarray, stored: np.ndarray, at_state: np.ndarray,
+                           read: Callable[[Mapping], np.ndarray], max_diff: float) -> tuple[np.ndarray, np.ndarray]:
+    """How far each stored row of an observation key is from what the simulator gives for its state.
+
+    A stored row was read either at its state (after a reset or a restore, which run the forward pass) or right after the
+    simulator step that produced the state, when the pose sensors still hold the kinematics of the substep before. It is
+    reproduced when it equals one of these two readings. The second reading is taken only for the rows whose first one is
+    outside ``max_diff``, and only from an observer that has ``observe_after_step``.
+
+    Args:
+        states: ``(T, S)`` stored simulator states.
+        stored: ``(T, W)`` the key as the demonstration stores it.
+        at_state: ``(T, W)`` the key observed at each state.
+        read: the key's row of an observation dict.
+
+    Returns:
+        ``(difference (T,), difference at the state (T,))``: per row the largest absolute difference to the nearer
+        reading, and to the reading at the state alone.
+    """
+    at = np.abs(stored - at_state).max(axis=1) if stored.size else np.zeros(len(stored))
+    best = at.copy()
+    after_step = getattr(observer, "observe_after_step", None)
+    if after_step is not None:
+        for t in np.flatnonzero(at > float(max_diff)):
+            best[t] = min(best[t], float(np.abs(stored[t] - read(after_step(states[t]))).max()))
+    return best, at
+
+
 def restored_states(observer: StateObserver, demo: h5py.Group, keys: list[str], *, max_diff: float, where: str):
     """``(rows (T, D) float32, widths per key)``: the observation keys ``keys`` of every stored state of ``demo`` restored
-    by ``observer``.
+    by ``observer`` (the observation at the state).
 
     Raises:
-        UnionError: a key the demonstration stores itself differs from its restored value by more than ``max_diff``.
+        UnionError: a key the demonstration stores itself is not reproduced within ``max_diff``
+            (``stored_row_differences``).
     """
     from tmg.data.rerender import demo_model
 
@@ -257,10 +292,15 @@ def restored_states(observer: StateObserver, demo: h5py.Group, keys: list[str], 
     for key, width in zip(keys, widths):
         if key in demo["obs"]:
             stored = np.asarray(demo["obs"][key], dtype=np.float32).reshape(len(states), -1)
-            diff = float(np.abs(stored - rows[:, start:start + width]).max())
-            if diff > float(max_diff):
-                raise UnionError(f"{where}: the restored {key} differs from the stored one by {diff:.3g} (limit "
-                                 f"union.states.max_diff={max_diff}); the environment does not reproduce the dataset")
+            diff, at_state = stored_row_differences(observer, states, stored, rows[:, start:start + width],
+                                                    lambda obs, key=key: state_row(obs, [key]), max_diff)
+            if diff.size and float(diff.max()) > float(max_diff):
+                t = int(diff.argmax())
+                twice = int((at_state > float(max_diff)).sum()) if hasattr(observer, "observe_after_step") else 0
+                raise UnionError(f"{where}: the restored {key} differs from the stored one by {float(diff.max()):.3g} at step {t} "
+                                 f"(limit union.states.max_diff={max_diff}; {float(at_state[t]):.3g} from the observation at the "
+                                 f"state; {twice} of {len(states)} steps were also compared with the observation after a simulator "
+                                 f"step); the environment does not reproduce the dataset")
         start += width
     return rows, widths
 
