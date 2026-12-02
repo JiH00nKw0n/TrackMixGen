@@ -1,5 +1,7 @@
 """Dataset writer and frame loader on a synthetic two-chunk pool (no simulator)."""
 import json
+import threading
+import zlib
 
 import h5py
 import numpy as np
@@ -235,6 +237,89 @@ def test_read_datasets_leaves_unwritten_chunks_to_hdf5(tmp_path):
         assert np.array_equal(out, dset[()]) and out[2:].min() == 7
     assert [(o, tuple((r.start, r.stop) for r in region)) for o, region in chunk_regions((5, 4), (2, 4))] == [
         ((0, 0), ((0, 2), (0, 4))), ((2, 0), ((2, 4), (0, 4))), ((4, 0), ((4, 5), (0, 4)))]
+
+
+class OnOneThread:
+    """A dataset that notes which thread uses it (every attribute read and every index)."""
+
+    def __init__(self, dset, users: set):
+        self._dset, self._users = dset, users
+
+    def __getattr__(self, name):
+        self._users.add(threading.get_ident())
+        return getattr(self._dset, name)
+
+    def __getitem__(self, region):
+        self._users.add(threading.get_ident())
+        return self._dset[region]
+
+
+def image_like_sets(f, count: int, frames: int = 6):
+    rng = np.random.default_rng(0)
+    arrays = [rng.integers(0, 200, size=(frames, 6, 7)).astype(np.uint8) for _ in range(count)]
+    return arrays, [f.create_dataset(f"a{i}", data=a, chunks=(1, 6, 7), compression="gzip") for i, a in enumerate(arrays)]
+
+
+def test_only_the_calling_thread_uses_the_file_and_the_pool_threads_only_decode(tmp_path, monkeypatch):
+    """The pool threads share neither h5py's lock nor a file descriptor with the reader (A100, 2026-12-03: about 200
+    chunks a second when eight threads made the HDF5 calls of 500,000 one-frame chunks)."""
+    from tmg.data import h5read
+
+    file_users, decoders = set(), set()
+
+    def decode(data):
+        decoders.add(threading.get_ident())
+        return zlib.decompress(data)
+
+    monkeypatch.setitem(h5read._DECODERS, (h5py.h5z.FILTER_DEFLATE,), decode)
+    with h5py.File(tmp_path / "d.hdf5", "w") as f:
+        arrays, sets = image_like_sets(f, 12)
+        outs = [np.zeros(a.shape, a.dtype) for a in arrays]
+        read_datasets([(OnOneThread(d, file_users), o) for d, o in zip(sets, outs)], 4)
+    assert all(np.array_equal(o, a) for o, a in zip(outs, arrays))
+    assert file_users == {threading.get_ident()} and decoders and threading.get_ident() not in decoders
+
+
+def test_the_datasets_are_read_in_file_order_and_a_few_ahead_of_the_decoding(tmp_path, monkeypatch):
+    from tmg.data import h5read
+
+    workers, release, read, most_ahead = 2, threading.Event(), [], []
+
+    def decode(data):
+        release.wait(timeout=30)                              # the pool threads hold their first chunk until released
+        return zlib.decompress(data)
+
+    stored_chunks = h5read.stored_chunks
+
+    def counting(dset, out):
+        read.append(dset.name)
+        if len(read) == h5read.PENDING_PER_WORKER * workers:  # as many as may be held: the next read waits for a decode
+            threading.Timer(0.2, lambda: (most_ahead.append(len(read)), release.set())).start()
+        return stored_chunks(dset, out)
+
+    monkeypatch.setitem(h5read._DECODERS, (h5py.h5z.FILTER_DEFLATE,), decode)
+    monkeypatch.setattr(h5read, "stored_chunks", counting)
+    with h5py.File(tmp_path / "d.hdf5", "w") as f:
+        arrays, sets = image_like_sets(f, 9)
+        assert [h5read.file_position(d) for d in sets] == sorted(h5read.file_position(d) for d in sets)
+        outs = [np.zeros(a.shape, a.dtype) for a in arrays]
+        read_datasets(list(zip(sets, outs))[::-1], workers)   # given back to front
+    assert read == [f"/a{i}" for i in range(9)]               # read front to back
+    assert most_ahead == [h5read.PENDING_PER_WORKER * workers]   # nothing more was read while no decode had finished
+    assert all(np.array_equal(o, a) for o, a in zip(outs, arrays))
+
+
+def test_a_chunk_that_cannot_be_decoded_stops_the_read_with_its_error(tmp_path, monkeypatch):
+    from tmg.data import h5read
+
+    def decode(data):
+        raise zlib.error("broken stream")
+
+    monkeypatch.setitem(h5read._DECODERS, (h5py.h5z.FILTER_DEFLATE,), decode)
+    with h5py.File(tmp_path / "d.hdf5", "w") as f:
+        arrays, sets = image_like_sets(f, 30)
+        with pytest.raises(zlib.error, match="broken stream"):
+            read_datasets([(d, np.zeros(a.shape, a.dtype)) for d, a in zip(sets, arrays)], 2)
 
 
 def test_channel_stats_equal_the_float_statistics(monkeypatch):
