@@ -7,7 +7,7 @@ summary: >-
   `obs`, `actions`, `states` and the scene XML `model_file` of every demonstration). Every demonstration names the
   candidate it is (`union_demo`) and where that candidate came from (`part`, `part_demo`).
 method: >-
-  Demo-SCORE (Chen et al., RSS 2025) learns from policy rollouts which demonstrations to keep. A policy is trained on
+  Demo-SCORE learns from policy rollouts which demonstrations to keep. A policy is trained on
   all candidates and several of its checkpoints are rolled out. One classifier per checkpoint learns, from that
   checkpoint's rollouts, whether a state belongs to a successful episode, and the classifier with the lowest
   cross-validation loss on the last checkpoint's rollouts is used. A demonstration's score is the classifier's mean

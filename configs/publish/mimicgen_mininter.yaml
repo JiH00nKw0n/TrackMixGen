@@ -6,11 +6,10 @@ summary: >-
   1,000 successful demonstrations each, in the robomimic-style hdf5 layout (`data/demo_<i>` with `obs`, `actions`,
   `states` and the scene XML `model_file` of every demonstration).
 method: >-
-  MinInter (Wang et al., arXiv 2606.24078, IEEE CASE 2026) changes which human source demonstration MimicGen replays.
-  For every generation attempt, each source demonstration is adapted to the sampled scene and the interpolation that
-  MimicGen would insert between the replayed segments is summed; the source with the smallest sum is used for all
-  subtasks of the attempt. The authors released no code, so the rule is implemented from the paper (Eq. 3 to 7); a tie
-  goes to the lowest source index. Everything else is MimicGen as released.
+  MinInter changes which human source demonstration MimicGen replays. For every generation attempt, each source
+  demonstration is adapted to the sampled scene and the interpolation that MimicGen would insert between the replayed
+  segments is summed; the source with the smallest sum is used for all subtasks of the attempt. A tie goes to the
+  lowest source index. Everything else is MimicGen as released.
 source: >-
   A generation pool of its own per task, made with MimicGen (commit 72bd767, robosuite 1.4.1) from the human source
   demonstrations of each task, with the object placement ranges, action noise and interpolation settings of

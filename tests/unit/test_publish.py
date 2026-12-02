@@ -2,6 +2,7 @@
 curated (tagged) file as the re-render source, the dataset checks (``tmg.data.dataset_check``) on small synthetic files,
 and the uploader (``tmg.data.publish``) against a stand-in for the Hugging Face API."""
 import json
+import re
 import types
 from pathlib import Path
 
@@ -333,5 +334,6 @@ def test_the_shipped_cards_describe_only_the_baseline_and_its_source(card):
     for resolution in (84, 224):
         readme = pub.render_readme(loaded, resolution, {"coffee": ("coffee", "coffee.hdf5", "1000", "84x84", "1", "0" * 64)})
         assert not pub.forbidden_in(readme, FORBIDDEN) and "## Method" in readme and "## Source data" in readme
+        assert not re.search(r"et al|arxiv|\b(19|20)\d\d\b|\bEq\.", readme, re.IGNORECASE)      # no citation: the method by its name only
         assert pub.parse_rows(readme) == {"coffee": ("coffee", "coffee.hdf5", "1000", "84x84", "1", "0" * 64)}
 
