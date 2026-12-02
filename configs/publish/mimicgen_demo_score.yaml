@@ -1,0 +1,31 @@
+# Card of Mayfull/Mimicgen-demoscore and Mayfull/Mimicgen-demoscore-highresolution (python -m tmg.data.publish --card).
+# The README of the repository is rendered from this file; it describes the baseline method and the source data only.
+title: MimicGen datasets curated with Demo-SCORE
+summary: >-
+  Demonstration datasets for the MimicGen manipulation tasks, curated with the Demo-SCORE baseline. One file per task,
+  1,000 demonstrations each, kept from 1,500 candidates, in the robomimic-style hdf5 layout (`data/demo_<i>` with
+  `obs`, `actions`, `states` and the scene XML `model_file` of every demonstration). Every demonstration names the
+  candidate it is (`union_demo`) and where that candidate came from (`part`, `part_demo`).
+method: >-
+  Demo-SCORE (Chen et al., RSS 2025) learns from policy rollouts which demonstrations to keep. A policy is trained on
+  all candidates and several of its checkpoints are rolled out. One classifier per checkpoint learns, from that
+  checkpoint's rollouts, whether a state belongs to a successful episode, and the classifier with the lowest
+  cross-validation loss on the last checkpoint's rollouts is used. A demonstration's score is the classifier's mean
+  output over its steps, and the threshold is the mean score of the rollouts the classifier was trained on. The file
+  holds 1,000 demonstrations drawn among the candidates above the threshold; when fewer than 1,000 are above it, the
+  1,000 highest scores are kept. The rollouts use scenes that are not evaluation test scenes.
+source: >-
+  1,500 candidates per task: the 1,000 demonstrations of Mayfull/Mimicgen-official and 500 further successful
+  demonstrations generated with MimicGen under the same settings and other random seeds. The candidates are MimicGen
+  demonstrations as released (MimicGen's own source selection).
+images:
+  84: >-
+    Camera images are 84x84, rendered with NVIDIA EGL during generation.
+  224: >-
+    Camera images are 224x224. They were rendered again with NVIDIA EGL from the stored simulator states and scene XML
+    of the 84x84 files in Mayfull/Mimicgen-demoscore, after checking on every demonstration that the stored 84x84 frames
+    are reproduced. Demonstrations, states, robot state and actions are those of the 84x84 files.
+frontmatter:
+  task_categories: [robotics]
+  tags: [mimicgen, robosuite, imitation-learning, data-curation]
+forbidden_words: [softmax, sparsemax, skillmix]

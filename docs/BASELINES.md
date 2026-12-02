@@ -205,7 +205,7 @@ message when `rollouts.record=true`.
 
 The baseline datasets are published as `<generator>-<method>`, like `Mayfull/Mimicgen-skillmix` and
 `Mayfull/CPGen-official`. The repository of each is a `generation` config, so uploads and downloads take the name from
-one place. None is uploaded yet (2026-12-01).
+one place. None is uploaded yet (2026-12-03).
 
 | Dataset | Repository | Config |
 |---|---|---|
@@ -214,6 +214,47 @@ one place. None is uploaded yet (2026-12-01).
 | MimicGen Demo-SCORE | `Mayfull/Mimicgen-demoscore` | `generation=hub_demo_score` |
 | CP-Gen DemInf | `Mayfull/CPGen-deminf` | `generation=hub_cpgen_deminf` |
 | CP-Gen Demo-SCORE | `Mayfull/CPGen-demoscore` | `generation=hub_cpgen_demo_score` |
+
+The MimicGen baseline datasets also have 224x224 copies (`OBSERVATION=image_highres`), rendered again by `tmg rerender`
+from the stored states of the 84x84 file. `rerender_of` of the generation config names that file; for a curated dataset
+it carries the curation tag of the file name (`tag`):
+
+| Dataset | Repository | Config | Source of the re-render |
+|---|---|---|---|
+| MimicGen MinInter 224 | `Mayfull/Mimicgen-mininter-highresolution` | `generation=hub_mininter_highres` (`METHOD=mininter`) | `.../mininter/pool_robosuite_image/image/n1000_seed0.hdf5` |
+| MimicGen DemInf 224 | `Mayfull/Mimicgen-deminf-highresolution` | `generation=hub_deminf_highres` | `.../none/union_topup/image/n1000_seed0_deminf_c1500.hdf5` |
+| MimicGen Demo-SCORE 224 | `Mayfull/Mimicgen-demoscore-highresolution` | `generation=hub_demo_score_highres` | `.../none/union_topup/image/n1000_seed0_demo_score_c1500.hdf5` |
+
+```bash
+make rerender TASK=coffee SCENE=ours SELECTION=official METHOD=none GENERATION=hub_deminf_highres OBSERVATION=image_highres
+```
+
+### Checking and publishing a file
+
+Both tools run in the simulator image (h5py, huggingface_hub) and take everything as arguments; `D` is a dataset folder
+`.../datasets/mimicgen/<task>/ours/official/<method>`.
+
+```bash
+# the 84x84 file: 1,000 demos, each a candidate of the union (no candidate twice), model_file on every demo, 84x84 frames
+python -m tmg.data.dataset_check curated --file $D/union_topup/image/n1000_seed0_deminf_c1500.hdf5 --resolution 84 --demos 1000 \
+    --trace union --union $D/union_topup/image/n1500_seed0.hdf5 --out <report.json>
+# the 224x224 file: the same, and equal to the 84x84 file except the images (with the rerender record checked)
+python -m tmg.data.dataset_check curated --file $D/hub_deminf_highres/image_highres/n1000_seed0.hdf5 --resolution 224 --demos 1000 \
+    --trace union --union $D/union_topup/image/n1500_seed0.hdf5 \
+    --source $D/union_topup/image/n1000_seed0_deminf_c1500.hdf5 --renderer egl --out <report.json>
+# MinInter comes from its own pool: --trace pool (chunk and attempt of every demo, no attempt twice)
+python -m tmg.data.dataset_check curated --file $D/pool_robosuite_image/image/n1000_seed0.hdf5 --resolution 84 --demos 1000 --trace pool --out <report.json>
+
+# one upload, then size and sha256 read back from the Hub; the repository is created public when it is missing
+python -m tmg.data.publish --repo-id Mayfull/Mimicgen-deminf --resolution 84 --task coffee \
+    --file $D/union_topup/image/n1000_seed0_deminf_c1500.hdf5 --sidecar $D/union_topup/image/n1000_seed0_deminf_c1500.DATASET.json \
+    --card configs/publish/mimicgen_deminf.yaml --env-file <file with the HF_TOKEN line> --state-dir <folder>
+```
+
+`tmg.data.dataset_check` has two more modes, `pool` (a dataset against its pool) and `rerender` (a re-rendered file
+against its source). The README of a repository is rendered from its card (`configs/publish/<name>.yaml`: the baseline
+method and the source data); the uploader refuses a README or a sidecar that holds one of the card's
+`forbidden_words`. A new baseline or generator needs a card file, not code.
 
 ## 5. Differences from the authors' code
 
