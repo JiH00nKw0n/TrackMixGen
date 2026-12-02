@@ -5,7 +5,9 @@
 # The choices name the dataset to WRITE, exactly as `tmg dataset`, `tmg train` and `tmg eval` name it afterwards
 # (GENERATION=hub_baseline_highres OBSERVATION=image_highres). Its generation config says which dataset the states come
 # from (`generation.rerender_of`: the generation and observation folder of the source, same generator, task, scene,
-# selection, method, size and seed); for a generation config without it, pass `source=<file>`. Runs in the simulator image
+# selection, method, size and seed, and `tag` when the source is a curated file, n<size>_seed<seed><tag>.hdf5, as in
+# hub_deminf_highres); for a generation config without it, pass `source=<file>`. The output never carries a tag: a
+# re-rendered curated dataset is filed under its own generation name. Runs in the simulator image
 # with EGL (`make rerender`).
 defaults:
   - /paths: local
@@ -21,7 +23,7 @@ defaults:
 
 size: 1000                        # demonstrations of the dataset (file name, source and output)
 seed: 0                           # selection seed of the dataset (file name, source and output)
-source: ${paths.datasets}/${generator.name}/${task.name}/${scene.name}/${selection.name}/${method.name}/${generation.rerender_of.generation}/${generation.rerender_of.observation}/n${size}_seed${seed}.hdf5
+source: ${paths.datasets}/${generator.name}/${task.name}/${scene.name}/${selection.name}/${method.name}/${generation.rerender_of.generation}/${generation.rerender_of.observation}/n${size}_seed${seed}${oc.select:generation.rerender_of.tag,''}.hdf5
 output: ${paths.datasets}/${generator.name}/${task.name}/${scene.name}/${selection.name}/${method.name}/${generation.name}/${observation.name}/n${size}_seed${seed}.hdf5
 command: rerender
 overrides: []

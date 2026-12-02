@@ -1,0 +1,14 @@
+defaults:
+  - hub_mininter
+  - _self_
+# The MinInter baseline datasets of MimicGen with the camera images rendered again at 224x224 from the stored simulator
+# states (`tmg rerender`: same demonstrations, states, robot state and actions; EGL), one <task>.hdf5 per task like the
+# 84x84 repository (hub_mininter). Use with GENERATOR=mimicgen SCENE=ours SELECTION=official METHOD=mininter
+# OBSERVATION=image_highres GENERATION=hub_mininter_highres; datasets and runs live under .../hub_mininter_highres/image_highres/.
+# `make rerender` with these values writes the file into that dataset path from the local `rerender_of` dataset, the dataset of the MinInter pool
+# (the machine that makes and uploads it); `make dataset` fetches the published copy where the file is missing.
+name: hub_mininter_highres
+rerender_of: {generation: pool_robosuite_image, observation: image}   # the dataset whose states these images were rendered from
+hub:
+  repo_id: Mayfull/Mimicgen-mininter-highresolution
+  made_with: {generator: mimicgen, scene: ours, selection: official, method: mininter, observation: image_highres}
