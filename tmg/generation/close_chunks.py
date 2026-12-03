@@ -46,7 +46,7 @@ from tmg.core.chunks import (
     CHUNK_SPEC,
     POOL_DONE,
     chunk_is_done,
-    plan_chunks,
+    plan_of,
     read_json,
     write_json,
 )
@@ -364,7 +364,7 @@ def close_chunks(cfg) -> dict:
     pool = Path(str(plain["pool"]))
     generator = make_generator(plain)
     layout = generator_layout(generator)
-    chunks = plan_chunks(int(generation["attempts"]), int(generation["chunk"]), int(generation["seed_offset"]))
+    chunks = plan_of(generation)
     wanted = {str(c) for c in plain.get("chunks") or []}
     unknown = wanted - {c.name for c in chunks}
     if unknown:

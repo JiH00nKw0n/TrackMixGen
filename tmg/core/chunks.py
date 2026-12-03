@@ -8,6 +8,7 @@ when ``DONE.json`` exists at the pool root.
 from __future__ import annotations
 
 import shutil
+from collections.abc import Mapping
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
@@ -68,6 +69,19 @@ def plan_chunks(attempts: int, chunk: int, seed_offset: int) -> list[Chunk]:
         remaining -= n
         index += 1
     return out
+
+
+def plan_of(generation: Mapping) -> list[Chunk]:
+    """The chunk plan of a generation config (``attempts``, ``chunk``, ``seed_offset``; ``plan_chunks``).
+
+    Raises:
+        ValueError: one of them is not set (a generation config that leaves it to the command line, e.g. a fill pool).
+    """
+    unset = [k for k in ("attempts", "chunk", "seed_offset") if generation.get(k) is None]
+    if unset:
+        raise ValueError(f"generation {generation.get('name')!r} leaves {unset} to the command line: pass "
+                         + " ".join(f"generation.{k}=..." for k in unset))
+    return plan_chunks(int(generation["attempts"]), int(generation["chunk"]), int(generation["seed_offset"]))
 
 
 def chunk_is_done(folder: Path) -> bool:

@@ -21,6 +21,7 @@ from tmg.core.chunks import (
     POOL_DONE,
     RESOLVED_CONFIG,
     Chunk,
+    plan_of,
     read_json,
     write_json,
 )
@@ -335,5 +336,7 @@ def test_the_fill_generation_is_the_devapi_pool_with_seeds_of_its_own(tmp_path, 
     assert {k: v for k, v in fill["generation"].items() if k not in plan} == {k: v for k, v in full["generation"].items() if k not in plan}
     assert (fill["generation"]["attempts"], fill["generation"]["chunk"], fill["generation"]["seed_offset"]) == (240, 60, 32000)
     assert fill["output"].endswith("bottle_door/ours/official/none/pool_isaac_twosize_devapi_fill")
-    unset = compose("generate", [*args, "generation=pool_isaac_twosize_devapi_fill"])
-    assert OmegaConf.is_missing(unset.generation, "attempts") and OmegaConf.is_missing(unset.generation, "chunk")   # the caller's
+    unset = resolved(compose("generate", [*args, "generation=pool_isaac_twosize_devapi_fill"]))
+    with pytest.raises(ValueError, match=r"leaves \['attempts', 'chunk'\] to the command line"):
+        plan_of(unset["generation"])                   # what run_pool and close_chunks plan with: never the full pool's 1000
+    assert [(c.seed, c.attempts) for c in plan_of(fill["generation"])] == [(32001, 60), (32002, 60), (32003, 60), (32004, 60)]

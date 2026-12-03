@@ -24,7 +24,7 @@ from tmg.core.chunks import (
     chunk_is_done,
     clear_partial_chunk,
     plan_as_dict,
-    plan_chunks,
+    plan_of,
     read_json,
     write_json,
 )
@@ -278,7 +278,7 @@ def run_pool(cfg) -> dict:
     generator = make_generator(plain)
     output = Path(str(plain["output"])).expanduser()
     cluster = dict(plain["cluster"])
-    chunks = plan_chunks(int(generation["attempts"]), int(generation["chunk"]), int(generation["seed_offset"]))
+    chunks = plan_of(generation)
     # generation.shard [i, n]: this runner runs the chunks whose index is i modulo n, so n runners (e.g. one container per
     # GPU) share one pool; the runner that finds every chunk done writes DONE.json
     shard = generation.get("shard")

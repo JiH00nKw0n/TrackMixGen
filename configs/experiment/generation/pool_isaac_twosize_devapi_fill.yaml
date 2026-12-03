@@ -9,6 +9,6 @@ defaults:
 # The make command must carry the OVERRIDES the full pool was made with (the dataset step refuses pools whose resolved
 # configs differ apart from their chunk plan).
 name: pool_isaac_twosize_devapi_fill
-attempts: ???
-chunk: ???
+attempts: null                    # required on the command line (null replaces the inherited 1000; ??? would not)
+chunk: null
 seed_offset: 32000
