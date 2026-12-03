@@ -1,0 +1,6 @@
+defaults:
+  - pool_robosuite_image
+  - _self_
+# 2026-11-24: pool_robosuite_image under its own folder for the CP-Gen pools made after the weighted-timeline fix
+# (cbe3a03), so they never continue a folder of pools made before it. Everything else is pool_robosuite_image's.
+name: pool_robosuite_image_wt

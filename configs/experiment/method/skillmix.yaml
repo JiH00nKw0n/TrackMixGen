@@ -1,5 +1,6 @@
-# SkillMix: per subtask, blend the source demonstrations with the softmax weights that maximize the task success predicted
-# by the fitted mixed-effects logistic model (tmg/generation/method/skillmix.py), executed actions as labels.
+# SkillMix, softmax rule: per subtask, blend the source demonstrations with the softmax weights that maximize the task
+# success predicted by the fitted mixed-effects logistic model (tmg/generation/method/skillmix.py), executed actions as
+# labels. The sparsemax rule is method skillmix_sparsemax.
 name: skillmix
 mixing:
   enabled: true
@@ -7,8 +8,10 @@ mixing:
   rule: softmax                     # softmax: the SkillMix rule (training pools) | randmix: random Dirichlet weights,
                                     # only for the randmix pools the fit reads; give it its own folder with
                                     # method.name=skillmix_randmix (`make coefficients` does both)
-  coefficients: ${selection.coefficients}   # rule file of the source-selection rule: <gen>/<task> or <gen>/<folder>/<task>,
-                                    # the file configs/experiment/generator/<gen>/coefficients/[<folder>/]<task>.yaml
+  coefficients: ${selection.coefficients}   # rule name of the source-selection rule: <gen>/<task> or <gen>/<folder>/<task>.
+                                    # The softmax file is configs/experiment/generator/<gen>/coefficients/[<folder>/]<task>.yaml,
+                                    # another fitted rule's is [<folder>/]<rule>/<task>.yaml (sparsemax), a derived one's
+                                    # [<folder>/]derived/<condition>/<task>.yaml (mixing.derived; tmg.generation.method.skillmix.rule_file)
                                     # (tmg fit_coefficients); `make generate` builds it when missing (scripts/ensure_coefficients.sh)
   single_source: best               # the one source when the fit gives d <= 0: best (largest score) | sample (drawn with
                                     # probability softmax(score); method skillmix_sample)

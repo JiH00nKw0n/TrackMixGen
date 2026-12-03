@@ -1,7 +1,8 @@
 # @package _global_
 # tmg fit_coefficients: fit the SkillMix model of one task on its finished randmix and unmix pools and write the
-# rule file of the chosen source-selection rule (tmg/generation/fit_coefficients.py): selection.coefficients, i.e.
-# configs/experiment/generator/<generator>/coefficients/<task>.yaml, or coefficients/nearest/<task>.yaml for selection=nearest.
+# rule file of every fitted rule in `rules` for the chosen source-selection rule (tmg/generation/fit_coefficients.py):
+# the rule name selection.coefficients, i.e. configs/experiment/generator/<generator>/coefficients/<task>.yaml (softmax)
+# and coefficients/sparsemax/<task>.yaml, or coefficients/nearest/[sparsemax/]<task>.yaml for selection=nearest.
 #   tmg fit_coefficients task=hammer_cleanup scene=ours selection=ours generation=pool_unmix
 #   tmg fit_coefficients task=square scene=ours selection=nearest generation=pool_unmix
 # `make coefficients` builds both pools (scripts/ensure_coefficients.sh) and runs this.
@@ -26,11 +27,12 @@ output: ${paths.reports}/fit_coefficients/${rule}/${scene.name}/${selection.name
 command: fit_coefficients
 source: ${task.source}           # source demonstrations with datagen_info (each source's in-hand pose, MimicGen)
 overrides: []
-rule: ${selection.coefficients}   # name of the rule file (tmg.generation.method.skillmix.rule_path); a method with rule
+rule: ${selection.coefficients}   # rule name of the files (tmg.generation.method.skillmix.rule_path); a method with rule
                                   # files of its own (skillmix_nearest) is fitted with its name and randmix method:
                                   # rule=<generator>/<method.mixing.rule_folder>/<task> randmix_method=<method.mixing.randmix_method>
 randmix_method: skillmix_randmix  # method name (pool folder) of the randmix pools
-write_config: true                # also write that rule file under configs/experiment/generator/<generator>/coefficients/
+rules: [softmax, sparsemax]       # the fitted rules to write, from the same rows; a rule left out keeps its rule file
+write_config: true                # also write those rule files under configs/experiment/generator/<generator>/coefficients/
 min_attempts: 100                 # refuse to fit on fewer attempts (per kind of pool)
 # How the records are read is declared by the generator adapter (its fit layout) and, per task, by task.fit.reached
 # (tmg/generation/method/fit_layout.py); the limits of the records checks are the generator's record_checks block.

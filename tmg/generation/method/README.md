@@ -2,8 +2,9 @@
 
 This folder holds the one hook that every generator adapter calls (the segment mixer), its implementation, SkillMix,
 and the pieces it shares. Nothing here imports a simulator, so every class is unit-tested with numpy arrays alone. The
-methods (`configs/experiment/method/`): `none`, the generator as released, `skillmix` (and `skillmix_sample`), and the
-baseline `mininter` (section 4).
+methods (`configs/experiment/method/`): `none`, the generator as released, SkillMix with its two fitted rules, `skillmix`
+(softmax; and `skillmix_sample`, `skillmix_nearest`) and `skillmix_sparsemax` (sparsemax), and the baseline `mininter`
+(section 4).
 
 ```
 interfaces.py    MixContext, MixedSegment, AttemptPlan, SegmentMixer, Method, build_method and the mixer registry _MIXERS
@@ -11,7 +12,8 @@ interfaces.py    MixContext, MixedSegment, AttemptPlan, SegmentMixer, Method, bu
                  Arms and SubtaskId (which end effectors number their own subtasks; the id of one subtask), SubtaskScene
                  (the scene of a subtask as SkillMix scores it), HeldRule / HeldTest (when a hand counts as holding the
                  carried object)
-skillmix.py      SkillMixer (mixing.type: skillmix), the rule file (SkillMixRule, load_rule), softmax_weights,
+skillmix.py      SkillMixer (mixing.type: skillmix), the rule files (SkillMixRule, rule_path, load_rule), the fitted rules
+                 (FITTED, fitted_weights), the options (effective_floor, DistanceCap / cap_weights),
                  RandmixDraws / randmix_weights (mixing.rule: randmix), symmetry alignment
 success_model.py the per-source features of a SubtaskScene (scene, in-hand, hold mismatch), the same function for the mixer
                  and for the fit's rows (scene_of_record rebuilds the scene from a subtask record)
@@ -29,11 +31,11 @@ grippers.py      gripper state and event rules: gripper_states / change_indices 
 ## SkillMix
 
 Per subtask k of an attempt, every source j gets five features against the current scene, `phi_j` = (|dx|, |dy|, rotation
-of the reference object; in-hand position and rotation distances from the second subtask on). The rule file
-(`configs/experiment/generator/<generator>/coefficients/<task>.yaml`, written by `tmg fit_coefficients`) holds, per subtask,
-the fitted mixed-effects logistic model of the task success given the mixing weights `w`:
+of the reference object; in-hand position and rotation distances from the second subtask on). A rule file
+(`configs/experiment/generator/<generator>/coefficients/[<folder>/][sparsemax/]<task>.yaml`, written by `tmg fit_coefficients`) holds, per
+subtask, the fitted mixed-effects logistic model of the task success given the mixing weights `w`:
 
-    P(task succeeds | reached k, w) = sigmoid( c0 + sum_j w_j s_j + d H(w) ),   s_j = a_j + g . phi_j
+    P(task succeeds | reached k, w) = sigmoid( c0 + sum_j w_j s_j + d spread(w) ),   s_j = a_j + g . phi_j
 
 Two-armed generators (DexMimicGen's GR1) number the subtasks of every arm from 0, so their rule files key the blocks
 `<eef>/<k>` (`SubtaskId.key`); single-arm files (MimicGen, CP-Gen, SoftMimicGen) keep the keys `0, 1, ...`. The arms come
@@ -44,9 +46,16 @@ feature, `inhand_mismatch` (1 when exactly one of the two hands, now or source j
 hold it" is not read as "source j holds it exactly as now"; its rule file lists its `features` and records the `held_rule`
 (and, for a deformable object, the `object_frame`) its records were measured with, and the mixer refuses a scene measured
 otherwise.
-`a_j` is source j's own effect, `g` the feature slopes, `d` the effect of spreading the weight (`H` the entropy of `w`). The
-weights that maximize it over the sources compatible with the selected one (same gripper events) are `softmax(s / d)` when
-`d > 0`; weights below 1e-3 are dropped. When `d <= 0` one source takes all the weight: the best-scored one (`mixing.single_source: best`, method `skillmix`) or one drawn with probability `softmax(s)` (`sample`, method `skillmix_sample`; with `best` every scene can get the same source). The retained segments are aligned
+`a_j` is source j's own effect, `g` the feature slopes, `d` the effect of spreading the weight. The two fitted rules measure
+the spread differently and are fitted on the same rows, one file each (`skillmix.rule_path`: the softmax file is the
+selection folder's own `<task>.yaml`, the sparsemax file `sparsemax/<task>.yaml` beside it):
+
+| rule (`mixing.rule`, method) | spread | weights when `d > 0` |
+|---|---|---|
+| `softmax` (`skillmix`) | entropy `H(w) = -sum w log w` | `softmax(s / d)`, weights below 1e-3 dropped |
+| `sparsemax` (`skillmix_sparsemax`) | Gini `1 - sum w^2` | `sparsemax(s / (2 d))`: sources below a threshold get exactly 0 |
+
+Over the sources compatible with the selected one (same gripper events). When `d <= 0` one source takes all the weight: the best-scored one (`mixing.single_source: best`, method `skillmix`) or one drawn with probability `softmax(s)` (`sample`, method `skillmix_sample`; with `best` every scene can get the same source). The retained segments are aligned
 by the object and gripper symmetries and blended in their reference-object frames (`skillmix.py` module docstring). CP-Gen
 blends its re-solved constraints itself (`tmg/generation/generators/cpgen/mixing.py`) and takes the weights and their record
 from the same call, `SkillMixer.decide`, so both generators apply one rule.
@@ -55,8 +64,9 @@ from the same call, `SkillMixer.decide`, so both generators apply one rule.
 2,000-attempt pools of the same settings and chunk seeds (selection `ours`, generation `pool_unmix`; chunks of 50, CP-Gen
 25 from its generator config, the sizes of the committed rules' pools): an unmix pool (method `none`, `none/pool_unmix`) and a randmix pool
 (`skillmix_randmix/pool_randmix`, method `skillmix` with `mixing.rule=randmix` and `method.name=skillmix_randmix`: random
-Dirichlet weights), then fits the model on both (`tmg fit_coefficients`). `make generate METHOD=skillmix` does this by
-itself when the rule file is missing. The committed files of MimicGen (seven tasks) and CP-Gen (five) were fitted on 2026-11-20, each on 2,000 randmix and 2,000 unmix attempts (SoftMimicGen's Rope and Towel files came later, from pools of the same sizes);
+Dirichlet weights), then fits the model on both (`tmg fit_coefficients`) for the rule files that are missing; a rule file
+that exists is never refitted (`make fit-coefficients` refits both, or the rules of `OVERRIDES="rules=[...]"`).
+`make generate METHOD=skillmix` (or `skillmix_sparsemax`) does this by itself when its rule file is missing. The committed files of MimicGen (seven tasks) and CP-Gen (five) were fitted on 2026-11-20, each on 2,000 randmix and 2,000 unmix attempts (SoftMimicGen's Rope and Towel files came later, from pools of the same sizes);
 each file's `basis` names its pools. Pools made on the servers before 2026-11-23 keep their folder names (`<method>/pool_calib`, `none/pool_ctrl`); to fit on them, name the folders: `make fit-coefficients GENERATOR=<g> TASK=<t> SCENE=ours SELECTION=ours GENERATION=pool_unmix OVERRIDES="randmix_pools=[/data/pools/<g>/<t>/ours/ours/mixup_only/pool_calib] unmix_pools=[/data/pools/<g>/<t>/ours/ours/none/pool_ctrl]"`.
 
 The rows of the fit are the attempts that reached subtask k, labelled with the attempt's task success (not subtask k's own
@@ -84,8 +94,9 @@ The mixer returns a `MixedSegment`: the segment the generator should transform a
 `gripper`) and a `record` dict. Returning the inputs unchanged is the identity (the official behaviour). The record goes
 into the attempt's `subtasks[i]["mix"]` entry of `attempts.jsonl`; SkillMix writes `call`, `subtask`, `source_a`, `rule`,
 `mixed`, `weights`, `incompatible`, `scene_features` (and from the second subtask on `inhand_features`; with a hold test
-`held`: who holds the carried object, now and per source), with the softmax rule `scores` and `d`, with the randmix rule
-`dirichlet_c`, on a blend `symmetry` and `alignment`, and when it did nothing `identity_reason`. The fit reads `weights`,
+`held`: who holds the carried object, now and per source), with a fitted rule `scores` and `d` (with
+`min_effective_sources` also the raised `temperature`), with the randmix rule `dirichlet_c`, on a blend `symmetry` and
+`alignment` (with `max_source_distance` also `distance_cap`), and when it did nothing `identity_reason`. The fit reads `weights`,
 `scene_features`, `inhand_features` and `held` of the randmix pools.
 
 ## 1b. A new generator
@@ -104,12 +115,13 @@ else whether the pose is known. The in-hand features, the mismatch, the records 
 
 ## 2. Current values
 
-`configs/experiment/method/skillmix.yaml` holds every value:
+`configs/experiment/method/skillmix.yaml` holds every value (`skillmix_sparsemax.yaml` takes them all and sets the rule
+and the name):
 
 | Block | Key | Value | Meaning |
 |---|---|---|---|
 | `mixing` | `type` | `skillmix` | implementation (`SkillMixer`) |
-| | `rule` | `softmax` | `softmax`: the SkillMix weights; `randmix`: random Dirichlet weights for the randmix pools only |
+| | `rule` | `softmax` | `softmax` or `sparsemax` (`skillmix_sparsemax.yaml`): the SkillMix weights; `randmix`: random Dirichlet weights for the randmix pools only |
 | | `coefficients` | `<generator>/<task>` | which rule file to read |
 | | `single_source` | `best` | the one source when the fit gives `d <= 0`: `best` or `sample` (method `skillmix_sample`) |
 | | `candidates` | none (every compatible source) | `{type: nearest, k: K}` (method `skillmix_nearest`): weight only for K sources, the selected one and the K - 1 others nearest to the current scene, measured as the generator's own source selection measures it for the subtask (`SubtaskScene.source_distance` where the runtime names one: the Isaac Lab generators' official strategy, `nearest_neighbor_object` or `registration_cost`; else the reference-object pose distance of MimicGen's `nearest_neighbor_object`). K is the selection's `nn_k` (MimicGen, `selection=nearest`) or the generator's `selection_nn_k` (SoftMimicGen, DexMimicGen). With no more than K sources every source is a candidate. `ties: include` (the Isaac Lab generators) also keeps every source exactly as far as the last one kept, so a reference object at one pose in every source (Microwave, the refrigerator) leaves all sources candidates; the default `cut` keeps exactly K. Such a method has rule files (`rule_folder`) and a randmix method name (`randmix_method`) of its own |
@@ -117,8 +129,10 @@ else whether the pose is known. The in-hand features, the mismatch, the records 
 | | `gripper_events` | `{type: sign}` (default) | DexMimicGen: `{type: closure, columns: [0, 1, 2, 3]}` (`method_overrides` of its generator file) |
 | `labels` | | `executed` | the dataset stores what the simulator received (CP-Gen: `pre_noise`, its saved actions are noise-free) |
 
-A generator overrides values under `method_overrides: {<method name>: {...}}` in its own file; the randmix pools have
-the method name `skillmix_randmix`, so a generator that overrides `skillmix` lists that name too.
+A generator overrides values under `method_overrides: {<method name>: {...}}` in its own file; every rule has its own
+method name (`skillmix`, `skillmix_sparsemax`, `skillmix_randmix` for the randmix pools), so a generator that overrides
+`skillmix` lists all three. Those names run their own rule only; a variant of a fitted rule (another rule file) takes a
+name of its own, and the randmix rule runs under `skillmix_randmix` alone.
 
 ## 3. Adding a mixer variant
 

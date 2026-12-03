@@ -232,10 +232,10 @@ verify-baseline:  ## official generator vs adapter with method=none on one chunk
 	$(if $(filter true,$(call config_value,experiment/generator/$(GENERATOR),byte_verify)),@true,@echo "verify-baseline: GENERATOR=$(GENERATOR) does not declare byte_verify: true in its generator config (its reruns are not byte-identical, or it writes no important_stats.json; tmg/README.md)" >&2; exit 1)
 	$(PREP) && $(CONTAINER_RUN) verify_baseline generator=$(GENERATOR) task=$(TASK) scene=$(SCENE) selection=$(SELECTION) generation=$(GENERATION) cluster=$(CLUSTER) $(OVERRIDES)
 
-fit-coefficients:  ## fit TASK's SkillMix rule on the randmix pool (skillmix_randmix/pool_randmix) and unmix pool (none/GENERATION) of SELECTION (ours | nearest), GENERATION=pool_unmix; writes that selection's rule file coefficients/[nearest/]<task>.yaml
+fit-coefficients:  ## fit TASK's SkillMix rules on the randmix pool (skillmix_randmix/pool_randmix) and unmix pool (none/GENERATION) of SELECTION (ours | nearest), GENERATION=pool_unmix; writes that selection's rule files coefficients/[nearest/]<task>.yaml (softmax) and coefficients/[nearest/]sparsemax/<task>.yaml (one rule: OVERRIDES="rules=[sparsemax]")
 	$(PREP) && $(CONTAINER_RUN) fit_coefficients generator=$(GENERATOR) task=$(TASK) scene=$(SCENE) selection=$(SELECTION) generation=$(GENERATION) cluster=$(CLUSTER) $(OVERRIDES)
 
-coefficients:  ## build the SkillMix rule file of (TASK, SELECTION; METHOD when it has rule files of its own) from scratch when missing (the unmix and randmix pools of GENERATION=pool_unmix, then fit-coefficients)
+coefficients:  ## build the missing SkillMix rule files (softmax, sparsemax) of (TASK, SELECTION; METHOD when it has rule files of its own: only the rule it reads) from scratch (the unmix and randmix pools of GENERATION=pool_unmix, then fit-coefficients)
 	METHOD=$(filter-out none,$(strip $(METHOD))) GENERATOR=$(GENERATOR) IMAGE=$(IMAGE) TASK=$(TASK) SCENE=$(strip $(SCENE)) CLUSTER=$(CLUSTER) SELECTION=$(strip $(SELECTION)) scripts/ensure_coefficients.sh
 
 dataset:  ## write a training dataset from the finished pool (TASK, SCENE, METHOD, GENERATION, OBSERVATION=image|low_dim, CURATION=none|deminf|demo_score; OVERRIDES: size=... seed=... curation.candidates=...)

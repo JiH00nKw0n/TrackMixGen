@@ -5,22 +5,29 @@ The model (fitted by ``tmg fit_coefficients``, one block per subtask k in the ru
 ``configs/experiment/generator/<generator>/coefficients/[<folder>/]<task>.yaml``, ``mixing.coefficients``; the
 source-selection rule names the file, ``selection.coefficients``, because the selected source anchors the mix):
 
-    P(task succeeds | reached k, weights w) = sigmoid( c0 + sum_j w_j s_j + d * H(w) ),   s_j = a_j + g . phi_j
+    P(task succeeds | reached k, weights w) = sigmoid( c0 + sum_j w_j s_j + d * spread(w) ),   s_j = a_j + g . phi_j
 
 - ``phi_j`` are source j's features against the current scene (``tmg.generation.method.success_model``): |dx|, |dy|
   and the rotation angle of the reference object, and from the second subtask on the in-hand position and rotation
   distances (0 for subtask 0); a generator with a hold test adds ``inhand_mismatch``. The rule file lists them
   (``features``) and the mixer scores with that list;
 - ``a_j`` is source j's own effect, ``g`` the feature slopes shared by all sources, ``d`` the effect of spreading the
-  weight (``H(w) = -sum_j w_j log w_j``, 0 for a single source) and ``c0`` the intercept;
+  weight and ``c0`` the intercept;
 - the weights are a point of the simplex over the sources compatible with the selected source.
 
-Maximizing ``sum_j w_j s_j + d H(w)`` over the simplex gives the softmax rule (``mixing.rule: softmax``):
+The fitted rules (``mixing.rule``, ``FITTED``) differ only in how the spread is measured; the fit writes each from the
+same rows into a rule file of its own (``rule_path``):
 
-    w_j = exp(s_j / d) / sum_i exp(s_i / d)   over the compatible sources, when d > 0;
-    w = one-hot on one compatible source, when d <= 0 (spreading does not help).
+- ``softmax``: ``spread(w) = H(w) = -sum_j w_j log w_j``. Maximizing ``sum_j w_j s_j + d H(w)`` over the simplex gives
+  ``w = softmax(s / d)`` over the compatible sources; weights below ``MIN_WEIGHT`` are dropped and the rest renormalized.
+  Its file is ``coefficients/[<folder>/]<task>.yaml``.
+- ``sparsemax``: ``spread(w) = 1 - sum_j w_j^2`` (the Gini impurity). Maximizing ``sum_j w_j s_j + d (1 - |w|^2)`` gives
+  ``w = sparsemax(s / (2 d))``, the Euclidean projection onto the simplex: the sources whose score falls below a threshold
+  set by the scores themselves get exactly 0, so a few close sources share the weight and the rest are left out. Its file
+  is ``coefficients/[<folder>/]sparsemax/<task>.yaml`` (method ``skillmix_sparsemax``).
 
-With ``d <= 0`` which source gets all the weight is ``mixing.single_source``:
+For a single source both spreads are 0. With ``d <= 0`` (spreading does not help) both rules give one compatible source
+all the weight; which one is ``mixing.single_source``:
 
 - ``best``: the compatible source with the largest ``s_j``. When the sources' own effects ``a_j`` differ by more than the
   scene terms move them, every scene gets the same source (CP-Gen Threading 2026-11-23: all 1,254 successes from the
@@ -41,8 +48,7 @@ nearest-neighbour selection. The record lists the result under ``candidates`` an
 (``source_distance``) and every source's distance (``distances``) when a ranking was needed (more sources than K).
 Without it every compatible source is a candidate.
 
-Weights below ``MIN_WEIGHT`` are dropped and the rest renormalized. Nothing is set by hand: the scores, the spread effect
-(and with it the temperature) come from the fit. Sources whose gripper open/close events do not match those of the
+Nothing is set by hand: the scores, the spread effect (and with it the temperature) come from the fit. Sources whose gripper open/close events do not match those of the
 selected source cannot be time-aligned with it and get weight 0 (the record lists them under ``incompatible``).
 
 ``mixing.rule: randmix`` makes the pools the fit reads: the weights are drawn at random,
@@ -63,9 +69,27 @@ The blend itself (both rules), for subtask k of one attempt:
    record keeps per source the chosen combination and its distance to the selected source after alignment and without
    it. Without this step two sources that grasp the hammer from opposite sides are averaged into a pose between them,
    rotated about 180 degrees from both (CP-Gen Hammer Cleanup pilot 0/20, 2026-11-13).
+   With ``mixing.max_source_distance`` (below) the sources beyond the cap are then dropped.
 2. The retained segments are blended in their own reference-object frames (``event_mix.mix_many``: events at the weighted
    mean event steps, weighted mean positions, weighted rotation mean) and the result is expressed in the frame of the
    source the generator selected, so the generator's own transform moves it to the current scene unchanged.
+
+Three options change which rule file is read or how its weights are used. All are off unless the method config sets
+them, and a method that sets one runs under its own name (``configs/experiment/method``; docs/SKILLMIX_FACTOR_EXPERIMENT.md):
+
+- ``mixing.derived: <condition>``: read ``coefficients/[<folder>/]derived/<condition>/<task>.yaml`` instead of the fitted
+  file, a copy of it changed by named transforms (``tmg.generation.derive_coefficients``, ``scripts/derive_coefficients.py``):
+  for example every ``d`` set to -1 (one source per subtask, no blending) or to 1000 (nearly uniform weights).
+- ``mixing.min_effective_sources: k``: a floor on the effective number of blended sources ``1 / sum_j w_j^2``. Where the
+  fitted weights have fewer, the temperature (``d`` in ``softmax(s / d)``, ``2 d`` for sparsemax) is raised to the
+  smallest value that reaches ``k`` (``effective_floor``); with fewer than ``k`` candidate sources the weights are
+  uniform over them. This also blends a subtask whose fit gives ``d <= 0``.
+- ``mixing.max_source_distance: {rot_deg, pos_cm}`` (either may be null): after the symmetry alignment of step 1 below,
+  a retained source whose aligned pose is farther from the selected source's than either limit is dropped and the
+  remaining weights are renormalized (``cap_weights``). The distances are the ``pos_cm`` and ``rot_deg`` the alignment
+  records per source. The selected source is the reference whether or not it has weight; when every retained source is
+  beyond the cap, the one with the largest weight is kept alone (one source is not a blend). The record lists the
+  dropped sources under ``distance_cap``.
 
 Blocks, draws and records are keyed by ``SubtaskId`` (``tmg.generation.method.interfaces``). The mixer is built with the
 generator's ``Arms`` (from its layout): one arm gives ids ``k`` (MimicGen, CP-Gen, SoftMimicGen; rule-file keys
@@ -81,13 +105,13 @@ object) and the settings with which a deformable object's donors were registered
 
 The record of every call keeps the rule, the scores, the spread effect, the features, the hold flags and the weights
 (``SkillMixer.decide``). CP-Gen re-solves constraints instead of replaying segments: it blends solved poses in its own
-module (``tmg.generation.generators.cpgen.mixing``) but takes the weights, the record and the symmetry score from here,
-so both generators apply one rule.
+module (``tmg.generation.generators.cpgen.mixing``) but takes the weights, the record, the symmetry score and the
+distance cap (``SkillMixer.cap``) from here, so both generators apply one rule.
 """
 from __future__ import annotations
 
 import zlib
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -118,15 +142,76 @@ from tmg.generation.method.success_model import (
 )
 from tmg.generation.simulators.scenes import generator_config_dir
 
-RULES = ("softmax", "randmix")           # mixing.rule
 RANDMIX_METHOD = "skillmix_randmix"  # method name (pool, dataset and run folder) of the randmix rule; a method with
                                      # randmix pools of its own names it (mixing.randmix_method)
 COEFFICIENTS_DIR = "coefficients"
-MIN_WEIGHT = 1e-3                            # smaller weights are dropped and the rest renormalized
+DERIVED_DIR = "derived"                  # [<folder>/]derived/<condition>/<task>.yaml: rule files derived from a fitted one
+MIN_WEIGHT = 1e-3                        # softmax and randmix weights below it are dropped and the rest renormalized
 RANDMIX_SEED = 727272                    # second seed word of the randmix draws (the chunk seed is the first)
 SOURCE_SEED = 737373                     # second seed word of the single-source draws of mixing.single_source=sample
-SINGLE_SOURCE = ("best", "sample")       # mixing.single_source: the one source of the softmax rule when d <= 0
+SINGLE_SOURCE = ("best", "sample")       # mixing.single_source: the one source of a fitted rule when d <= 0
 RANDMIX_LOG_C = (np.log(0.05), np.log(20.0))   # c ~ LogUniform(0.05, 20) of the Dirichlet(c, ..., c) weights
+
+
+# fitted rules ---------------------------------------------------------------------------------------------------------
+def entropy(w) -> float:
+    """``H(w) = -sum_j w_j log w_j`` over the non-zero weights (the softmax rule's spread)."""
+    w = np.asarray(w, dtype=float)
+    nz = w > 0
+    return float(-(w[nz] * np.log(w[nz])).sum())
+
+
+def gini(w) -> float:
+    """``1 - sum_j w_j^2`` (the sparsemax rule's spread)."""
+    w = np.asarray(w, dtype=float)
+    return float(1.0 - (w * w).sum())
+
+
+def effective_sources(w) -> float:
+    """``1 / sum_j w_j^2``: the effective number of sources of the weights (1 for one source, n for n equal weights)."""
+    w = np.asarray(w, dtype=float)
+    return float(1.0 / (w * w).sum())
+
+
+def _softmax(z: np.ndarray) -> np.ndarray:
+    e = np.exp(z - z.max())
+    return e / e.sum()
+
+
+def _sparsemax(z: np.ndarray) -> np.ndarray:
+    """The Euclidean projection of ``z`` onto the simplex: ``max(z - tau, 0)`` with the threshold ``tau`` that makes the
+    weights sum to 1 (Martins and Astudillo 2016)."""
+    zs = np.sort(z)[::-1]
+    cumulative = np.cumsum(zs)
+    rank = np.arange(1, len(zs) + 1)
+    support = rank[zs - (cumulative - 1) / rank > 0][-1]
+    return np.maximum(z - (cumulative[support - 1] - 1) / support, 0.0)
+
+
+@dataclass(frozen=True)
+class FittedRule:
+    """One fitted rule (module docstring): its measure of the spread and the weights that maximize
+    ``sum_j w_j s_j + d * spread(w)`` over the simplex when ``d > 0``, ``project(s / (scale * d))``."""
+    spread: Callable             # weights -> spread
+    project: Callable            # z (n,) -> the maximizing point of the simplex (n,)
+    scale: float                 # z = s / (scale * d)
+    min_weight: float            # weights below it are dropped and the rest renormalized (0: none is dropped)
+    folder: str | None           # sub-folder of its rule files below a selection's folder (None: the folder itself)
+    spread_formula: str          # spread(w) and the weights as the rule file's header states them
+    weights_formula: str
+
+
+FITTED = {
+    "softmax": FittedRule(spread=entropy, project=_softmax, scale=1.0, min_weight=MIN_WEIGHT, folder=None,
+                          spread_formula="-sum_j w_j log w_j", weights_formula="softmax(s / d)"),
+    "sparsemax": FittedRule(spread=gini, project=_sparsemax, scale=2.0, min_weight=0.0, folder="sparsemax",
+                            spread_formula="1 - sum_j w_j^2", weights_formula="sparsemax(s / (2 d))"),
+}
+FITTED_RULES = tuple(FITTED)              # mixing.rule values that read a rule file
+RULES = FITTED_RULES + ("randmix",)       # mixing.rule
+# method names that run one fitted rule only (pools of different rules never share a folder); every other SkillMix
+# method name may run either fitted rule (a variant with its own name), the randmix rule runs under mixing.randmix_method
+RULE_OF_METHOD = {"skillmix": "softmax", "skillmix_sparsemax": "sparsemax"}
 
 
 # rule file ------------------------------------------------------------------------------------------------------------
@@ -155,6 +240,7 @@ class SkillMixRule:
     features: tuple = FEATURES              # the features of ``SubtaskRule.g``, in order
     held_rule: HeldRule | None = None       # the hold rule of the fit's records (generators with a hold test)
     donor_registration: dict | None = None  # deformable reference object: how the donors of the fit's records were registered
+    rule: str = "softmax"                   # the fitted rule (FITTED) the blocks belong to
 
     @property
     def per_arm(self) -> bool:
@@ -172,9 +258,10 @@ class SkillMixRule:
 
     @classmethod
     def from_mapping(cls, data: Mapping, *, name: str = "", path: str = "") -> SkillMixRule:
-        if data.get("rule") != "softmax":
-            raise ValueError(f"{path or name}: not a SkillMix softmax rule file (rule: {data.get('rule')!r}); refit it with "
-                             f"`make fit-coefficients`")
+        rule = data.get("rule")
+        if rule not in FITTED_RULES:
+            raise ValueError(f"{path or name}: not a SkillMix rule file (rule: {rule!r}, expected one of {FITTED_RULES}); "
+                             f"refit it with `make fit-coefficients`")
         n = int(data["num_sources"])
         features = check_features(data.get("features") or FEATURES)
         subtasks = {}
@@ -191,41 +278,64 @@ class SkillMixRule:
                    path=path, object_frame=None if frame is None else {"version": str(frame["version"]),
                                                                        "reference_sha256": str(frame["reference_sha256"])},
                    features=features, held_rule=HeldRule.from_mapping(data.get("held_rule")),
-                   donor_registration=None if data.get("donor_registration") is None else dict(data["donor_registration"]))
+                   donor_registration=None if data.get("donor_registration") is None else dict(data["donor_registration"]),
+                   rule=str(rule))
 
     def describe(self) -> dict:
-        return {"name": self.name, "path": self.path, "num_sources": self.num_sources,
+        return {"name": self.name, **({"rule": self.rule} if self.rule != "softmax" else {}), "path": self.path,
+                "num_sources": self.num_sources,
                 "subtasks": [key.key for key in sorted(self.subtasks, key=lambda key: key.order)]}
 
 
-def rule_path(name: str, root: Path | None = None) -> Path:
-    """``configs/experiment/generator/<generator>/coefficients/[<folder>/]<task>.yaml`` for a ``<generator>/<task>`` or
-    ``<generator>/<folder>/<task>`` name (``<folder>``: the rule files fitted for one source-selection rule)."""
+def rule_path(name: str, root: Path | None = None, *, rule: str = "softmax", derived: str | None = None) -> Path:
+    """The rule file of a ``<generator>/<task>`` or ``<generator>/<folder>/<task>`` name (``<folder>``: the rule files
+    fitted for one source-selection rule or method, ``selection.coefficients``):
+    ``configs/experiment/generator/<generator>/coefficients/[<folder>/][<rule folder>/][derived/<condition>/]<task>.yaml``.
+    The softmax rule's files are the folder's own, another fitted rule's are in its ``FittedRule.folder`` (sparsemax/);
+    ``derived`` names the condition of a derived file (``tmg.generation.derive_coefficients``)."""
     generator, *below = str(name).split("/")
     if len(below) not in (1, 2) or not all([generator, *below]):
         raise ValueError(f"rule name must be <generator>/<task> or <generator>/<folder>/<task>, got {name!r}")
-    return generator_config_dir(generator, root).joinpath(COEFFICIENTS_DIR, *below[:-1], f"{below[-1]}.yaml")
+    if rule not in FITTED:
+        raise ValueError(f"rule must be one of {FITTED_RULES}, got {rule!r}")
+    folders = [*below[:-1], *([FITTED[rule].folder] if FITTED[rule].folder else []),
+               *([DERIVED_DIR, str(derived)] if derived else [])]
+    return generator_config_dir(generator, root).joinpath(COEFFICIENTS_DIR, *folders, f"{below[-1]}.yaml")
 
 
-def load_rule(name: str, root: Path | None = None) -> SkillMixRule:
-    """Read a rule file by its name (``rule_path``) or by a path ending in .yaml."""
-    path = Path(name) if str(name).endswith(".yaml") else rule_path(name, root)
+def load_rule(name: str, root: Path | None = None, *, rule: str | None = None, derived: str | None = None) -> SkillMixRule:
+    """Read a rule file by its name (``rule_path`` of ``rule``, softmax when None, and ``derived``) or by a path ending in
+    .yaml. With ``rule`` the file must hold that rule."""
+    if str(name).endswith(".yaml"):
+        if derived:
+            raise ValueError(f"mixing.derived={derived} names a derived file of a rule name, not of the path {name}")
+        path = Path(name)
+    else:
+        path = rule_path(name, root, rule=rule or "softmax", derived=derived)
+    if not path.exists() and derived:
+        raise FileNotFoundError(
+            f"derived SkillMix rule file {path} not found. Write it from the task's fitted {rule or 'softmax'} rule with "
+            f"`python3 scripts/derive_coefficients.py --generator <gen> --task <task> --condition {derived}`.")
     if not path.exists():
         raise FileNotFoundError(
             f"SkillMix rule file {path} not found. Build it with `make coefficients GENERATOR=<gen> TASK=<task> SELECTION=<selection>` (a "
-            f"randmix pool and an unmix pool, then tmg fit_coefficients); `make generate` does this by itself for "
-            f"method skillmix.")
-    return SkillMixRule.from_mapping(yaml.safe_load(path.read_text()) or {}, name=str(name), path=str(path))
+            f"randmix pool and an unmix pool, then tmg fit_coefficients for the missing rule files); `make generate` does "
+            f"this by itself for the SkillMix methods.")
+    loaded = SkillMixRule.from_mapping(yaml.safe_load(path.read_text()) or {}, name=str(name), path=str(path))
+    if rule is not None and loaded.rule != rule:
+        raise ValueError(f"{path} holds the {loaded.rule} rule, mixing.rule is {rule}")
+    return loaded
 
 
 # weights --------------------------------------------------------------------------------------------------------------
-def _drop_small(w: np.ndarray) -> np.ndarray:
-    w = np.where(w < MIN_WEIGHT, 0.0, w)
+def _drop_below(w: np.ndarray, minimum: float) -> np.ndarray:
+    """``w`` with the weights below ``minimum`` set to 0, renormalized to sum 1."""
+    w = np.where(w < minimum, 0.0, w)
     return w / w.sum()
 
 
 def single_source(scores, compatible: list[int], u: float | None = None) -> int:
-    """The one source of the softmax rule with ``d <= 0`` (module docstring): the compatible source with the largest score
+    """The one source of a fitted rule with ``d <= 0`` (module docstring): the compatible source with the largest score
     when ``u`` is None (``best``), else the one that a uniform number ``u`` in [0, 1) picks from ``softmax(s)`` over the
     compatible sources (``sample``, inverse of the cumulative distribution)."""
     s = np.asarray(scores, dtype=float)
@@ -237,20 +347,107 @@ def single_source(scores, compatible: list[int], u: float | None = None) -> int:
     return compatible[min(int(np.searchsorted(cumulative, float(u), side="right")), len(compatible) - 1)]
 
 
-def softmax_weights(scores, d: float, compatible: list[int], u: float | None = None) -> np.ndarray:
-    """The softmax rule of the module docstring: ``softmax(s / d)`` over ``compatible`` when ``d > 0``, else one source
-    (``single_source``; ``u`` None: the best one, else drawn); weights below ``MIN_WEIGHT`` dropped."""
+def fitted_weights(rule: str, scores, d: float, compatible: list[int], u: float | None = None) -> np.ndarray:
+    """The weights of a fitted rule (module docstring): ``softmax(s / d)`` or ``sparsemax(s / (2 d))`` over
+    ``compatible`` when ``d > 0``, else one source (``single_source``; ``u`` None: the best one, else drawn)."""
     s = np.asarray(scores, dtype=float)
-    w = np.zeros(len(s))
     if not compatible:
         raise ValueError("no compatible source")
     if d <= 0:
+        w = np.zeros(len(s))
         w[single_source(s, compatible, u)] = 1.0
         return w
-    z = s[compatible] / float(d)
-    e = np.exp(z - z.max())
-    w[compatible] = e / e.sum()
-    return _drop_small(w)
+    return weights_at(rule, s, float(d), compatible)
+
+
+def weights_at(rule: str, scores, temperature: float, compatible: list[int]) -> np.ndarray:
+    """The weights of a fitted rule at a positive ``temperature`` (the fitted ``d``, or one raised by
+    ``effective_floor``): ``project(s / (scale * temperature))`` over ``compatible``, small weights dropped."""
+    fitted = FITTED[rule]
+    s = np.asarray(scores, dtype=float)
+    w = np.zeros(len(s))
+    w[compatible] = fitted.project(s[compatible] / (fitted.scale * float(temperature)))
+    return _drop_below(w, fitted.min_weight)
+
+
+def uniform_weights(num_sources: int, compatible: list[int]) -> np.ndarray:
+    """Equal weights over ``compatible`` (the limit of every fitted rule at an infinite temperature)."""
+    w = np.zeros(int(num_sources))
+    w[compatible] = 1.0 / len(compatible)
+    return w
+
+
+FLOOR_BISECTIONS = 60                    # halvings of the temperature bracket of effective_floor
+
+
+def effective_floor(rule: str, scores, d: float, compatible: list[int], k: float) -> tuple[np.ndarray, float | None] | None:
+    """``mixing.min_effective_sources: k`` (module docstring). None when the floor does not bind: the fitted weights
+    already have ``min(k, compatible sources)`` effective sources, or that target is 1 (one source needs no blend).
+    Otherwise ``(weights, temperature)``: the weights at the smallest temperature above the fitted one (above 0 when
+    ``d <= 0``) that reaches the target, found by bisection (the effective number grows with the temperature); with a
+    target of all the compatible sources, the uniform weights and temperature None (infinite)."""
+    s = np.asarray(scores, dtype=float)
+    target = min(float(k), float(len(compatible)))
+    if target <= 1:
+        return None
+
+    def reached(temperature: float) -> bool:
+        return effective_sources(weights_at(rule, s, temperature, compatible)) >= target
+
+    if d > 0 and reached(d):
+        return None
+    if target >= len(compatible):
+        return uniform_weights(len(s), compatible), None
+    low = max(float(d), 0.0)
+    high = max(2.0 * low, float(np.ptp(s[compatible])), 1e-6)
+    while not reached(high):
+        low, high = high, 2.0 * high
+    for _ in range(FLOOR_BISECTIONS):
+        middle = 0.5 * (low + high)
+        if middle <= low or middle >= high:
+            break
+        low, high = (low, middle) if reached(middle) else (middle, high)
+    return weights_at(rule, s, high, compatible), high
+
+
+@dataclass(frozen=True)
+class DistanceCap:
+    """``mixing.max_source_distance``: the largest distance of a blended source from the selected source after the
+    symmetry alignment, in the units of the alignment record (None: no limit on that quantity)."""
+    rot_deg: float | None = None
+    pos_cm: float | None = None
+
+    @classmethod
+    def from_config(cls, cfg: Mapping | None) -> DistanceCap | None:
+        """The cap of a ``mixing.max_source_distance`` block; None (off) for a missing block or one without a limit."""
+        cfg = dict(cfg or {})
+        unknown = sorted(set(cfg) - {"rot_deg", "pos_cm"})
+        if unknown:
+            raise ValueError(f"mixing.max_source_distance: unknown keys {unknown}; known: rot_deg, pos_cm")
+        limits = {key: None if cfg.get(key) is None else float(cfg[key]) for key in ("rot_deg", "pos_cm")}
+        return None if all(v is None for v in limits.values()) else cls(**limits)
+
+    def describe(self) -> dict:
+        return {"rot_deg": self.rot_deg, "pos_cm": self.pos_cm}
+
+    def exceeded(self, distance: Mapping) -> bool:
+        """Whether a source with the alignment record ``distance`` (``pos_cm``, ``rot_deg``) is beyond the cap."""
+        return any(limit is not None and float(distance[key]) > limit for key, limit in self.describe().items())
+
+
+def cap_weights(w, distances: Mapping, cap: DistanceCap) -> tuple[np.ndarray, list[int]]:
+    """``(weights, dropped sources)``: ``w`` without the sources beyond ``cap``, renormalized. ``distances`` maps a source
+    index (as a string, the alignment record's keys) to its ``pos_cm`` and ``rot_deg`` from the selected source; a source
+    without an entry (the selected source itself) is never dropped. When every source with weight is beyond the cap, the
+    one with the largest weight is kept alone."""
+    w = np.asarray(w, dtype=float)
+    beyond = [j for j in np.flatnonzero(w > 0) if str(j) in distances and cap.exceeded(distances[str(j)])]
+    kept = np.array(w)
+    kept[beyond] = 0.0
+    if kept.sum() <= 0:
+        kept[int(np.argmax(w))] = 1.0
+    dropped = [int(j) for j in beyond if kept[j] == 0]
+    return kept / kept.sum(), dropped
 
 
 class ArmStreams:
@@ -324,7 +521,7 @@ def randmix_weights(draw: tuple[float, np.ndarray, int], compatible: list[int]) 
         w[compatible[fallback % len(compatible)]] = 1.0
         return w
     w[compatible] = gc / gc.sum()
-    return _drop_small(w)
+    return _drop_below(w, MIN_WEIGHT)
 
 
 def object_pose_distances(current_pose, source_poses, position_weight: float = 1.0, rotation_weight: float = 1.0) -> np.ndarray:
@@ -528,16 +725,22 @@ class SkillMixer:
 
     def __init__(self, *, rule: str = "softmax", coefficients: SkillMixRule | None = None, chunk_seed: int = 0,
                  gripper_events: Mapping | None = None, symmetries: Mapping | None = None, single_source: str = "best",
-                 arms: Arms | None = None, candidates: Mapping | None = None):
+                 arms: Arms | None = None, candidates: Mapping | None = None, max_source_distance: Mapping | None = None,
+                 min_effective_sources: float | None = None):
         if rule not in RULES:
             raise ValueError(f"mixing.rule must be one of {RULES}, got {rule!r}")
-        if rule == "softmax" and coefficients is None:
-            raise ValueError("mixing.rule=softmax needs the task's rule file (mixing.coefficients)")
+        if rule in FITTED_RULES and (coefficients is None or coefficients.rule != rule):
+            raise ValueError(f"mixing.rule={rule} needs the task's {rule} rule file (mixing.coefficients)")
         if single_source not in SINGLE_SOURCE:
             raise ValueError(f"mixing.single_source must be one of {SINGLE_SOURCE}, got {single_source!r}")
+        if min_effective_sources is not None and rule not in FITTED_RULES:
+            raise ValueError(f"mixing.min_effective_sources raises the temperature of a fitted rule {FITTED_RULES}, "
+                             f"not of mixing.rule={rule}")
         self.rule = rule
         self.coefficients = coefficients                   # the fitted rule file; None for the randmix rule
         self.single_source = single_source
+        self.max_distance = DistanceCap.from_config(max_source_distance)       # None: no cap
+        self.min_effective = None if min_effective_sources is None else float(min_effective_sources)   # None: no floor
         self.arms = Arms.of(arms)
         self.draws = RandmixDraws(chunk_seed, self.arms)
         self.sources = SourceDraws(chunk_seed, self.arms)
@@ -549,26 +752,42 @@ class SkillMixer:
 
     @classmethod
     def from_config(cls, cfg: Mapping, *, chunk_seed: int, method_name: str, arms: Arms | None = None) -> SkillMixer:
-        """``mixing.coefficients``: a rule name (``rule_path``) or a path to a rule file; ``mixing.rule``: softmax | randmix.
-        The randmix rule needs no rule file (it draws the weights). Random weights are randmix data, not SkillMix,
-        so that rule runs under the randmix method name (``mixing.randmix_method``, by default ``RANDMIX_METHOD``) and
-        no other rule does: the name is the pool, dataset and run folder and the key of a generator's
-        ``method_overrides``."""
+        """``mixing.coefficients``: a rule name (``rule_path``) or a path to a rule file; ``mixing.rule``: softmax |
+        sparsemax | randmix; ``mixing.derived``, ``mixing.max_source_distance`` and ``mixing.min_effective_sources``: the
+        options of the module docstring (absent: off). The randmix rule needs no rule file (it draws the weights). The
+        method name is the pool, dataset and run folder and the key of a generator's ``method_overrides``, so pools of
+        different rules never share it: random weights are randmix data, not SkillMix, and run under the randmix method
+        name alone (``mixing.randmix_method``, by default ``RANDMIX_METHOD``); the names of ``RULE_OF_METHOD`` run their
+        own fitted rule only; any other name (a variant with its own name) may run either fitted rule."""
         rule = str(cfg.get("rule", "softmax"))
+        if rule not in RULES:
+            raise ValueError(f"mixing.rule must be one of {RULES}, got {rule!r}")
         randmix_method = str(cfg.get("randmix_method") or RANDMIX_METHOD)
         if (rule == "randmix") != (method_name == randmix_method):
             raise ValueError(f"method {method_name!r} with mixing.rule={rule}: the randmix rule and the method name "
                              f"{randmix_method} go together (method.mixing.rule=randmix method.name={randmix_method})")
-        coefficients = None if rule == "randmix" else load_rule(str(cfg["coefficients"]))
+        if RULE_OF_METHOD.get(method_name, rule) != rule:
+            raise ValueError(f"method {method_name!r} with mixing.rule={rule}: {method_name!r} is the method of the "
+                             f"{RULE_OF_METHOD[method_name]} rule (the {rule} rule: method "
+                             f"{ {r: m for m, r in RULE_OF_METHOD.items()}.get(rule, 'of a variant')!r})")
+        coefficients = None if rule == "randmix" else load_rule(str(cfg["coefficients"]), rule=rule,
+                                                                derived=cfg.get("derived"))
         return cls(rule=rule, coefficients=coefficients, chunk_seed=chunk_seed, gripper_events=cfg.get("gripper_events"),
                    symmetries=cfg.get("symmetries"), single_source=str(cfg.get("single_source", "best")), arms=arms,
-                   candidates=cfg.get("candidates"))
+                   candidates=cfg.get("candidates"), max_source_distance=cfg.get("max_source_distance"),
+                   min_effective_sources=cfg.get("min_effective_sources"))
 
     def describe(self) -> dict:
+        """What the mixer is; the options of the module docstring are listed only when set."""
+        options = {}
+        if self.max_distance is not None:
+            options["max_source_distance"] = self.max_distance.describe()
+        if self.min_effective is not None:
+            options["min_effective_sources"] = self.min_effective
         return {"type": "skillmix", "rule": self.rule, "single_source": self.single_source,
                 "coefficients": None if self.coefficients is None else self.coefficients.describe(),
                 "gripper_events": self.detector.name, "symmetries": self.symmetries, "arms": list(self.arms.names),
-                "candidates": None if self.candidates is None else self.candidates.describe()}
+                "candidates": None if self.candidates is None else self.candidates.describe(), **options}
 
     def begin_attempt(self) -> None:
         """Called by the runtime when an attempt starts (forgets the draws of the previous attempt)."""
@@ -583,11 +802,17 @@ class SkillMixer:
         block = self.coefficients.block(subtask)
         s = block.scores(source_features(scene, self.coefficients.features))
         about = {"scores": [round(float(v), 4) for v in s], "d": round(block.d, 4)}
+        floored = None if self.min_effective is None else effective_floor(self.rule, s, block.d, compatible, self.min_effective)
+        if floored is not None:
+            w, temperature = floored
+            about.update(min_effective_sources=self.min_effective,
+                         temperature="inf" if temperature is None else round(temperature, 6))
+            return w, about
         u = None
         if block.d <= 0 and self.single_source == "sample":
             u = self.sources.draw(subtask)
             about["source_draw"] = round(u, 6)
-        return softmax_weights(s, block.d, compatible, u), about
+        return fitted_weights(self.rule, s, block.d, compatible, u), about
 
     def decide(self, scene: SubtaskScene, primary: int, series: list) -> tuple[np.ndarray, dict]:
         """The decision of one subtask, the same for every generator: ``(weights (J,), record)`` from the scene and the
@@ -620,6 +845,19 @@ class SkillMixer:
         if scene.donor_registration is not None:
             record["registration"] = dict(scene.donor_registration)
         return w, record
+
+    def cap(self, w: np.ndarray, distances: Mapping, record: dict) -> np.ndarray:
+        """``mixing.max_source_distance`` (module docstring), the same call for every generator: ``w`` without the sources
+        whose alignment record in ``distances`` (source index as a string -> ``pos_cm``, ``rot_deg`` from the selected
+        source) is beyond the cap, renormalized. ``record`` (the decision's) then holds the weights that are blended and,
+        under ``distance_cap``, the limits, the dropped sources and the weights before. Unchanged without a cap."""
+        if self.max_distance is None:
+            return w
+        capped, dropped = cap_weights(w, distances, self.max_distance)
+        record["distance_cap"] = {**self.max_distance.describe(), "dropped": dropped, "n_dropped": len(dropped),
+                                  "weights_before": record.get("weights")}
+        record["weights"] = [round(float(v), 4) for v in capped]
+        return capped
 
     def check_scene(self, scene: SubtaskScene) -> None:
         """The scene's features are only comparable with the fit's when both were measured the same way: the nodal frame
@@ -682,6 +920,9 @@ class SkillMixer:
         symmetry = self._align(context, keep, series, poses, eef_obj)
         if symmetry:
             record["symmetry"] = symmetry
+        w = self.cap(w, symmetry, record)
+        within = [i for i, j in enumerate(keep) if w[j] > 0]
+        keep, poses, eef_obj = ([items[i] for i in within] for items in (keep, poses, eef_obj))
         mixed_obj, grip, meta = mix_many(poses, [series[j] for j in keep], w[keep])
         eef_mixed = mix_many([e[None] for e in eef_obj], [np.full(1, series[j][0]) for j in keep], w[keep])[0][0]
         obj_primary = np.asarray(context.src_object_poses[primary], dtype=float)
@@ -691,12 +932,14 @@ class SkillMixer:
         return MixedSegment(obj_primary @ eef_mixed, transform_all(obj_primary, mixed_obj), gripper, record)
 
     def _align(self, context: MixContext, keep: list[int], series: list, poses: list, eef_obj: list) -> dict:
-        """Step 1 of the module docstring, in place on ``poses`` and ``eef_obj`` (object frames of the ``keep`` sources)."""
+        """Step 1 of the module docstring, in place on ``poses`` and ``eef_obj`` (object frames of the ``keep`` sources).
+        Returns the alignment record per source other than the selected one: empty when there is none, or when the only
+        candidate is the identity and no distance cap needs the distances."""
         primary = int(context.primary)
         g = np.asarray(context.src_segments[primary][2], dtype=float)
         candidates = symmetry_candidates(self.symmetries.get(str(context.scene.reference_object)),
                                          self._scalar_commands(g.reshape(len(g), -1)))
-        if len(candidates) == 1 or keep == [primary]:
+        if keep == [primary] or (len(candidates) == 1 and self.max_distance is None):
             return {}
         frame = invert(np.asarray(context.src_object_poses[primary], dtype=float))
         reference = frame @ np.asarray(context.src_segments[primary][1], dtype=float)[key_step(series[primary])]

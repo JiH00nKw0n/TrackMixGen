@@ -1,5 +1,5 @@
-"""SkillMix: the features, the softmax and randmix weights, the rule files, the subtask ids and the mixer (the fit:
-test_fit.py)."""
+"""SkillMix: the features, the softmax, sparsemax and randmix weights, the rule files, the subtask ids, the mixer and its
+options (the fit: test_fit.py)."""
 from pathlib import Path
 
 import numpy as np
@@ -10,15 +10,22 @@ from tmg.generation.method.interfaces import Arms, HeldRule, HeldTest, MixContex
 from tmg.generation.method.skillmix import (
     MIN_WEIGHT,
     RANDMIX_SEED,
+    DistanceCap,
     RandmixDraws,
     SkillMixer,
     SkillMixRule,
     SourceDraws,
     SubtaskRule,
+    cap_weights,
+    effective_floor,
+    effective_sources,
+    entropy,
+    fitted_weights,
+    gini,
     load_rule,
     randmix_weights,
+    rule_path,
     single_source,
-    softmax_weights,
 )
 from tmg.generation.method.success_model import (
     FEATURES,
@@ -44,10 +51,11 @@ def flat(p):
     return [*p[:3, 3], *p[:3, :3].reshape(-1)]
 
 
-def _rule(n, a=None, g=None, d=1.0, subtasks=(0,)):
+def _rule(n, a=None, g=None, d=1.0, subtasks=(0,), rule="softmax"):
     a = np.zeros(n) if a is None else np.asarray(a, dtype=float)
     g = np.zeros(5) if g is None else np.asarray(g, dtype=float)
-    return SkillMixRule(name="g/t", num_sources=n, subtasks={S(k): SubtaskRule(a=a, g=g, d=float(d), c0=0.0) for k in subtasks})
+    return SkillMixRule(name="g/t", num_sources=n, subtasks={S(k): SubtaskRule(a=a, g=g, d=float(d), c0=0.0) for k in subtasks},
+                        rule=rule)
 
 
 # features and rows ----------------------------------------------------------------------------------------------------
@@ -63,25 +71,25 @@ def test_scene_and_inhand_features():
 # weights --------------------------------------------------------------------------------------------------------------
 def test_softmax_weights_are_the_softmax_of_the_scores_over_the_spread_effect():
     s = np.array([1.0, 0.0, -1.0, 3.0])
-    w = softmax_weights(s, 0.5, [0, 1, 2])                 # source 3 incompatible: weight 0 whatever its score
+    w = fitted_weights("softmax", s, 0.5, [0, 1, 2])                 # source 3 incompatible: weight 0 whatever its score
     e = np.exp(np.array([1.0, 0.0, -1.0]) / 0.5)
     assert np.allclose(w, [*(e / e.sum()), 0.0]) and w.sum() == pytest.approx(1.0)
-    hot = softmax_weights(s, 0.05, [0, 1, 2, 3])           # small d: nearly the best source alone
+    hot = fitted_weights("softmax", s, 0.05, [0, 1, 2, 3])           # small d: nearly the best source alone
     assert hot[3] == pytest.approx(1.0) and hot[:3].sum() < 1e-6
-    flat_w = softmax_weights(s, 1e6, [0, 1, 2, 3])          # large d: nearly uniform
+    flat_w = fitted_weights("softmax", s, 1e6, [0, 1, 2, 3])          # large d: nearly uniform
     assert np.allclose(flat_w, 0.25, atol=1e-5)
 
 
 def test_softmax_weights_take_the_best_compatible_source_when_spreading_does_not_help():
     s = np.array([0.2, 0.9, 0.5])
-    assert softmax_weights(s, 0.0, [0, 1, 2]).tolist() == [0.0, 1.0, 0.0]
-    assert softmax_weights(s, -0.7, [0, 2]).tolist() == [0.0, 0.0, 1.0]      # source 1 incompatible
+    assert fitted_weights("softmax", s, 0.0, [0, 1, 2]).tolist() == [0.0, 1.0, 0.0]
+    assert fitted_weights("softmax", s, -0.7, [0, 2]).tolist() == [0.0, 0.0, 1.0]      # source 1 incompatible
     with pytest.raises(ValueError):
-        softmax_weights(s, 1.0, [])
+        fitted_weights("softmax", s, 1.0, [])
 
 
 def test_softmax_weights_drop_weights_below_the_minimum_and_renormalize():
-    w = softmax_weights(np.array([0.0, -10.0, 0.0]), 1.0, [0, 1, 2])
+    w = fitted_weights("softmax", np.array([0.0, -10.0, 0.0]), 1.0, [0, 1, 2])
     assert np.exp(-10) / (2 + np.exp(-10)) < MIN_WEIGHT
     assert w.tolist() == [0.5, 0.0, 0.5]
 
@@ -129,7 +137,7 @@ def test_committed_rule_files_load_and_give_weights():
                 assert block.a.shape == (10,) and block.g.shape == (5,) and np.isfinite(block.d)
                 if k == 0:
                     assert np.allclose(block.g[3:], 0.0)          # no in-hand terms in the first subtask
-                w = softmax_weights(block.scores(np.hstack([np.full((10, 3), 0.05), np.full((10, 2), 0.01)])), block.d, list(range(10)))
+                w = fitted_weights("softmax", block.scores(np.hstack([np.full((10, 3), 0.05), np.full((10, 2), 0.01)])), block.d, list(range(10)))
                 assert w.sum() == pytest.approx(1.0) and (w >= 0).all()
     # the MimicGen fits favour spreading the weight (d > 0) in every subtask
     assert all(b.d > 0 for t in COMMITTED["mimicgen"] for b in load_rule(f"mimicgen/{t}").subtasks.values())
@@ -356,7 +364,7 @@ def test_a_coefficient_file_of_the_removed_above_mean_rule_is_refused(tmp_path):
     old = tmp_path / "old.yaml"
     old.write_text(yaml.safe_dump({"generator": "g", "task": "t", "num_sources": 2, "subtasks": {
         0: {"alpha": {0: 0.1, 1: -0.2}, "slopes": {"dx": -1.0, "dy": -1.0, "rotation": -0.5}}}}))
-    with pytest.raises(ValueError, match="not a SkillMix softmax rule"):
+    with pytest.raises(ValueError, match="not a SkillMix rule file"):
         load_rule(str(old))
     with pytest.raises(FileNotFoundError, match="make coefficients"):
         load_rule(str(tmp_path / "missing.yaml"))
@@ -394,9 +402,9 @@ def test_single_source_is_the_best_or_drawn_from_the_softmax_of_the_scores():
     p = np.exp(s[:3]) / np.exp(s[:3]).sum()
     assert np.allclose([np.mean(draws == j) for j in range(3)], p, atol=0.015)     # sample: softmax(s), T = 1
     assert not np.any(draws == 3)                                    # an incompatible source is never drawn
-    w = softmax_weights(s, -0.5, [0, 1, 2], u=0.999)
+    w = fitted_weights("softmax", s, -0.5, [0, 1, 2], u=0.999)
     assert w.tolist() == [0.0, 0.0, 1.0, 0.0]                         # the top of the cumulative distribution
-    assert softmax_weights(s, -0.5, [0, 1, 2], u=0.0).tolist() == [1.0, 0.0, 0.0, 0.0]
+    assert fitted_weights("softmax", s, -0.5, [0, 1, 2], u=0.0).tolist() == [1.0, 0.0, 0.0, 0.0]
 
 
 def test_source_draws_are_reproducible_and_kept_within_an_attempt():
@@ -798,3 +806,225 @@ def test_the_mixer_checks_the_deformable_frame_against_the_rule_file(tmp_path):
     with pytest.raises(ValueError, match="object frame"):
         mix(_rule(2), frame)                                          # a rule fitted without frames
     assert "weights" in mix(_rule(2), None).record                    # a rigid reference object: nothing to check
+
+
+# the sparsemax rule ---------------------------------------------------------------------------------------------------
+def test_sparsemax_weights_are_the_projection_of_the_scores_onto_the_simplex():
+    s = np.array([1.0, 0.8, -1.0, 3.0])
+    w = fitted_weights("sparsemax", s, 0.5, [0, 1, 2])     # z = s / (2 d) = s: 1.0, 0.8, -1.0 over the compatible sources
+    assert np.allclose(w, [0.6, 0.4, 0.0, 0.0])            # threshold 0.4: the weakest source gets exactly 0
+    far = fitted_weights("sparsemax", np.array([2.0, 0.0, 0.0]), 0.25, [0, 1, 2])
+    assert far.tolist() == [1.0, 0.0, 0.0]                 # a clear best source takes all the weight, no small weights
+    assert np.allclose(fitted_weights("sparsemax", s, 1e6, [0, 1, 2, 3]), 0.25)          # large d: uniform
+    assert fitted_weights("sparsemax", s, -0.1, [0, 1, 2]).tolist() == [1.0, 0.0, 0.0, 0.0]   # d <= 0: the best alone
+    small = fitted_weights("sparsemax", np.array([1.0, 0.0002, 0.0]), 0.5, [0, 1, 2])
+    assert 0 < small[1] < 1e-3 and small[2] == 0.0         # no minimum weight: only the projection sets a weight to 0
+    # the weights maximize sum w s + d (1 - |w|^2) over the simplex: no other point of the simplex does better
+    rng = np.random.default_rng(0)
+    best = w[:3] @ s[:3] + 0.5 * gini(w[:3])
+    assert all(v @ s[:3] + 0.5 * gini(v) <= best + 1e-12 for v in rng.dirichlet(np.ones(3), size=2000))
+
+
+def test_spreads_are_zero_for_a_single_source_and_largest_when_uniform():
+    assert entropy([0.0, 1.0, 0.0]) == 0.0 and gini([0.0, 1.0, 0.0]) == 0.0
+    assert entropy([0.5, 0.5]) == pytest.approx(np.log(2)) and gini([0.5, 0.5]) == pytest.approx(0.5)
+
+
+def test_each_fitted_rule_has_its_own_file_beside_the_softmax_file_of_its_folder(tmp_path):
+    """The softmax file is the folder's own <task>.yaml (the paths the servers read); sparsemax is in sparsemax/ below the
+    same folder, a derived file in derived/<condition>/."""
+    base = rule_path("mimicgen/square", tmp_path).parent
+    assert rule_path("mimicgen/square", tmp_path, rule="sparsemax") == base / "sparsemax" / "square.yaml"
+    assert rule_path("mimicgen/nearest/square", tmp_path, rule="sparsemax") == base / "nearest" / "sparsemax" / "square.yaml"
+    assert rule_path("mimicgen/square", tmp_path, derived="uniform") == base / "derived" / "uniform" / "square.yaml"
+    assert rule_path("mimicgen/skillmix_nearest/square", tmp_path) == base / "skillmix_nearest" / "square.yaml"
+    with pytest.raises(ValueError, match="rule must be one of"):
+        rule_path("mimicgen/square", tmp_path, rule="randmix")
+
+
+def test_every_committed_sparsemax_rule_file_loads_and_mixes():
+    """Each committed sparsemax file is a sparsemax rule next to a softmax file of the same task and sources, and gives
+    weights on the simplex; a file of the other rule is refused for it."""
+    root = Path(__file__).resolve().parents[2] / "configs" / "experiment" / "generator"
+    files = sorted(root.glob("*/coefficients/sparsemax/*.yaml"))
+    assert {(f.parents[2].name, f.stem) for f in files} >= {("mimicgen", t) for t in COMMITTED["mimicgen"]}
+    for path in files:
+        name = f"{path.parents[2].name}/{path.stem}"
+        rule, softmax = load_rule(name, rule="sparsemax"), load_rule(name, rule="softmax")
+        assert rule.rule == "sparsemax" and rule.path == str(path) and rule.num_sources == softmax.num_sources
+        assert set(rule.subtasks) == set(softmax.subtasks) and rule.describe()["rule"] == "sparsemax"
+        n = rule.num_sources
+        for key, block in rule.subtasks.items():
+            w = fitted_weights("sparsemax", block.scores(np.full((n, len(rule.features)), 0.02)), block.d, list(range(n)))
+            assert w.sum() == pytest.approx(1.0) and (w >= 0).all()
+        with pytest.raises(ValueError, match="holds the sparsemax rule"):
+            load_rule(str(path), rule="softmax")
+
+
+def test_skillmix_sparsemax_reads_its_own_file_and_the_method_names_keep_their_rules():
+    common = {"enabled": True, "type": "skillmix", "coefficients": "mimicgen/square"}
+    sparse = build_method({"name": "skillmix_sparsemax", "mixing": {**common, "rule": "sparsemax"}}, chunk_seed=0).mixer
+    assert sparse.rule == "sparsemax" and sparse.coefficients.path.endswith("coefficients/sparsemax/square.yaml")
+    softmax = build_method({"name": "skillmix", "mixing": {**common, "rule": "softmax"}}, chunk_seed=0).mixer
+    assert softmax.coefficients.path.endswith("coefficients/square.yaml") and "rule" not in softmax.describe()["coefficients"]
+    for name, rule in (("skillmix", "sparsemax"), ("skillmix_sparsemax", "softmax")):
+        with pytest.raises(ValueError, match="is the method of the"):
+            build_method({"name": name, "mixing": {**common, "rule": rule}}, chunk_seed=0)
+    variant = build_method({"name": "skillmix_nearest", "mixing": {**common, "coefficients": "mimicgen/skillmix_nearest/square",
+                                                                    "rule": "softmax"}}, chunk_seed=0).mixer
+    assert variant.coefficients.path.endswith("coefficients/skillmix_nearest/square.yaml")    # a variant runs a fitted rule
+    with pytest.raises(ValueError, match="mixing.rule=sparsemax needs the task's sparsemax rule file"):
+        SkillMixer(rule="sparsemax", coefficients=_rule(2))
+    ctx = _context([_segment(0.0), _segment(0.01), _segment(0.02)], [pose(0.0), pose(0.01), pose(0.3)], 0, pose(0.0))
+    rec = SkillMixer(rule="sparsemax", coefficients=_rule(3, g=[-10.0, 0, 0, 0, 0], d=0.05, rule="sparsemax")).mix(ctx).record
+    assert rec["rule"] == "sparsemax" and rec["weights"][2] == 0.0 and sum(rec["weights"]) == pytest.approx(1.0)
+
+
+def test_the_softmax_mixer_output_on_a_committed_rule_file_is_unchanged():
+    """Regression: the softmax mixer on the committed MimicGen Square file gives the weights, scores and blended segment
+    it gave before the sparsemax rule and the mixer options were added (values of main at eac34fe / 18d1298)."""
+    def seg(obj, y, T=6):
+        g = np.eye(4)
+        g[:3, :3] = np.diag([1.0, -1.0, -1.0])
+        g[:3, 3] = [0.0, y, 0.03]
+        t = np.stack([obj @ g for _ in range(T)])
+        t[:, 2, 3] += np.linspace(0.05, 0.0, T)
+        return (t[0], t, np.where(np.arange(T) >= 3, 1.0, -1.0).reshape(-1, 1))
+
+    objs = [pose(0.02 * j, -0.01 * j, yaw=0.05 * j) for j in range(10)]
+    segs = [seg(o, -0.06 + 0.003 * j) for j, o in enumerate(objs)]
+    mixer = build_method({"name": "skillmix", "mixing": {"enabled": True, "type": "skillmix", "rule": "softmax",
+                                                         "coefficients": "mimicgen/square"}}, chunk_seed=7).mixer
+    out = mixer.mix(_context(segs, objs, 3, pose(0.05, -0.02, yaw=0.1)))
+    rec = out.record
+    assert rec["weights"] == [0.0917, 0.0859, 0.0797, 0.0992, 0.0609, 0.2997, 0.0309, 0.0408, 0.0011, 0.2101]
+    assert rec["scores"] == [0.1738, 0.1414, 0.1038, 0.2127, -0.0295, 0.7607, -0.3658, -0.2285, -2.0139, 0.5845]
+    assert rec["d"] == 0.4958 and "distance_cap" not in rec and "temperature" not in rec
+    assert np.allclose(out.targets[0][:3], [[0.988771078, 0.149438132, 0.0, 0.066879321],
+                                            [0.149438132, -0.988771078, 0.0, -0.075517657], [0.0, 0.0, -1.0, 0.08]], atol=1e-9)
+    assert np.allclose(out.targets[-1][:3, 3], [0.066879321, -0.075517657, 0.03], atol=1e-9)
+    assert np.allclose(np.asarray(out.gripper).reshape(-1), [-1, -1, -1, 1, 1, 1])
+    assert "max_source_distance" not in mixer.describe() and "min_effective_sources" not in mixer.describe()
+
+
+# the mixer options: effective-source floor, distance cap, derived rule files -----------------------------------------
+def test_effective_floor_raises_the_temperature_only_where_the_weights_are_too_concentrated():
+    scores, everyone = np.array([2.0, 1.0, 0.0, -1.0, -3.0]), [0, 1, 2, 3, 4]
+    assert effective_sources([1.0, 0, 0]) == 1.0 and effective_sources([0.25] * 4) == pytest.approx(4.0)
+    # the fitted weights already have 3 effective sources: the floor does not bind and they stand
+    assert effective_sources(fitted_weights("softmax", scores, 5.0, everyone)) > 3
+    assert effective_floor("softmax", scores, 5.0, everyone, 3) is None
+    # too concentrated: the smallest temperature above the fitted one that reaches the floor
+    assert effective_sources(fitted_weights("softmax", scores, 0.3, everyone)) < 1.2
+    w, temperature = effective_floor("softmax", scores, 0.3, everyone, 3)
+    assert temperature > 0.3 and effective_sources(w) == pytest.approx(3.0, abs=1e-3)
+    assert np.allclose(w, fitted_weights("softmax", scores, temperature, everyone)) and list(np.argsort(-w)) == everyone
+    # d <= 0 (one source by the fit) is blended too, over the compatible sources only
+    w, temperature = effective_floor("softmax", scores, -0.5, [0, 2, 3, 4], 2)
+    assert temperature > 0 and w[1] == 0 and effective_sources(w) == pytest.approx(2.0, abs=1e-3)
+    # fewer compatible sources than the floor: they share the weight equally; one source needs no blend
+    w, temperature = effective_floor("softmax", scores, 0.3, [0, 3], 3)
+    assert temperature is None and w.tolist() == [0.5, 0, 0, 0.5, 0]
+    assert effective_floor("softmax", scores, -0.5, [2], 3) is None and effective_floor("softmax", scores, 0.3, everyone, 1) is None
+    w, temperature = effective_floor("sparsemax", scores, 0.3, everyone, 3)          # the sparsemax rule in the same way
+    assert temperature > 0.3 and effective_sources(w) == pytest.approx(3.0, abs=1e-3)
+
+
+def test_min_effective_sources_changes_the_mixer_weights_and_is_off_by_default():
+    rule = _rule(4, a=[2.0, 1.0, 0.0, -1.0], d=0.2, subtasks=(0, 1))
+    rule.subtasks[S(1)] = SubtaskRule(a=rule.subtasks[S(0)].a, g=np.zeros(5), d=-1.0, c0=0.0)
+    series = [np.full(4, -1.0)] * 4
+    plain, rec = SkillMixer(coefficients=rule).decide(scene(4), 0, series)
+    assert effective_sources(plain) < 1.1 and "temperature" not in rec and "min_effective_sources" not in rec
+    mixer = SkillMixer(coefficients=rule, min_effective_sources=3)
+    for k in (0, 1):                                      # the blended subtask and the one the fit gives one source
+        w, rec = mixer.decide(scene(4, k=k), 0, series)
+        assert effective_sources(w) == pytest.approx(3.0, abs=1e-3) and rec["min_effective_sources"] == 3
+        assert rec["temperature"] > 0.2 and rec["d"] == (0.2, -1.0)[k]
+    w, rec = SkillMixer(coefficients=_rule(4, d=1.0), min_effective_sources=3).decide(scene(4), 0, series)
+    assert w.tolist() == [0.25] * 4 and "temperature" not in rec          # equal scores: 4 effective sources already
+    assert mixer.describe()["min_effective_sources"] == 3 and "min_effective_sources" not in SkillMixer(coefficients=rule).describe()
+    with pytest.raises(ValueError, match="min_effective_sources"):
+        SkillMixer(rule="randmix", min_effective_sources=3)
+
+
+def test_cap_weights_drops_the_sources_beyond_the_cap_and_renormalizes():
+    distances = {"1": {"pos_cm": 1.0, "rot_deg": 10.0}, "2": {"pos_cm": 1.0, "rot_deg": 31.0}, "3": {"pos_cm": 3.5, "rot_deg": 2.0}}
+    cap = DistanceCap.from_config({"rot_deg": 30, "pos_cm": 3})
+    w, dropped = cap_weights([0.4, 0.2, 0.2, 0.2], distances, cap)
+    assert dropped == [2, 3] and w.tolist() == pytest.approx([2 / 3, 1 / 3, 0, 0])      # the selected source (0) has no entry
+    w, dropped = cap_weights([0.4, 0.2, 0.2, 0.2], distances, DistanceCap.from_config({"rot_deg": 30, "pos_cm": None}))
+    assert dropped == [2] and w.tolist() == pytest.approx([0.5, 0.25, 0, 0.25])          # no limit on the position
+    w, dropped = cap_weights([0.4, 0.2, 0.2, 0.2], distances, DistanceCap.from_config({"rot_deg": 31, "pos_cm": 3.5}))
+    assert dropped == [] and w.tolist() == pytest.approx([0.4, 0.2, 0.2, 0.2])           # at the limit is within it
+    # the selected source has no weight and every retained source is beyond the cap: the largest weight stays alone
+    w, dropped = cap_weights([0.0, 0.0, 0.3, 0.7], distances, cap)
+    assert dropped == [2] and w.tolist() == [0, 0, 0, 1.0]
+    assert DistanceCap.from_config(None) is None and DistanceCap.from_config({"rot_deg": None, "pos_cm": None}) is None
+    with pytest.raises(ValueError, match="unknown keys"):
+        DistanceCap.from_config({"rot": 30})
+
+
+def _cap_case():
+    """Four sources that grasp the hammer 0, 2, 8 and 2 cm (the last turned 40 degrees) from the selected source's grasp."""
+    objs = [pose(0.0)] * 4
+    segs = [_grasp_segment(objs[0], -0.06, 0.0), _grasp_segment(objs[1], -0.08, 0.0), _grasp_segment(objs[2], -0.14, 0.0),
+            _grasp_segment(objs[3], -0.08, np.radians(40.0))]
+    return segs, objs
+
+
+def test_skillmix_mixer_leaves_out_the_sources_beyond_the_distance_cap():
+    segs, objs = _cap_case()
+    rule = _rule(4)                                       # equal scores: equal weights
+    plain = SkillMixer(coefficients=rule).mix(_hammer_context(segs, objs))
+    assert plain.record["weights"] == [0.25] * 4 and "distance_cap" not in plain.record
+    capped = SkillMixer(coefficients=rule, max_source_distance={"rot_deg": 30, "pos_cm": 3}).mix(_hammer_context(segs, objs))
+    rec = capped.record
+    assert rec["symmetry"]["2"]["pos_cm"] == pytest.approx(8.0, abs=0.01) and rec["symmetry"]["3"]["rot_deg"] == pytest.approx(40.0, abs=0.1)
+    assert rec["weights"] == [0.5, 0.5, 0.0, 0.0] and rec["mixed"]
+    assert rec["distance_cap"] == {"rot_deg": 30.0, "pos_cm": 3.0, "dropped": [2, 3], "n_dropped": 2, "weights_before": [0.25] * 4}
+    # the blend is the blend of the two sources within the cap: the same poses as a mixer given only those two
+    two = SkillMixer(coefficients=_rule(2)).mix(_hammer_context(segs[:2], objs[:2]))
+    assert np.allclose(capped.targets, two.targets) and np.allclose(capped.gripper, two.gripper)
+    assert not np.allclose(capped.targets, plain.targets)
+    # a cap that drops nothing leaves the blend exactly as it is without a cap
+    loose = SkillMixer(coefficients=rule, max_source_distance={"rot_deg": 90, "pos_cm": 50}).mix(_hammer_context(segs, objs))
+    assert loose.record["distance_cap"]["n_dropped"] == 0 and loose.record["weights"] == plain.record["weights"]
+    assert np.array_equal(loose.targets, plain.targets) and np.array_equal(loose.gripper, plain.gripper)
+    # every other source beyond the cap: the selected source alone, which is no mixing
+    alone = SkillMixer(coefficients=rule, max_source_distance={"pos_cm": 1}).mix(_hammer_context(segs, objs))
+    assert alone.record["weights"] == [1.0, 0.0, 0.0, 0.0] and not alone.record["mixed"]
+
+
+def test_distance_cap_measures_sources_without_any_symmetry_candidate_too():
+    # many-joint hand commands have no gripper flip, so without a cap no alignment record is written; the cap needs the
+    # distances and gets them from the identity candidate
+    def hand(n, close_at, closed):
+        g = np.zeros((n, 3))
+        g[close_at:] = closed
+        return g
+
+    segs = [(pose(0.02 + dx), np.stack([pose(dx + 0.01 * t) for t in range(6)]), hand(6, 3, [0.5, 0.6, 0.4])) for dx in (0.0, 0.08)]
+    ctx = _context(segs, [pose(0.0), pose(0.0)], 0, pose(0.0))
+    events_rule = {"type": "closure", "columns": [0, 1, 2]}
+    assert "symmetry" not in SkillMixer(coefficients=_rule(2), gripper_events=events_rule).mix(ctx).record
+    rec = SkillMixer(coefficients=_rule(2), gripper_events=events_rule, max_source_distance={"pos_cm": 3}).mix(ctx).record
+    assert rec["symmetry"]["1"] == {"symmetry": "identity", "pos_cm": 8.0, "rot_deg": 0.0, "identity_pos_cm": 8.0, "identity_rot_deg": 0.0}
+    assert rec["distance_cap"]["dropped"] == [1] and rec["weights"] == [1.0, 0.0] and not rec["mixed"]
+
+
+def test_build_method_reads_a_derived_rule_file_and_the_options():
+    base = {"enabled": True, "type": "skillmix", "rule": "softmax", "coefficients": "mimicgen/threading"}
+    fitted = build_method({"name": "skillmix", "mixing": base}, chunk_seed=0).mixer
+    assert fitted.max_distance is None and fitted.min_effective is None                    # both off unless set
+    assert all(fitted.coefficients.block(S(k)).d > 0 for k in (0, 1))
+    derived = build_method({"name": "skillmix_select", "mixing": {**base, "derived": "select_only"}}, chunk_seed=0).mixer
+    assert derived.coefficients.path.endswith("coefficients/derived/select_only/threading.yaml")
+    assert [derived.coefficients.block(S(k)).d for k in (0, 1)] == [-1.0, -1.0]
+    assert np.array_equal(derived.coefficients.block(S(0)).a, fitted.coefficients.block(S(0)).a)
+    with pytest.raises(FileNotFoundError, match="derive_coefficients.py"):
+        build_method({"name": "skillmix_x", "mixing": {**base, "derived": "no_such_condition"}}, chunk_seed=0)
+    options = build_method({"name": "skillmix_y", "mixing": {**base, "max_source_distance": {"rot_deg": 30, "pos_cm": 3},
+                                                             "min_effective_sources": 3}}, chunk_seed=0).mixer
+    assert options.max_distance == DistanceCap(rot_deg=30.0, pos_cm=3.0) and options.min_effective == 3.0
+    assert options.describe()["max_source_distance"] == {"rot_deg": 30.0, "pos_cm": 3.0}

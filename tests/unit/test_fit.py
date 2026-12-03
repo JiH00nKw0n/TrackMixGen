@@ -9,7 +9,7 @@ import pytest
 import yaml
 
 from tmg.config import compose, resolved
-from tmg.generation.fit_coefficients import entropy, fit_blocks, fit_coefficients, fit_subtask, randmix_rows, unmix_rows
+from tmg.generation.fit_coefficients import fit_blocks, fit_coefficients, fit_subtask, randmix_rows, unmix_rows
 from tmg.generation.method.fit_layout import FitLayout, SanityLimits, binomial_tail, rate_exceeds
 from tmg.generation.method.fit_records import (
     REACHED,
@@ -27,7 +27,7 @@ from tmg.generation.method.fit_records import (
     step_signal_outcomes,
 )
 from tmg.generation.method.interfaces import Arms, HeldRule, SubtaskId
-from tmg.generation.method.skillmix import SkillMixer, load_rule
+from tmg.generation.method.skillmix import SkillMixer, entropy, gini, load_rule
 from tmg.generation.method.success_model import (
     FEATURES,
     HELD_FEATURES,
@@ -83,6 +83,13 @@ def generator_config(name, task):
     return cfg["generator"], cfg["task"]
 
 
+def _softmax_blocks(*args, **kwargs):
+    """``fit_blocks`` with the default rules: ``(the softmax blocks, about)``."""
+    fitted, about = fit_blocks(*args, **kwargs)
+    assert list(fitted) == ["softmax"]
+    return fitted["softmax"], about
+
+
 # the model ------------------------------------------------------------------------------------------------------------
 def test_fit_recovers_the_sign_of_the_spread_effect():
     rng = np.random.default_rng(0)
@@ -92,12 +99,33 @@ def test_fit_recovers_the_sign_of_the_spread_effect():
         W = rng.dirichlet(np.full(J, 0.7), size=n)
         H = np.array([entropy(w) for w in W])
         y = (rng.random(n) < 1 / (1 + np.exp(-(-0.5 + W @ a + d_true * H)))).astype(float)
-        rows = [np.concatenate([w, np.zeros(5), [h]]) for w, h in zip(W, H)]
+        rows = [np.concatenate([w, np.zeros(5)]) for w in W]          # the fit adds the rule's spread column
         groups = list(np.arange(n) // 50)
         block = fit_subtask((rows, list(y), groups), ([], [], []), J, with_cv=False)
         assert np.sign(block["d"]) == np.sign(d_true) and abs(block["d"] - d_true) < 0.5
         assert block["a"][0] > block["a"][2]
 
+
+
+def test_each_rule_is_fitted_with_its_own_spread_column_from_the_same_rows():
+    """The rows carry the weights and the weighted features; ``fit_subtask`` adds the rule's spread (entropy for softmax,
+    1 - sum w^2 for sparsemax). Data made with the Gini spread is fitted with the sign of its spread effect by the
+    sparsemax rule; a one-hot (unmix) row has spread 0 under both."""
+    from tmg.generation.fit_coefficients import with_spread
+
+    rng = np.random.default_rng(1)
+    J, n, d_true = 3, 6000, 2.0
+    W = rng.dirichlet(np.full(J, 0.7), size=n)
+    G = np.array([gini(w) for w in W])
+    y = (rng.random(n) < 1 / (1 + np.exp(-(-0.5 + W @ np.array([0.5, 0.0, -0.5]) + d_true * G)))).astype(float)
+    rows = [np.concatenate([w, np.zeros(5)]) for w in W]
+    block = fit_subtask((rows, list(y), list(np.arange(n) // 50)), ([], [], []), J, with_cv=False, rule="sparsemax")
+    assert np.sign(block["d"]) == 1 and abs(block["d"] - d_true) < 0.7
+    one_hot = [np.concatenate([[0.0, 1.0, 0.0], np.zeros(5)])]
+    assert with_spread(one_hot, J, "softmax")[0, -1] == 0.0 == with_spread(one_hot, J, "sparsemax")[0, -1]
+    assert with_spread(rows[:1], J, "sparsemax")[0, -1] == pytest.approx(G[0])
+    with pytest.raises(ValueError, match="rules must name fitted rules"):
+        fit_blocks(None, None, layout=None, task={}, num_sources=J, rules=["randmix"])
 
 # rows of unmixed attempts (MimicGen records, datagen_info) --------------------------------------------------------
 def _attempt(src0, src1, cur0, cur1, srcpose0, srcpose1, eef, objects):
@@ -177,7 +205,7 @@ def test_fit_reads_the_pools_of_a_generator_that_stops_at_the_first_failed_subta
 
     write_pool(tmp_path / "randmix", 4, randmix)
     write_pool(tmp_path / "unmix", 3, unmix)
-    blocks, reached = fit_blocks(read_pools([tmp_path / "randmix"]), read_pools([tmp_path / "unmix"]), layout=CPGEN, task={},
+    blocks, reached = _softmax_blocks(read_pools([tmp_path / "randmix"]), read_pools([tmp_path / "unmix"]), layout=CPGEN, task={},
                                  num_sources=2, with_cv=False)
     assert sorted(blocks, key=lambda s: s.order) == [S(0), S(1)] and blocks[S(0)]["rows"] == {"randmix": 84, "unmix": 60}
     assert blocks[S(1)]["rows"] == {"randmix": 84, "unmix": 48}    # the failed plans count, the 12 that stopped do not
@@ -239,7 +267,7 @@ def test_fit_reads_isaaclab_records_per_end_effector_and_subtask(tmp_path):
     write_pool(tmp_path / "unmix", 3, lambda c: [isaac_attempt(rng, success=rng.random() < 0.4, grasped=n % 5 != 0) for n in range(20)])
     layout = isaac_layout(["left", "right"])
     randmix, unmix = (prepare(read_pools([tmp_path / kind]), layout)[0] for kind in ("randmix", "unmix"))
-    blocks, reached = fit_blocks(randmix, unmix, layout=layout, task={}, num_sources=2, with_cv=False)
+    blocks, reached = _softmax_blocks(randmix, unmix, layout=layout, task={}, num_sources=2, with_cv=False)
     assert sorted(key.key for key in blocks) == ["left/0", "right/0", "right/1"]
     assert blocks[S(0, "right")]["rows"]["unmix"] == 60 and blocks[S(0, "left")]["rows"]["unmix"] == 60
     assert blocks[S(1, "right")]["rows"]["unmix"] == 48               # the 12 attempts whose grasp never fired did not reach it
@@ -272,7 +300,7 @@ def test_the_fit_keys_its_blocks_by_the_layouts_arms_and_refuses_records_that_di
         prepare(attempts_of(copy.deepcopy(one)), isaac_layout(["left", "right"]))        # a two-arm layout, one-arm records
     # one arm that the records name: plain keys k, as the one-armed mixer looks them up
     kept, _ = prepare(attempts_of(copy.deepcopy(one)), isaac_layout(["right"]))
-    blocks, _ = fit_blocks(kept, kept, layout=isaac_layout(["right"]), task={}, num_sources=2, with_cv=False)
+    blocks, _ = _softmax_blocks(kept, kept, layout=isaac_layout(["right"]), task={}, num_sources=2, with_cv=False)
     assert sorted(key.key for key in blocks) == [0, 1]
 
 
@@ -322,7 +350,7 @@ def test_an_environment_without_per_step_signals_is_declared_per_task_and_fitted
     randmix, unmix = read_pools([tmp_path / "randmix"]), read_pools([tmp_path / "unmix"])
     with pytest.raises(ValueError, match="reached: task_success"):          # a missing signal is loud by default
         fit_blocks(randmix, unmix, layout=isaac_layout(["right"]), task={}, num_sources=2, with_cv=False)
-    blocks, reached = fit_blocks(randmix, unmix, layout=isaac_layout(["right"], reached="task_success"), task={}, num_sources=2,
+    blocks, reached = _softmax_blocks(randmix, unmix, layout=isaac_layout(["right"], reached="task_success"), task={}, num_sources=2,
                                  with_cv=False)
     assert sorted(key.key for key in blocks) == [0, 1] and blocks[S(1)]["rows"] == {"randmix": 40, "unmix": 40}
     assert "ASSUMED" in reached[S(1)]["reached"]
@@ -700,6 +728,7 @@ def test_a_rope_rule_fitted_on_2fcfc0d_shaped_pools_is_accepted_by_the_new_mixer
     assert summary["layout"] == {"arms": ["robot0"], "reached": "term_window", "source_poses": "records", "features": list(HELD_FEATURES)}
     assert summary["records"]["randmix"]["versions"] == {"1": 160} and summary["records"]["unmix"]["unversioned_upgraded"] == 160
     assert sorted(summary["subtasks"]) == [0, 1] and summary["subtasks"][1]["rows"]["unmix"] < summary["subtasks"][0]["rows"]["unmix"]
+    assert summary["rules"] == {"softmax": summary["subtasks"]}           # a config without `rules`: the softmax rule
     assert "by signal" in summary["reached_from"]["1"] and summary["sanity"]["unmix"]["errors"] == []
     assert data["held_rule"] == {"version": 1, "rigid_m": 0.2, "nodes_m": 0.1} and data["features"] == list(HELD_FEATURES)
     assert data["donor_registration"] == {"use_rotation_transform": True, "bend_coef": 0.1, "rot_coef": 0.001}
@@ -924,7 +953,7 @@ def test_a_new_generator_registers_its_own_reached_rule_feature_and_mixer(monkey
         fit_records.register_reached_rule(type("Other", (ReachedRule,), {"name": "every_other"})())
     rng = np.random.default_rng(23)
     attempts = attempts_of([isaac_attempt(rng, success=True, grasped=True, mix=True) for _ in range(40)])
-    blocks, _ = fit_blocks(attempts, attempts, layout=isaac_layout(["left", "right"], reached="every_other"), task={}, num_sources=2,
+    blocks, _ = _softmax_blocks(attempts, attempts, layout=isaac_layout(["left", "right"], reached="every_other"), task={}, num_sources=2,
                            with_cv=False)
     assert blocks[S(1, "right")]["rows"] == {"randmix": 20, "unmix": 20} and blocks[S(0, "right")]["rows"]["unmix"] == 40
 
@@ -953,3 +982,21 @@ def test_a_new_generator_registers_its_own_reached_rule_feature_and_mixer(monkey
     assert isinstance(method.mixer, Passthrough)
     with pytest.raises(ValueError, match="unknown"):
         interfaces.build_method({"name": "x", "mixing": {"enabled": True, "type": "nowhere"}}, chunk_seed=0)
+
+
+def test_the_fit_writes_one_file_per_rule_from_the_same_rows_and_the_softmax_file_is_unchanged(tmp_path, monkeypatch):
+    """rules=[softmax, sparsemax]: one fit run, two rule files with the same rows, features and measurement records; the
+    softmax file is the file a softmax-only fit writes, and the sparsemax file loads as a sparsemax rule."""
+    pools = {kind: [rope_pool(np.random.default_rng(31), kind, 40) for _ in range(4)] for kind in ("randmix", "unmix")}
+    alone, data, _ = rope_fit(tmp_path / "alone", monkeypatch, lambda c: pools["randmix"][c], lambda c: pools["unmix"][c])
+    both, both_data, _ = rope_fit(tmp_path / "both", monkeypatch, lambda c: pools["randmix"][c], lambda c: pools["unmix"][c],
+                                  rules=["softmax", "sparsemax"])
+    strip = lambda d: {k: v for k, v in d.items() if k != "basis"}                                  # noqa: E731
+    assert strip(both_data) == strip(data) and both["subtasks"] == alone["subtasks"]
+    sparse_path = tmp_path / "both" / "out" / "coefficients.sparsemax.yaml"
+    sparse = yaml.safe_load(sparse_path.read_text())
+    assert sparse["rule"] == "sparsemax" and "spread(w) = 1 - sum_j w_j^2" in sparse_path.read_text()
+    assert {k: sparse[k] for k in ("features", "held_rule", "object_frame", "donor_registration")} == \
+        {k: data[k] for k in ("features", "held_rule", "object_frame", "donor_registration")}
+    assert [b["rows"] for b in sparse["subtasks"].values()] == [b["rows"] for b in data["subtasks"].values()]
+    assert load_rule(str(sparse_path), rule="sparsemax").rule == "sparsemax" and sorted(both["rules"]) == ["softmax", "sparsemax"]
