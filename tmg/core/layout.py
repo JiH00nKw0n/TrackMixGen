@@ -88,6 +88,21 @@ def dataset_dir(datasets_root: Path, condition: Condition, observation: str) -> 
     return Path(datasets_root).joinpath(*condition.parts, str(observation))
 
 
+def dataset_names(path: str | Path) -> dict[str, str]:
+    """The names a dataset path is filed under (``dataset_path``): generator, task, scene, selection, method, generation
+    and observation, read from the folders above the file.
+
+    Raises:
+        ValueError: the path has fewer folders than that.
+    """
+    parts = Path(path).parts
+    keys = (*Condition.__dataclass_fields__, "observation")
+    if len(parts) < len(keys) + 1:
+        raise ValueError(f"{path} is not a dataset path <generator>/<task>/<scene>/<selection>/<method>/<generation>/"
+                         f"<observation>/<file>")
+    return dict(zip(keys, parts[-len(keys) - 1:-1]))
+
+
 def dataset_name(size: int, seed: int) -> str:
     """``n<size>_seed<seed>.hdf5``."""
     return f"n{int(size)}_seed{int(seed)}.hdf5"

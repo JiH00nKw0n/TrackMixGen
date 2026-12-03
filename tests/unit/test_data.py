@@ -519,6 +519,79 @@ def test_hub_record_decides_the_skillmix_variant_of_a_published_file(tmp_path, m
     assert out.exists() and summary["hub"]["record"] == record and summary["method"] == "skillmix_nearest"
 
 
+@pytest.mark.parametrize("variant,selection,method,repo", [
+    ("hub_rerender", "ours", "skillmix", "Mayfull/CPGen-skillmix-highresolution"),
+    ("hub_rerender_baseline", "official", "none", "Mayfull/CPGen-official-highresolution")])
+def test_hub_rerender_checks_the_names_of_the_recorded_dataset_path(tmp_path, monkeypatch, variant, selection, method, repo):
+    """A `tmg rerender` record (CP-Gen's 224x224 repositories) names no condition, only the dataset path the file was
+    written at; its folders are the names checked: the matching command downloads, a command filed under another method
+    is refused before the hdf5 is fetched."""
+    from pathlib import Path
+
+    from tmg.config import compose, resolved
+    from tmg.data import dataset as ds
+
+    monkeypatch.setenv("TMG_DATA_ROOT", str(tmp_path))
+
+    def command(m: str) -> dict:
+        return resolved(compose("dataset", ["generator=cpgen", "task=coffee", "scene=ours", f"selection={selection}",
+                                            f"method={m}", f"generation={variant}", "observation=image_highres", "size=2"]))
+
+    plain = command(method)
+    hub = plain["generation"]["hub"]
+    assert (hub["repo_id"], hub["filename"], hub["record"]) == (repo, "coffee/n1000_seed0.hdf5", "DATASET.json")
+    published = tmp_path / "hub" / "coffee"
+    published.mkdir(parents=True)
+    with h5py.File(published / "n1000_seed0.hdf5", "w") as f:
+        for j in range(2):
+            f.create_group(f"data/demo_{j}")
+    made_at = f"/somewhere/tmg_data/datasets/cpgen/coffee/ours/{selection}/{method}/pool_robosuite_image_xml/image_highres/n1000_seed0.hdf5"
+    (published / "n1000_seed0.DATASET.json").write_text(json.dumps({"path": made_at, "demos": 2, "rerender": {}}))
+    calls = []
+
+    def download(**kw):
+        calls.append(kw["filename"])
+        return str(tmp_path / "hub" / kw["filename"])
+
+    other = command("skillmix_nearest" if method == "skillmix" else "none")
+    if method == "skillmix":                 # the SkillMix repository leaves the method to the record
+        with pytest.raises(ds.DatasetError, match="'published': 'skillmix', 'asked': 'skillmix_nearest'"):
+            ds.fetch_hub_dataset(other, Path(other["output"]), download=download)
+        assert calls == ["coffee/n1000_seed0.DATASET.json"]
+    summary = ds.fetch_hub_dataset(plain, Path(plain["output"]), download=download)
+    assert calls[-1] == "coffee/n1000_seed0.hdf5" and Path(plain["output"]).exists()
+    assert summary["hub"]["record"] == {"generator": "cpgen", "task": "coffee", "scene": "ours", "selection": selection,
+                                        "method": method, "generation": "pool_robosuite_image_xml",
+                                        "observation": "image_highres"}
+
+
+def test_hub_record_without_names_is_refused(tmp_path, monkeypatch):
+    """A record that names neither the condition nor a dataset path checks nothing, which is an error, not a pass."""
+    from pathlib import Path
+
+    from tmg.config import compose, resolved
+    from tmg.data import dataset as ds
+
+    monkeypatch.setenv("TMG_DATA_ROOT", str(tmp_path))
+    plain = resolved(compose("dataset", ["generator=cpgen", "task=coffee", "scene=ours", "selection=ours", "method=skillmix",
+                                         "generation=hub_rerender", "observation=image_highres"]))
+    record = tmp_path / "record.json"
+    record.write_text(json.dumps({"demos": 1000}))
+    with pytest.raises(ds.DatasetError, match="nothing to check"):
+        ds.fetch_hub_dataset(plain, Path(plain["output"]), download=lambda **kw: str(record))
+
+
+def test_dataset_names_reads_the_folders_of_a_dataset_path(tmp_path):
+    from tmg.core.layout import Condition, dataset_names, dataset_path
+
+    condition = Condition("cpgen", "coffee", "ours", "official", "none", "pool_robosuite_image_xml")
+    path = dataset_path(tmp_path / "datasets", condition, "image_highres", 1000, 0)
+    assert dataset_names(path) == {"generator": "cpgen", "task": "coffee", "scene": "ours", "selection": "official",
+                                   "method": "none", "generation": "pool_robosuite_image_xml", "observation": "image_highres"}
+    with pytest.raises(ValueError, match="not a dataset path"):
+        dataset_names("image_highres/n1000_seed0.hdf5")
+
+
 def test_skillmix_nearest_trains_but_does_not_generate_here(tmp_path, monkeypatch):
     """The method config names the published skillmix_nearest datasets for training; its mixer is not in this checkout,
     so a pool with it is refused before it is planned, and so is a chunk's method build."""

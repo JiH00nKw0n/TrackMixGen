@@ -1,0 +1,18 @@
+defaults:
+  - hub
+  - _self_
+# The SkillMix datasets of a generator with the camera images rendered again at 224x224 from the stored simulator states
+# (`tmg rerender`: same demonstrations, states and actions), published one folder per task as
+# <generator.hub_datasets>-skillmix-highresolution/<task>/n1000_seed0.hdf5 with the rerender record
+# (<task>/n1000_seed0.DATASET.json: the dataset path it was made from, the renderer, the image size). Use with
+# GENERATOR=cpgen SCENE=ours SELECTION=ours METHOD=skillmix GENERATION=hub_rerender OBSERVATION=image_highres; datasets
+# and runs live under .../hub_rerender/image_highres/. Generator, task, method and observation are checked against the
+# names of the record's dataset path before the file is downloaded. (MimicGen's re-rendered repositories keep one
+# <task>.hdf5 per task without a record: hub_highres, hub_baseline_highres.)
+name: hub_rerender
+hub:
+  repo_id: ${generator.hub_datasets}-skillmix-highresolution
+  filename: ${task.name}/n1000_seed0.hdf5
+  record: DATASET.json                 # the published `<stem>.DATASET.json` next to the file, checked against the command
+  # null: not fixed by the repository, checked against each file's record instead (the generator names the repository)
+  made_with: {generator: null, scene: ours, selection: ours, method: null, observation: image_highres}

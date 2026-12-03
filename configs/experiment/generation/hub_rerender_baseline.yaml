@@ -1,0 +1,10 @@
+defaults:
+  - hub_rerender
+  - _self_
+# The official (baseline) datasets of a generator re-rendered at 224x224, published like `hub_rerender` as
+# <generator.hub_datasets>-official-highresolution. Use with GENERATOR=cpgen SCENE=ours SELECTION=official METHOD=none
+# GENERATION=hub_rerender_baseline OBSERVATION=image_highres.
+name: hub_rerender_baseline
+hub:
+  repo_id: ${generator.hub_datasets}-official-highresolution
+  made_with: {scene: ours, selection: official, method: none}

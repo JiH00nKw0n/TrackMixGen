@@ -562,3 +562,50 @@ def test_pi05_trains_on_the_published_isaaclab_datasets_with_the_mimicgen_recipe
     assert train["task"]["instruction"]
     assert train["dataset"]["path"].endswith(
         f"/datasets/{generator}/{task}/ours/{selection}/{method}/{generation}/image_highres/n1000_seed0.hdf5")
+
+
+def test_pi05_round_trips_cpgen_absolute_pose_actions_through_its_normalization(tmp_path, monkeypatch):
+    """CP-Gen's absolute pose actions under π0.5: the generator's action_rotation (rotation_6d) turns the 7 numbers into
+    10 before the statistics (trainer), 10 fit in the 32 action values of pi05_base (widen_pi05 does nothing), π0.5's
+    action normalization is the q01/q99 QUANTILES of those 10 (compute_stats), and LeRobot's normalizer followed by its
+    unnormalizer and our decode gives back the environment's 7 numbers, axis-angle rotations near pi included."""
+    pytest.importorskip("lerobot")
+    import torch
+    from lerobot.configs.types import FeatureType, NormalizationMode
+    from lerobot.processor.normalize_processor import NormalizerProcessorStep, UnnormalizerProcessorStep
+    from lerobot.utils.constants import ACTION
+
+    from tmg.config import compose, resolved
+    from tmg.policy import rotation
+    from tmg.policy.lerobot_policies import build_config
+
+    monkeypatch.setenv("TMG_DATA_ROOT", str(tmp_path))
+    train = resolved(compose("train", ["generator=cpgen", "task=coffee", "scene=ours", "selection=ours", "method=skillmix",
+                                       "generation=hub_rerender", "observation=image_highres", "policy=pi05"]))
+    assert train["generator"]["action_rotation"] == rotation.ROTATION_6D
+    rng = np.random.default_rng(0)
+    axis = rng.normal(size=(500, 3))
+    axis /= np.linalg.norm(axis, axis=1, keepdims=True)
+    raw = np.concatenate([rng.uniform([-0.2, -0.3, 0.83], [0.2, 0.3, 1.17], (500, 3)),
+                          axis * rng.uniform(2.4, np.pi, (500, 1)), rng.choice([-1.0, 1.0], (500, 1))], axis=1)
+    encoded = rotation.encode(raw)
+    assert encoded.shape[1] == 10
+    features = {"cameras": list(train["observation"]["cameras"]), "image_shape": (3, 224, 224), "state_dim": 9,
+                "env_state_dim": 0, "action_dim": 10}
+    config = build_config(train["policy"], features, "cpu")
+    assert config.normalization_mapping["ACTION"] == NormalizationMode.QUANTILES and config.max_action_dim >= 10
+    q01, q99 = np.percentile(encoded, [1.0, 99.0], axis=0)                       # as tmg.data.loader.compute_stats
+    stats = {ACTION: {"q01": torch.as_tensor(q01, dtype=torch.float32), "q99": torch.as_tensor(q99, dtype=torch.float32)}}
+    action_features = {k: v for k, v in config.output_features.items() if v.type == FeatureType.ACTION}
+    norm = NormalizerProcessorStep(features=action_features, norm_map=config.normalization_mapping, stats=stats)
+    unnorm = UnnormalizerProcessorStep(features=action_features, norm_map=config.normalization_mapping, stats=stats)
+    scaled = norm._normalize_action(torch.as_tensor(encoded), inverse=False)
+    assert float(scaled.abs().quantile(0.98)) <= 1.0 + 1e-5                       # q01..q99 to [-1, 1]
+    back = unnorm._normalize_action(scaled, inverse=True).numpy()
+    decoded = rotation.decode(back)
+    assert decoded.shape == raw.shape
+    np.testing.assert_allclose(decoded[:, :3], raw[:, :3], atol=1e-5)
+    np.testing.assert_allclose(decoded[:, 6], raw[:, 6], atol=1e-5)
+    from scipy.spatial.transform import Rotation
+    err = (Rotation.from_rotvec(decoded[:, 3:6]).inv() * Rotation.from_rotvec(raw[:, 3:6])).magnitude()
+    assert err.max() < 1e-4

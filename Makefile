@@ -265,6 +265,9 @@ serve-ready:  ## exit 0 when the policy server answers on PORT
 print-data-root:  ## print the data root of CLUSTER (used by scripts)
 	@echo $(DATA_ROOT)
 
+print-image:  ## print the simulator image of GENERATOR (its generator config, unless IMAGE is given)
+	@echo $(IMAGE)
+
 print-runtime:
 	@echo $(RUNTIME)
 

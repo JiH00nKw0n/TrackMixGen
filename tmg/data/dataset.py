@@ -48,7 +48,7 @@ import numpy as np
 
 from tmg.config import dump_yaml, resolved
 from tmg.core.chunks import CHUNKS_DIR, POOL_DONE, chunk_is_done, read_json, write_json
-from tmg.core.layout import DATASET_SIDECAR, RESOLVED_CONFIG, indexed_keys, part_file, sidecar
+from tmg.core.layout import DATASET_SIDECAR, RESOLVED_CONFIG, dataset_names, indexed_keys, part_file, sidecar
 from tmg.core.provenance import write_provenance
 from tmg.core.records import IMAGES_FORMAT, LABELS_FORMAT, NPZ_FORMAT, RECORDS_DIR, read_attempts, record_file
 from tmg.data.images import camera_obs_key, resize_frames
@@ -399,7 +399,8 @@ def fetch_hub_dataset(plain: dict, output: Path, download=None) -> dict:
     it to ``output``. The file is filed under the generator, scene, selection, method and observation of the command, so
     those must be the ones the published files were made with: ``hub.made_with`` (a null value is not fixed by the
     repository) and, when ``hub.record`` names the published sidecar (``DATASET.json``: ``<stem>.DATASET.json`` next to
-    the file), every name that record holds (``RECORD_NAMES``), read before the file is downloaded. ``download``
+    the file), every name that record holds (``RECORD_NAMES``) or, where it holds none, the names of the dataset path it
+    records (``path``, the record of ``tmg rerender``), read before the file is downloaded. ``download``
     replaces ``hf_hub_download`` in tests. Returns the sidecar summary.
     """
     hub = dict(plain["generation"]["hub"])
@@ -415,11 +416,16 @@ def fetch_hub_dataset(plain: dict, output: Path, download=None) -> dict:
     if hub.get("record"):
         record_name = sidecar(Path(filename), str(hub["record"])).as_posix()
         record = read_json(Path(download(filename=record_name, **fetch)))
-        wrong = {k: {"published": record[k], "asked": plain[k]["name"]} for k in RECORD_NAMES
-                 if k in record and record[k] != plain[k]["name"]}
+        # the names the record states, else those of the dataset path it was written at (a `tmg rerender` record)
+        named = {**(dataset_names(record["path"]) if record.get("path") else {}),
+                 **{k: record[k] for k in (*RECORD_NAMES, "generation") if k in record}}
+        if not set(RECORD_NAMES) & set(named):
+            raise DatasetError(f"{repo_id}/{record_name} names neither the dataset nor its path; nothing to check")
+        wrong = {k: {"published": named[k], "asked": plain[k]["name"]} for k in RECORD_NAMES
+                 if k in named and named[k] != plain[k]["name"]}
         if wrong:
             raise DatasetError(f"{repo_id}/{filename} was made otherwise than this command asks ({record_name}): {wrong}")
-        published = {k: record[k] for k in (*RECORD_NAMES, "generation") if k in record}
+        published = named
     print(f"[tmg] dataset from the Hugging Face Hub: {repo_id} / {filename}", flush=True)
     local = Path(download(filename=filename, **fetch))
     demos = count_demos(local)
