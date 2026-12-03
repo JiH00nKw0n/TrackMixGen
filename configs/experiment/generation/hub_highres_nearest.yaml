@@ -1,0 +1,15 @@
+defaults:
+  - hub_highres
+  - _self_
+# The MimicGen datasets of method skillmix_nearest (selection=nearest: MimicGen's nearest-neighbour source selection as the
+# anchor of the mix) with the camera images rendered again at 224x224 from the stored simulator states (`tmg rerender`:
+# exact state replay of the 84x84 datasets, same demonstrations, states, robot state and actions; EGL), one <task>.hdf5
+# per task like Mayfull/Mimicgen-skillmix-highresolution. Published for Square and Stack Three. Use with
+# GENERATOR=mimicgen SCENE=ours SELECTION=nearest METHOD=skillmix_nearest OBSERVATION=image_highres
+# GENERATION=hub_highres_nearest; datasets and runs live under .../nearest/skillmix_nearest/hub_highres_nearest/image_highres/.
+# Any other selection, method or observation is refused before the download (hub.made_with).
+name: hub_highres_nearest
+rerender_of: {generation: pool_robosuite_image, observation: image}   # the 84x84 datasets drawn from the nearest pools
+hub:
+  repo_id: Mayfull/Mimicgen-skillmix_nearest-highresolution
+  made_with: {generator: mimicgen, scene: ours, selection: nearest, method: skillmix_nearest, observation: image_highres}

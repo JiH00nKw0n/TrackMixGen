@@ -921,10 +921,28 @@ def count_demos(path: Path) -> int:
         return sum(1 for k in f["data"].keys() if k.startswith("demo_"))
 
 
+def hub_revision(hub: dict, task: str) -> str | None:
+    """The revision ``tmg dataset`` downloads ``hub.filename`` at: ``hub.revision`` (null: the default branch) or, for a
+    repository whose files were replaced one task at a time, the commit ``hub.revisions`` pins for ``task``.
+
+    Raises:
+        DatasetError: ``hub.revisions`` pins no commit for ``task``, or ``hub.revision`` is set as well.
+    """
+    revisions = hub.get("revisions")
+    if revisions is None:
+        return hub.get("revision")
+    if hub.get("revision") is not None:
+        raise DatasetError(f"{hub['repo_id']}: hub.revision={hub['revision']} and hub.revisions are both set; the commit of "
+                           f"each task comes from hub.revisions")
+    if task not in revisions:
+        raise DatasetError(f"{hub['repo_id']}: hub.revisions pins no commit for task {task!r} (pinned: {sorted(revisions)})")
+    return str(revisions[task])
+
+
 def fetch_hub_dataset(plain: dict, output: Path, download=None) -> dict:
     """``generation.hub``: download a published dataset file instead of building one from a pool.
 
-    Downloads ``hub.filename`` of the Hugging Face repository ``hub.repo_id`` (``hub.repo_type``, ``hub.revision``) with
+    Downloads ``hub.filename`` of the Hugging Face repository ``hub.repo_id`` (``hub.repo_type``, ``hub_revision``) with
     ``huggingface_hub.hf_hub_download`` (cache under ``HF_HOME``), checks that it holds ``size`` demonstrations and copies
     it to ``output``. The file is filed under the generator, scene, selection, method and observation of the command, so
     those must be the ones the published files were made with: ``hub.made_with`` (a null value is not fixed by the
@@ -941,7 +959,8 @@ def fetch_hub_dataset(plain: dict, output: Path, download=None) -> dict:
     if download is None:
         from huggingface_hub import hf_hub_download as download
     repo_id, filename = str(hub["repo_id"]), str(hub["filename"])
-    fetch = dict(repo_id=repo_id, repo_type=str(hub.get("repo_type") or "dataset"), revision=hub.get("revision"))
+    revision = hub_revision(hub, plain["task"]["name"])
+    fetch = dict(repo_id=repo_id, repo_type=str(hub.get("repo_type") or "dataset"), revision=revision)
     published = None                   # the published record's names, kept in our sidecar
     if hub.get("record"):
         record_name = sidecar(Path(filename), str(hub["record"])).as_posix()
@@ -967,7 +986,7 @@ def fetch_hub_dataset(plain: dict, output: Path, download=None) -> dict:
     shutil.copyfile(local, part)
     part.replace(output)
     summary = {"path": str(output), "demos": demos,
-               "hub": {"repo_id": repo_id, "filename": filename, "repo_type": hub.get("repo_type"), "revision": hub.get("revision"),
+               "hub": {"repo_id": repo_id, "filename": filename, "repo_type": hub.get("repo_type"), "revision": revision,
                        "record": published},
                "task": plain["task"]["name"], "generator": plain["generator"]["name"], "scene": plain["scene"]["name"],
                "method": plain["method"]["name"], "generation": plain["generation"]["name"],

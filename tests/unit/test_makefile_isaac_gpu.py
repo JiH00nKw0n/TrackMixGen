@@ -94,3 +94,20 @@ def test_the_guard_reads_the_configs_not_generator_cluster_or_image_names():
     assert generators == {"softmimicgen": "ISAAC_GPU", "dexmimicgen": "ISAAC_GPU", "mimicgen": None, "cpgen": None}
     clusters = {p.stem: yaml.safe_load(p.read_text()).get("shared_gpus", False) for p in (REPO / "configs/machine/cluster").glob("*.yaml")}
     assert [name for name, shared in clusters.items() if shared] == ["isaac"]
+
+
+@pytest.mark.parametrize("generator,method,kind,generation", [
+    ("mimicgen", "skillmix", "ours", "hub_highres"),
+    ("mimicgen", "skillmix", "baseline", "hub_baseline_highres"),
+    ("mimicgen", "skillmix_nearest", "ours", "hub_highres_nearest"),
+    ("mimicgen", "skillmix_nearest", "baseline", "hub_baseline_highres_regen"),
+    ("dexmimicgen", "skillmix_nearest", "ours", "hub_twosize"),          # one generation; the record names the method
+    ("softmimicgen", "skillmix", "baseline", "hub_twosize_baseline"),
+    ("cpgen", "skillmix", "ours", "hub_rerender"),
+])
+def test_print_hub_highres_resolves_the_generation_of_the_method(generator, method, kind, generation):
+    """The generator config's hub_highres_<kind>_<method> where it has one, else its hub_highres_<kind>."""
+    env = {k: v for k, v in os.environ.items() if k not in ("CLUSTER", "MAKEFLAGS")}
+    out = subprocess.run(["make", "-s", "-C", str(REPO), "print-hub-highres", f"GENERATOR={generator}", f"METHOD={method}",
+                          f"KIND={kind}"], env=env, capture_output=True, text=True, check=True).stdout
+    assert out.strip() == generation

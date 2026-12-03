@@ -355,3 +355,80 @@ def test_rerender_command_refuses_a_process_without_the_configured_renderer(tmp_
         f["data"].attrs["cameras"] = json.dumps(["agentview"])
     with pytest.raises(rr.RerenderError, match="stores the cameras"):
         rr.rerender(cfg)
+
+
+def _published(tmp_path, demos=1000):
+    """A stand-in for a published <task>.hdf5 with ``demos`` demonstrations."""
+    path = tmp_path / "published.hdf5"
+    with h5py.File(path, "w") as f:
+        for j in range(demos):
+            f.create_group(f"data/demo_{j}")
+    return path
+
+
+@pytest.mark.parametrize("task", ["square", "stack_three"])
+def test_the_skillmix_nearest_highres_datasets_are_fetched_under_the_nearest_selection(tmp_path, monkeypatch, task):
+    """hub_highres_nearest: <task>.hdf5 of Mayfull/Mimicgen-skillmix_nearest-highresolution, filed under
+    selection nearest and method skillmix_nearest; every other selection, method or observation is refused before anything
+    is downloaded, since the download would be filed under those names."""
+    from tmg.data import dataset as ds
+
+    monkeypatch.setenv("TMG_DATA_ROOT", str(tmp_path))
+    ours = ["scene=ours", "selection=nearest", "method=skillmix_nearest", "generation=hub_highres_nearest"]
+    plain = resolved(compose("dataset", [f"task={task}", "observation=image_highres", *ours]))
+    hub = plain["generation"]["hub"]
+    assert (hub["repo_id"], hub["filename"], hub["revision"]) == (
+        "Mayfull/Mimicgen-skillmix_nearest-highresolution", f"{task}.hdf5", None)
+    assert plain["output"].endswith(
+        f"/datasets/mimicgen/{task}/ours/nearest/skillmix_nearest/hub_highres_nearest/image_highres/n1000_seed0.hdf5")
+    published, calls = _published(tmp_path), []
+    summary = ds.fetch_hub_dataset(plain, Path(plain["output"]), download=lambda **kw: calls.append(kw) or str(published))
+    assert calls == [{"repo_id": "Mayfull/Mimicgen-skillmix_nearest-highresolution", "filename": f"{task}.hdf5",
+                      "repo_type": "dataset", "revision": None}]
+    assert summary["demos"] == 1000 and (summary["method"], summary["generation"]) == ("skillmix_nearest", "hub_highres_nearest")
+    train = resolved(compose("train", [f"task={task}", "observation=image_highres", "policy=pi05", *ours]))
+    assert train["dataset"]["path"] == plain["output"]
+    for wrong, refused in ((["selection=ours", "method=skillmix_nearest"], "'selection': 'ours'"),
+                           (["selection=nearest", "method=skillmix"], "'method': 'skillmix'"),
+                           (["selection=official", "method=none"], "'selection': 'official'")):
+        other = resolved(compose("dataset", [f"task={task}", "scene=ours", "observation=image_highres",
+                                             "generation=hub_highres_nearest", *wrong]))
+        with pytest.raises(ds.DatasetError, match=refused):
+            ds.fetch_hub_dataset(other, tmp_path / "x.hdf5", download=lambda **kw: pytest.fail("downloaded"))
+    low = resolved(compose("dataset", [f"task={task}", "observation=image", *ours]))
+    with pytest.raises(ds.DatasetError, match="'observation': 'image'"):
+        ds.fetch_hub_dataset(low, tmp_path / "x.hdf5", download=lambda **kw: pytest.fail("downloaded"))
+
+
+@pytest.mark.parametrize("task,commit", [("square", "1d89766b8b75efe15367a782ecef6eb7505967f9"),
+                                         ("stack_three", "5a06872607a9632f0b74e5960ecb09b937d22e51")])
+def test_the_regenerated_official_highres_files_are_fetched_at_their_pinned_commits(tmp_path, monkeypatch, task, commit):
+    """hub_baseline_highres_regen: Mayfull/Mimicgen-official-highresolution at the commit that added each task's
+    regenerated file (Square 2026-11-29, Stack Three 2026-12-02), in a folder of its own."""
+    from tmg.data import dataset as ds
+
+    monkeypatch.setenv("TMG_DATA_ROOT", str(tmp_path))
+    base = ["scene=ours", "selection=official", "method=none", "observation=image_highres", "generation=hub_baseline_highres_regen"]
+    plain = resolved(compose("dataset", [f"task={task}", *base]))
+    assert plain["output"].endswith(
+        f"/datasets/mimicgen/{task}/ours/official/none/hub_baseline_highres_regen/image_highres/n1000_seed0.hdf5")
+    published, calls = _published(tmp_path), []
+    summary = ds.fetch_hub_dataset(plain, Path(plain["output"]), download=lambda **kw: calls.append(kw) or str(published))
+    assert calls == [{"repo_id": "Mayfull/Mimicgen-official-highresolution", "filename": f"{task}.hdf5",
+                      "repo_type": "dataset", "revision": commit}]
+    assert summary["hub"]["revision"] == commit
+    # a revision on the command line as well is ambiguous and refused
+    both = resolved(compose("dataset", [f"task={task}", *base, "generation.hub.revision=main"]))
+    with pytest.raises(ds.DatasetError, match="both set"):
+        ds.fetch_hub_dataset(both, tmp_path / "x.hdf5", download=lambda **kw: pytest.fail("downloaded"))
+
+
+def test_a_task_without_a_pinned_regenerated_file_is_refused(tmp_path, monkeypatch):
+    from tmg.data import dataset as ds
+
+    monkeypatch.setenv("TMG_DATA_ROOT", str(tmp_path))
+    plain = resolved(compose("dataset", ["task=coffee", "scene=ours", "selection=official", "method=none",
+                                         "observation=image_highres", "generation=hub_baseline_highres_regen"]))
+    with pytest.raises(ds.DatasetError, match="pins no commit for task 'coffee'"):
+        ds.fetch_hub_dataset(plain, tmp_path / "x.hdf5", download=lambda **kw: pytest.fail("downloaded"))
+    assert ds.hub_revision({"repo_id": "r", "revision": "abc"}, "coffee") == "abc"      # a repository without revisions

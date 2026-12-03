@@ -15,6 +15,10 @@ hub_datasets: Mayfull/Mimicgen                # our published datasets: <hub_dat
 # the generation configs of its published 224x224 datasets (the vision-language-action input), official and SkillMix
 hub_highres_baseline: hub_baseline_highres
 hub_highres_ours: hub_highres
+# the same for one SkillMix variant, hub_highres_<kind>_<method> (`make print-hub-highres`): skillmix_nearest (Square, Stack
+# Three) and the official datasets of the regenerated files it is paired with
+hub_highres_ours_skillmix_nearest: hub_highres_nearest
+hub_highres_baseline_skillmix_nearest: hub_baseline_highres_regen
 # MimicGen's config templates are data files of its repository, not of the installed package. The image keeps the
 # pinned checkout at /opt/src/mimicgen; set TMG_MIMICGEN_SRC to point elsewhere.
 source_root: ${oc.env:TMG_MIMICGEN_SRC,/opt/src/mimicgen}

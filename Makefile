@@ -299,6 +299,9 @@ print-data-root:  ## print the data root of CLUSTER (used by scripts)
 print-image:  ## print the simulator image of GENERATOR (its generator config, unless IMAGE is given)
 	@echo $(IMAGE)
 
+print-hub-highres:  ## print the generation of GENERATOR's published 224x224 datasets, KIND=ours|baseline, for METHOD (the ours method): its hub_highres_<KIND>_<METHOD>, else hub_highres_<KIND>
+	@echo $(or $(call config_value,experiment/generator/$(GENERATOR),hub_highres_$(strip $(KIND))_$(strip $(METHOD))),$(call config_value,experiment/generator/$(GENERATOR),hub_highres_$(strip $(KIND))),$(error GENERATOR=$(GENERATOR) names no hub_highres_$(strip $(KIND)) generation))
+
 print-runtime:
 	@echo $(RUNTIME)
 
