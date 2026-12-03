@@ -43,7 +43,7 @@ from typing import Protocol
 import numpy as np
 
 from tmg.core.poses import invert, transform_all
-from tmg.generation.method.interfaces import AttemptPlan, MixContext, MixedSegment
+from tmg.generation.method.interfaces import Arms, AttemptPlan, MixContext, MixedSegment, register_mixer
 
 
 def interpolation_distance(a, b, rotation_weight: float) -> float:
@@ -128,9 +128,14 @@ class SourceSelectMixer:
         self._about: dict = {}
 
     @classmethod
-    def from_config(cls, cfg: Mapping, *, chunk_seed: int, method_name: str) -> SourceSelectMixer:
+    def from_config(cls, cfg: Mapping, *, chunk_seed: int, method_name: str,
+                    arms: Arms | None = None) -> SourceSelectMixer:
         """``mixing.rule`` names the rule (``RULES``); the rule reads its own values from the same block. ``chunk_seed``
-        is unused: the rules draw nothing."""
+        is unused: the rules draw nothing. The attempt plan has one subtask sequence, so a generator whose arms number
+        their own subtasks (``arms.per_arm``) is refused."""
+        if arms is not None and Arms.of(arms).per_arm:
+            raise ValueError(f"method {method_name!r}: mixing.type=source_select chooses one source per attempt over one "
+                             f"subtask sequence; the generator's arms {list(Arms.of(arms).names)} number their own subtasks")
         kind = cfg.get("rule")
         if kind not in RULES:
             raise ValueError(f"method {method_name!r}: mixing.rule {kind!r} unknown for mixing.type=source_select; "
@@ -175,3 +180,6 @@ class SourceSelectMixer:
                      @ invert(np.asarray(context.src_object_poses[chosen], dtype=float)))
             eef, targets = frame @ eef, transform_all(frame, targets)
         return MixedSegment(eef, targets, np.asarray(gripper), record, source=chosen)
+
+
+register_mixer("source_select", SourceSelectMixer)

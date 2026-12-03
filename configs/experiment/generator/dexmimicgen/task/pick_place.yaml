@@ -32,3 +32,4 @@ instruction: "Pick up the object with the right hand, place it in the bin, and m
 policy_overrides:
   bc_rnn: {crop_shape: null}
   diffusion_policy: {crop_shape: null}
+fit: {reached: task_success}   # the environment publishes no per-step subtask signal (dexmimicgen.yaml: Per-step subtask signals)

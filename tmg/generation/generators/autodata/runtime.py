@@ -25,8 +25,9 @@ Pre-noise labels come from wrapping ``datastream.target_eef_pose_to_action`` for
 RNG state saved and restored, then the official call), as the base runtime does on the environment.
 
 Source mixing (``method.mixing.enabled``): ``mix_segment`` hands the mixer every source's segment of the subtask (eef pose at
-the segment start, target poses, the hand's passthrough commands) and the reference object's pose at the segment start, as
-the Isaac Lab runtime does; the mixed segment replaces the selected source's before AutoData transforms it to the current
+the segment start, target poses, the hand's passthrough commands), the reference object's pose at the segment start and the
+scene of the subtask (current object and in-hand poses, read through the datastream), as the Isaac Lab runtime does; the
+GR1's two arms number their subtasks from 0 each, so the mixer and the records key them by (end effector, subtask); the mixed segment replaces the selected source's before AutoData transforms it to the current
 object pose. Non-eef passthrough channels (a base command) of the selected source are kept when their length matches.
 
 Images: Isaac Lab's recorder stores the ``policy`` observation group only, and the tasks keep their cameras in a
@@ -34,6 +35,10 @@ Images: Isaac Lab's recorder stores the ``policy`` observation group only, and t
 runtime therefore reads the camera frames itself from ``env.obs_buf`` right before each step (the observation the policy
 will see), resizes them to the task's image size and, for a successful attempt, writes ``records/images_%06d.npz`` (one
 ``(T, H, W, 3)`` uint8 array per camera). ``tmg dataset`` reads them from there (``demo_layout()['images_from_records']``).
+The capture is the base runtime's (``..isaaclab.frames.FrameCapture``), which also stores the further image sizes of
+``generation.protocol.extra_image_sizes``. The first frame of an attempt shows its reset scene because the environment's
+reset renders as ``generator.reset_render`` says (``simulators.isaaclab_render``; Arena's own setting renders nothing at
+a reset, so until 2026-11-30 frame 0 was the last picture of the attempt before).
 """
 from __future__ import annotations
 
@@ -44,12 +49,16 @@ from pathlib import Path
 
 import numpy as np
 
-from tmg.core.records import IMAGES_FORMAT, record_file
+from tmg.generation.generators.isaaclab.frames import FrameCapture
 from tmg.generation.generators.isaaclab.runtime import (
     IsaacLabLayout,
     IsaacLabRuntime,
     _np,
+    frame_capture_of,
     graft_builder,
+    held_rule_of,
+    installed_about,
+    reset_render_of,
 )
 from tmg.generation.graft import Graft
 from tmg.generation.simulators.isaaclab import measured_eef_poses
@@ -87,11 +96,10 @@ class AutoDataRuntime(IsaacLabRuntime):
     hand_var = "src_subtask_passthrough_actions"
     boundary_var = "selected_boundary"
 
-    def __init__(self, method, layout: IsaacLabLayout, records_dir: Path | None, cameras=(), image_size=None):
-        super().__init__(method, layout, records_dir)
-        self.cameras = [str(c) for c in (cameras or [])]
-        self.image_size = tuple(int(v) for v in image_size) if image_size else None
-        self._frames: dict[str, list[np.ndarray]] = {}
+    def __init__(self, method, layout: IsaacLabLayout, records_dir: Path | None, held_rule=None,
+                 frames: FrameCapture | None = None, reset_render=None):
+        super().__init__(method, layout, records_dir, held_rule=held_rule, frames=frames, reset_render=reset_render)
+        self._said_no_terms = False
 
     # package hooks -------------------------------------------------------------------------------
     def action_owner(self, generator):
@@ -120,6 +128,20 @@ class AutoDataRuntime(IsaacLabRuntime):
         return (int(getattr(spec, "num_interpolation_steps", 0)), int(getattr(spec, "num_fixed_steps", 0)),
                 float(getattr(spec, "action_noise", 0.0)))
 
+    def subtask_term_signal(self, generator, local_vars: dict, eef_name: str, subtask_ind: int) -> str | None:
+        signal = getattr(local_vars["subtasks"][subtask_ind], "subtask_term_signal", None)
+        return None if signal is None else str(signal)
+
+    def subtask_selection(self, generator, local_vars: dict, eef_name: str, subtask_ind: int) -> tuple[str, dict]:
+        spec = local_vars["subtasks"][subtask_ind]
+        return str(spec.selection_strategy), dict(spec.selection_strategy_kwargs or {})
+
+    def current_eef_pose(self, generator, env_id: int, eef_name: str) -> np.ndarray:
+        return _np(generator.datastream.get_robot_eef_pose(env_ids=[env_id], eef_name=eef_name)[0])
+
+    def current_object_poses(self, generator, env_id: int) -> dict:
+        return {k: _np(v[0]) for k, v in generator.datastream.get_object_poses(env_ids=[env_id]).items()}
+
     def measured_poses(self, datastream, env_id: int, eefs) -> dict:
         """Measured end-effector poses: the configured links (``measure_links``) or the embodiment's observed eef poses."""
         if self.layout.measure_links:
@@ -138,37 +160,43 @@ class AutoDataRuntime(IsaacLabRuntime):
     # attempt boundaries --------------------------------------------------------------------------
     def begin_attempt(self, generator, env_id: int, success_term=None) -> None:
         super().begin_attempt(generator, env_id)
-        self._frames = {cam: [] for cam in self.cameras}
         if success_term is not None:
             reset_success_term(success_term, [env_id])      # Arena's class-based term keeps progress state per env
 
-    def end_attempt(self, generator, env_id: int, results: dict) -> None:
-        super().end_attempt(generator, env_id, results)
-        if self.records_dir is not None and results.get("success") and self._frames and all(self._frames.values()):
-            np.savez_compressed(record_file(Path(self.records_dir), IMAGES_FORMAT, self.rec.attempt),
-                                **{cam: np.stack(frames) for cam, frames in self._frames.items()})
-        self._frames = {}
-
-    def capture_frames(self, env, env_id: int) -> None:
-        """Read the task's cameras from ``env.obs_buf`` (any observation group) for the current step."""
-        if not self.cameras:
-            return
-        from tmg.data.images import resize_frames
-
-        groups = getattr(env, "obs_buf", None) or {}
-        for cam in self.cameras:
-            group = next((g for g in groups.values() if isinstance(g, dict) and cam in g), None)
-            if group is None:
-                raise KeyError(f"camera {cam!r} is in no observation group ({list(groups)}); was the environment built with cameras?")
-            frame = _np(group[cam][env_id])
-            if frame.dtype != np.uint8:
-                frame = (np.clip(frame, 0, 1) * 255).astype(np.uint8) if frame.max() <= 1.0 else frame.astype(np.uint8)
-            self._frames[cam].append(resize_frames(frame, self.image_size) if self.image_size else frame)
-
     # per-step records ----------------------------------------------------------------------------
+    def record_step(self, multi_waypoint, env, env_id: int, obs, success: bool) -> None:
+        """AutoData's ``MultiWaypoint.execute`` hands no observation to the graft (``obs`` None), so the subtask
+        termination signals of the new state are read from the environment: its ``subtask_terms`` observation group
+        (``env.obs_buf``, what Isaac Lab Mimic's ``get_subtask_term_signals`` reads), else that method."""
+        if obs is None:
+            terms = subtask_terms(env, env_id)
+            obs = {"subtask_terms": terms} if terms else None
+            if not terms and not self._said_no_terms:
+                self._said_no_terms = True
+                print("[tmg] the environment publishes no per-step subtask signals (no subtask_terms observation group, "
+                      "and get_subtask_term_signals is absent or not implemented): the records carry none, so the task's "
+                      "fit must be declared with fit.reached: task_success", flush=True)
+        super().record_step(multi_waypoint, env, env_id, obs, success)
+
     def record_command(self, multi_waypoint, datastream, env_id: int, play_action) -> None:
-        self.capture_frames(datastream.get_env(), env_id)       # pre-step observation, paired with this step's action
+        self.frames.capture(datastream.get_env(), env_id)       # pre-step observation, paired with this step's action
         self._pend_command(multi_waypoint, self.measured_poses(datastream, env_id, list(multi_waypoint.waypoints)), play_action)
+
+
+def subtask_terms(env, env_id: int) -> dict:
+    """The subtask termination signals of the environment's current state, ``{name: value}``; empty when it has none: no
+    ``subtask_terms`` observation group and a ``get_subtask_term_signals`` that is absent or raises NotImplementedError."""
+    groups = getattr(env, "obs_buf", None)
+    if isinstance(groups, dict) and isinstance(groups.get("subtask_terms"), dict) and groups["subtask_terms"]:
+        return dict(groups["subtask_terms"])
+    getter = getattr(env, "get_subtask_term_signals", None)
+    if callable(getter):
+        try:
+            signals = getter(env_ids=[env_id])
+        except NotImplementedError:       # the Mimic base class declares the method; an env without signals leaves it so
+            return {}
+        return {k: (v[0] if hasattr(v, "__getitem__") and getattr(v, "ndim", 0) > 0 else v) for k, v in dict(signals or {}).items()}
+    return {}
 
 
 def install(runtime: AutoDataRuntime, graft_hashes: dict) -> dict:
@@ -176,6 +204,8 @@ def install(runtime: AutoDataRuntime, graft_hashes: dict) -> dict:
     dg = importlib.import_module("autodata_core.data_generator")
     wp = importlib.import_module("autodata_core.waypoint")
     DataGenerator, MultiWaypoint = dg.DataGenerator, wp.MultiWaypoint
+    if runtime.method.mixer is not None:
+        runtime.bind_official(DataGenerator)
     gen = Graft(DataGenerator.generate, expected_hash=graft_hashes.get("generate"), label="DataGenerator.generate")
     gen.insert_after_assign("initial_state", "_tmg.begin_attempt(self, env_id, success_term)")
     gen.insert_before_return('_tmg.end_attempt(self, env_id, {"success": False})', occurrence=0, expected_returns=2)
@@ -189,7 +219,7 @@ def install(runtime: AutoDataRuntime, graft_hashes: dict) -> dict:
     setattr(DataGenerator, runtime.builder_name, builder.compile({"_tmg": runtime}))
     MultiWaypoint.execute = exe.compile({"_tmg": runtime})
     return {"generate": gen.edits, runtime.builder_name: builder.edits, "execute": exe.edits,
-            "hashes": {"generate": gen.hash, "trajectory": builder.hash, "execute": exe.hash}}
+            **installed_about(runtime, {"generate": gen.hash, "trajectory": builder.hash, "execute": exe.hash}, graft_hashes)}
 
 
 def install_from_spec(spec: dict, namespace: dict | None = None) -> dict:
@@ -211,10 +241,12 @@ def install_from_spec(spec: dict, namespace: dict | None = None) -> dict:
 
         namespace["setup_async_generation"] = setup_async_generation
 
-    chunk_seed = int(spec["chunk"]["seed"])
-    method = build_method(spec["method"], chunk_seed=chunk_seed)
-    runtime = AutoDataRuntime(method, IsaacLabLayout.from_spec(spec["extra"]["layout"]), records_dir=Path(spec["records_dir"]),
-                              cameras=spec["extra"]["cameras"] if "cameras" in spec["extra"] else (spec["task"].get("cameras") or []),
-                              image_size=spec["extra"].get("image_size") or spec["task"].get("image_size"))
+    layout = IsaacLabLayout.from_spec(spec["extra"]["layout"])
+    method = build_method(spec["method"], chunk_seed=int(spec["chunk"]["seed"]), arms=layout.eefs)
+    cameras = spec["extra"]["cameras"] if "cameras" in spec["extra"] else (spec["task"].get("cameras") or [])
+    image_size = spec["extra"].get("image_size") or spec["task"].get("image_size")
+    runtime = AutoDataRuntime(method, layout, records_dir=Path(spec["records_dir"]), held_rule=held_rule_of(spec),
+                              frames=frame_capture_of(spec, stored=True, cameras=cameras, image_size=image_size),
+                              reset_render=reset_render_of(spec))
     info = install(runtime, dict(spec["extra"].get("graft_hashes") or {}))
     return info

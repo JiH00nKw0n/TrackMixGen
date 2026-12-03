@@ -83,7 +83,14 @@ MimicGen Stack Three 풀은 어느 서버에도 없었다.
 `ours`는 우리 규칙(MimicGen은 하위작업별 무작위, CP-Gen은 원본 전부. CP-Gen 쪽은 시범별 제약 구간이 생기기 전까지 오류를 낸다)이다. 어느 풀
 설정(영상, 저차원, 순위, 시험용)과도 조합할 수 있고 기본값은 `official`이다. 풀·데이터셋·실행 폴더는 장면 다음에 선택 규칙 이름이 들어간다
 (`pools/<생성기>/<과제>/<장면>/<선택 규칙>/<방법>/<생성 설정>`). 2026-10에 만든 MimicGen 풀(순위 풀, 저차원 탐색 풀)은 모두 `ours` 규칙이고
-그 폴더로 옮겼으며, Isaac Lab과 CP-Gen 풀은 `official` 폴더로 옮겼다. 둘째 작업(공식 값으로 기준 풀 생성)은 MimicGen 기준선 실행
+그 폴더로 옮겼으며, Isaac Lab과 CP-Gen 풀은 `official` 폴더로 옮겼다. 2026-11-30에 셋째 규칙 `nearest`를 더했다. MimicGen의
+`nearest_neighbor_object`(`nn_k: 3`)를 모든 하위작업에 적어 넣은 규칙으로, 원본을 시도마다 한 번 고르는지 하위작업마다 다시 고르는지는
+과제의 공식 값을 따른다(Square는 한 번, Stack Three는 하위작업마다). 그래서 Square와 Stack Three에서는 `official`과 같은 원본을
+고른다. 거리는 MimicGen `NearestNeighborObjectStrategy`의 값으로, 하위작업 기준 물체의 현재 자세와 각 원본 구간 첫 걸음의 자세 사이
+위치 거리(m)와 회전각(rad)을 가중치 1씩으로 더한 것이다. SkillMix에서 선택된 원본은 혼합의 기준 원본(호환 원본을 정하고 결과를 그
+원본의 좌표로 표현한다)이므로, 기준 원본을 무작위로 뽑은 풀(`ours`)에 맞춘 규칙 파일을 쓰지 않도록 `nearest`는 자기 규칙 파일
+(`coefficients/nearest/<과제>.yaml`, 선택 설정의 `coefficients`)을 갖고 `make coefficients SELECTION=nearest`가 같은 규칙의 unmix·randmix
+풀로 맞춘다. `official`은 지금까지처럼 `ours`의 규칙 파일을 읽는다(`fit_selection: ours`). 둘째 작업(공식 값으로 기준 풀 생성)은 MimicGen 기준선 실행
 (`scripts/run_mimicgen_baseline.sh`, 기본 `SELECTION=official`)이 한다.
 
 선택 규칙을 `official`로 두어도 MimicGen 생성 설정 전체가 공식 값이 되지는 않는다. `config_builder.py`는 모든 풀에 생성
@@ -226,6 +233,18 @@ Isaac Lab 평가를 만들 때도 성공 판정은 첫 행동 뒤부터 매 걸�
 | Dex GR1 Pick Place (AutoData) | 그렇다 (false) | nearest_neighbor_object | 0.003 | 오른손 0, 3 / 왼손 0 | 버린다 (false) |
 | Dex GR1 Microwave Opening (AutoData) | 아니다 (true, 하위작업마다 고른다) | nearest_neighbor_object | 0.005 | 오른손 5, 5 / 왼손 0 | 버린다 (기술 파일에 없어 AutoData 기본값 false) |
 | Dex GR1 Bottle Placement and Door Closing (AutoData) | 아니다 (true, 하위작업마다 고른다) | nearest_neighbor_object | 0.003 | 오른손 5, 5, 5, 5 / 왼손 0, 0 | 버린다 (기술 파일에 없어 AutoData 기본값 false) |
+
+`method=skillmix_nearest`(혼합 후보를 기준 원본을 포함해 정확히 `k`개로 제한: 기준 원본과 가장 가까운 다른 원본 `k`-1개)는 이 여섯 과제에서 `selection=ours`(공식 선택과
+같다)로 쓴다. 가까움은 그 하위작업의 공식 선택 방식이 재는 거리 그대로다: `nearest_neighbor_object`는 기준 물체의 위치 거리(m)와
+회전각(rad)의 합, `registration_cost`는 원본 구간 첫 걸음의 절점 구름을 현재 절점 구름에 맞추는 박판 스플라인 정합 비용
+(`tps_fit` 뒤 `tps_cost`, 실패하면 무한대)이며, 공식 설정값(가중치, `bend_coef`, `rot_reg`)은 공식 선택 함수의 기본값과 과제 설정에서
+실행할 때 읽는다(`tmg/generation/generators/isaaclab/selection.py`). `k`는 생성기 설정의 `selection_nn_k`(공식 `nn_k`, 3)다. 원본을
+시도마다 한 번만 고르는 과제(Rope, Towel, 그리고 두 팔이 원본을 공유해 실제로는 한 번만 뽑히는 GR1 세 과제)의 뒤 하위작업은 그 원본과,
+그 하위작업 시작 장면에서 가장 가까운 다른 원본 `k`-1개가 후보다. 원본이 `k`개 이하인 과제(Rope, Towel, Jenga는 3개)에서는 모든 원본이 후보여서 `skillmix`와 가중치가 같고 거리도 계산하지
+않는다. 마지막으로 남긴 후보와 거리가 정확히 같은 원본은 모두 후보에 넣는다(`mixing.candidates.ties: include`, 2026-11-30 결정):
+전자레인지와 냉장고는 모든 원본에서 같은 자리에 있어 거리가 전부 같으므로 Microwave 전 하위작업과 Bottle Door의 냉장고 하위작업은
+모든 원본이 후보이고(Microwave는 `skillmix`와 같다), 병 하위작업과 Pick Place만 3개로 줄어든다. 규칙 파일은 `coefficients/skillmix_nearest/<과제>.yaml`, randmix 풀은 `skillmix_nearest_randmix/pool_randmix`이고 unmix 풀
+(`none/pool_unmix`)은 `skillmix`와 같이 쓴다.
 
 공식 성공 수 보장은 Soft 세 과제(`generation_guarantee`)와 Pick Place(`guarantee_success: true`)에서 켜져 있고, Microwave와 Bottle
 Placement and Door Closing에서는 꺼져 있다(`guarantee_success: false`, 공식 `num_trials`는 50과 100). 우리 `generation=pool_isaac`(성공

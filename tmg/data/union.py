@@ -277,10 +277,10 @@ def restored_states(observer: StateObserver, demo: h5py.Group, keys: list[str], 
         UnionError: a key the demonstration stores itself is not reproduced within ``max_diff``
             (``stored_row_differences``).
     """
-    from tmg.data.rerender import demo_model
+    from tmg.data.rerender import StateLayout
 
     states = np.asarray(demo["states"])
-    observer.start_demo(demo_model(demo), states)
+    observer.start_demo(StateLayout().scene(demo), states)     # the robosuite layout: flat states, scene XML in model_file
     rows, widths = [], None
     for state in states:
         obs = observer.observe(state)

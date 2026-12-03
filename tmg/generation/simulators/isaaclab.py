@@ -191,6 +191,156 @@ def apply_scene(env_cfg, scene: Mapping, task_name: str) -> dict:
     return applied
 
 
+def camera_sensors(env_cfg, cameras: Sequence[str]) -> dict[str, str]:
+    """``{camera: scene entry name}`` of the sensor behind each camera observation term.
+
+    A camera of a task (``task.cameras``) is an observation term of that name in some observation group (``policy`` for
+    SoftMimicGen; ``camera_obs`` for Arena's head camera and our Pick Place cameras) whose parameters hold a scene entity
+    (``sensor_cfg``) naming a scene entry with a ``height`` and a ``width``.
+
+    Raises:
+        KeyError: no observation group has the term, or none of its parameters names such a scene entry.
+    """
+    groups = [g for g in vars(env_cfg.observations).values() if g is not None]
+    out = {}
+    for cam in cameras:
+        term = next((getattr(g, str(cam)) for g in groups if getattr(g, str(cam), None) is not None), None)
+        if term is None:
+            raise KeyError(f"camera {cam!r} is an observation term of no group of the environment config")
+        names = [str(v.name) for v in (getattr(term, "params", None) or {}).values() if hasattr(v, "name")]
+        sensor = next((n for n in names if all(hasattr(getattr(env_cfg.scene, n, None), a) for a in ("height", "width"))), None)
+        if sensor is None:
+            raise KeyError(f"camera term {cam!r} names no scene sensor with a height and a width (scene entities: {names})")
+        out[str(cam)] = sensor
+    return out
+
+
+def camera_rendering(env_cfg, cameras: Sequence[str], image_size) -> dict:
+    """How each camera's frames of ``image_size = (height, width)`` come about in this environment config:
+    ``{camera: {"sensor": scene entry, "rendered": [h, w], "resized": bool}}`` (``resized``: the sensor renders another
+    size and the frames are resized, ``tmg.data.images.resize_frames``)."""
+    size = [int(v) for v in image_size]
+    out = {}
+    for cam, sensor in camera_sensors(env_cfg, cameras).items():
+        cfg = getattr(env_cfg.scene, sensor)
+        rendered = [int(cfg.height), int(cfg.width)]
+        out[cam] = {"sensor": sensor, "rendered": rendered, "resized": rendered != size}
+    return out
+
+
+def apply_camera_size(env_cfg, cameras: Sequence[str], stored_size, image_size) -> dict:
+    """Make the cameras deliver ``image_size`` frames the way they delivered the ``stored_size`` frames of generation.
+
+    ``stored_size`` is the size the task's datasets store (``task.image_size``). A camera whose sensor renders exactly that
+    size was stored as rendered (SoftMimicGen's cameras, our Pick Place cameras): its sensor is set to ``image_size`` and
+    renders it directly, with the same pose, lens and aperture, hence the same view. A camera whose sensor renders
+    another size was stored resized (Arena's 512x512 head camera, resized by ``tmg.data.images.resize_frames`` when the
+    frame is captured): its sensor is left alone and its frames are resized to ``image_size`` by the same function, at
+    generation, evaluation and ``tmg rerender`` alike. Nothing is looked up or changed when the two sizes are equal.
+
+    Returns:
+        ``camera_rendering`` of the config afterwards; ``{}`` when the sizes are equal.
+
+    Raises:
+        KeyError: a camera's sensor cannot be found (``camera_sensors``).
+        ValueError: a directly rendered camera would change its aspect ratio (the view would not be the same).
+    """
+    stored, size = [int(v) for v in stored_size], [int(v) for v in image_size]
+    if stored == size:
+        return {}
+    for cam, sensor in camera_sensors(env_cfg, cameras).items():
+        cfg = getattr(env_cfg.scene, sensor)
+        if [int(cfg.height), int(cfg.width)] != stored:
+            continue
+        if stored[0] * size[1] != stored[1] * size[0]:
+            raise ValueError(f"camera {cam!r} renders {stored[0]}x{stored[1]} directly; {size[0]}x{size[1]} has another aspect ratio")
+        cfg.height, cfg.width = size
+    return camera_rendering(env_cfg, cameras, size)
+
+
+SIZED_CAMERA_GROUP = "tmg_sized_cameras"      # observation group of the camera terms of further image sizes
+
+
+def sized_camera_term(cam: str, image_size) -> str:
+    """Name of camera ``cam``'s observation term (and of its sensor's twin) at a further image size: ``<cam>_<h>x<w>``."""
+    height, width = (int(v) for v in image_size)
+    return f"{cam}_{height}x{width}"
+
+
+def add_sized_cameras(env_cfg, cameras: Sequence[str], stored_size, image_sizes: Sequence, make_group=None) -> dict:
+    """Make the environment deliver the cameras at further image sizes next to the stored one, in the same run.
+
+    The rule is ``apply_camera_size``'s, per camera and size: a camera whose sensor renders ``stored_size`` directly gets a
+    twin sensor (a copy of its config with the new height and width at its own prim path, so the same pose, lens and
+    aperture, hence the same view) and a twin observation term reading it, in the observation group ``SIZED_CAMERA_GROUP``
+    (not the policy group, so the recorder's file and the policy input stay as they are). A camera whose sensor renders
+    another size is stored resized; it gets no twin, and whoever stores the frames resizes the same render to the new size.
+    A size equal to ``stored_size`` adds nothing.
+
+    Args:
+        make_group: builds the empty observation group config (default: Isaac Lab's ``ObservationGroupCfg``, with
+            corruption and concatenation off).
+
+    Returns:
+        ``{"<h>x<w>": {camera: {"term", "sensor", "rendered": [h, w], "resized": bool}}}``.
+
+    Raises:
+        KeyError: a camera's sensor cannot be found, or a twin's name is taken.
+        ValueError: a directly rendered camera would change its aspect ratio, or its sensor config has no prim path of its own.
+    """
+    import copy
+
+    stored = [int(v) for v in stored_size]
+    sizes = [[int(v) for v in size] for size in image_sizes]
+    sizes = [size for size in sizes if size != stored]
+    if not sizes or not cameras:
+        return {}
+    sensors = camera_sensors(env_cfg, cameras)
+    groups = [g for g in vars(env_cfg.observations).values() if g is not None]
+    out = {}
+    for size in sizes:
+        described = {}
+        for cam, sensor in sensors.items():
+            cfg = getattr(env_cfg.scene, sensor)
+            rendered = [int(cfg.height), int(cfg.width)]
+            if rendered != stored:                  # stored resized: the same render is resized to this size too
+                described[cam] = {"term": cam, "sensor": sensor, "rendered": rendered, "resized": True}
+                continue
+            if stored[0] * size[1] != stored[1] * size[0]:
+                raise ValueError(f"camera {cam!r} renders {stored[0]}x{stored[1]} directly; {size[0]}x{size[1]} has another aspect ratio")
+            name, twin_sensor = sized_camera_term(cam, size), sized_camera_term(sensor, size)
+            if getattr(env_cfg.scene, twin_sensor, None) is not None:
+                raise KeyError(f"the scene already has an entry {twin_sensor!r}")
+            if not getattr(cfg, "prim_path", None) or getattr(cfg, "spawn", None) is None:
+                raise ValueError(f"camera {cam!r}: sensor {sensor!r} spawns no prim of its own, so it cannot be copied at {size}")
+            twin = copy.deepcopy(cfg)
+            twin.prim_path = f"{cfg.prim_path}_{size[0]}x{size[1]}"
+            twin.height, twin.width = size
+            setattr(env_cfg.scene, twin_sensor, twin)
+            term = copy.deepcopy(next(getattr(g, str(cam)) for g in groups if getattr(g, str(cam), None) is not None))
+            for value in term.params.values():
+                if getattr(value, "name", None) == sensor:
+                    value.name = twin_sensor
+            group = getattr(env_cfg.observations, SIZED_CAMERA_GROUP, None)
+            if group is None:
+                group = (make_group or _observation_group)()
+                setattr(env_cfg.observations, SIZED_CAMERA_GROUP, group)
+            setattr(group, name, term)
+            described[cam] = {"term": name, "sensor": twin_sensor, "rendered": size, "resized": False}
+        out[f"{size[0]}x{size[1]}"] = described
+    return out
+
+
+def _observation_group():
+    """An empty Isaac Lab observation group whose terms stay separate and uncorrupted."""
+    from isaaclab.managers import ObservationGroupCfg
+
+    group = ObservationGroupCfg()
+    group.enable_corruption = False
+    group.concatenate_terms = False
+    return group
+
+
 def to_numpy(x) -> np.ndarray:
     """A numpy array of a torch tensor (detached, on the CPU); a numpy array or sequence passes through ``np.asarray``."""
     return x.detach().cpu().numpy() if hasattr(x, "detach") else np.asarray(x)

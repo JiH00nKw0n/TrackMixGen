@@ -1,0 +1,20 @@
+# Source-demonstration selection rule: NEAREST. MimicGen: whenever a source is selected, it is one of the `nn_k` source
+# demonstrations whose reference-object pose at the start of their segment is nearest to the current one, drawn uniformly
+# (MimicGen's NearestNeighborObjectStrategy: distance = position L2 in metres + rotation angle in radians, both weighted 1).
+# Whether a source is selected once per attempt or again at every subtask stays the task's official value (null).
+# This is the official rule of the MimicGen tasks that select by nearest neighbour (scripts/generate_core_configs.py:
+# Square and Nut Assembly once per attempt, Stack, Stack Three and Pick Place at every subtask, nn_k 3); for those tasks it
+# generates what selection=official generates. It is a rule of its own so that
+# - any task whose subtasks all have a reference object can be generated with it, and
+# - SkillMix has rule files fitted for it (`coefficients`): the selected source is the anchor of the mix (the mixer blends
+#   the sources compatible with it and expresses the result in its frame), and a fit on pools whose anchor is drawn
+#   uniformly (selection=ours) does not describe pools whose anchor is a nearest source.
+# CP-Gen: every source loaded, as in selection=ours (its runtime has no nearest-neighbour selection).
+name: nearest
+select_src_per_subtask: null      # null = the task's official value (task.official_select_src_per_subtask, else the template's)
+selection_strategy: nearest_neighbor_object
+selection_strategy_kwargs: {nn_k: 3}
+all_sources: true
+rule_folder: nearest              # sub-folder of configs/experiment/generator/<generator>/coefficients/ with this rule's files
+coefficients: ${generator.name}/${.rule_folder}/${task.name}   # SkillMix rule file of pools made with this rule
+                                  # (method.mixing.coefficients): .../coefficients/nearest/<task>.yaml

@@ -14,10 +14,6 @@
 # Jenga have 3) every source is a candidate, as in method skillmix. The fit reads pools made with the same candidates, so
 # this method has rule files and a randmix method name of its own (scripts/ensure_coefficients.sh builds them:
 # `make generate METHOD=skillmix_nearest SELECTION=nearest`, for the Isaac Lab generators `SELECTION=ours`).
-# On this branch (pi05-softdex) the method names the published datasets made with it (Mayfull/DexMimicGen-skillmix Pick
-# Place: generation=hub_twosize METHOD=skillmix_nearest) for training only: the nearest-candidate mixer
-# (NearestCandidates), selection=nearest and the rule files are not here, and a generation with this method is refused
-# (tmg.generation.method.interfaces.build_method). Copied from f07e45c.
 defaults:
   - skillmix
   - _self_

@@ -9,7 +9,10 @@ success termination taken out of the config and called by hand. Each scene of th
 
 1. ``env.seed(seed)``, ``torch.manual_seed``, ``numpy.random.seed`` and ``random.seed`` with the scene seed, then
    ``env.reset()``: the reset events draw the placement from the seeded generator, so a scene index gives the same
-   placement in every run (same evaluation seed), whatever the policy or the condition;
+   placement in every run (same evaluation seed), whatever the policy or the condition. The first observation shows
+   that scene: the reset renders as ``generator.reset_render`` says (``simulators.isaaclab_render.ResetRender``, the
+   setting the generation records its first frame with; without it an Arena environment hands out the last picture
+   of the episode before);
 2. the policy server is told ``reset`` with the episode's policy seed, then asked for an action every control
    step from the observation (``observation.images.<cam>`` (3, H, W) uint8 from the camera terms,
    ``observation.state`` = the task's robot state terms concatenated);
@@ -38,8 +41,9 @@ from tmg.evaluation.client import PolicyClient
 from tmg.evaluation.envs import isaaclab_task_id
 from tmg.evaluation.session import Scene, play_scenes, policy_input
 from tmg.generation.generators.autodata.runtime import reset_success_term
-from tmg.generation.simulators.isaaclab import apply_scene
+from tmg.generation.simulators.isaaclab import apply_camera_size, apply_scene
 from tmg.generation.simulators.isaaclab_lowdim import add_lowdim_terms
+from tmg.generation.simulators.isaaclab_render import ResetRender
 
 
 def launch_app(generator_cfg: dict, device: str):
@@ -150,6 +154,16 @@ def build_env(plain: dict, device: str):
     print(f"[tmg] scene {plain['scene'].get('name')}: {'ranges applied ' + str(applied) if applied else 'official ranges kept'}", flush=True)
     added = add_lowdim_terms(env_cfg, task)             # the same low-dim object terms the generation recorded
     print(f"[tmg] low-dim observation terms: {added if added else 'none'}", flush=True)
+    rendered = ResetRender.from_config(plain["generator"], task).configure(env_cfg)   # the first observation shows the reset scene
+    if rendered:
+        print(f"[tmg] reset render: {rendered}", flush=True)
+    observation = plain.get("observation") or {}
+    if observation.get("cameras") and observation.get("image_size") and task.get("image_size"):
+        # an observation of another image size than the task's datasets store (image_highres): the cameras deliver it the
+        # way they delivered the stored size (rendered directly, or rendered larger and resized)
+        sized = apply_camera_size(env_cfg, observation["cameras"], task["image_size"], observation["image_size"])
+        if sized:
+            print(f"[tmg] cameras at {observation['image_size']}: {sized}", flush=True)
     env = gym.make(task_id, cfg=env_cfg).unwrapped
     if inspect.isclass(success_term.func):        # class-based term (Arena's TaskSuccessTerm): one instance for the whole run
         from tmg.generation.generators.autodata.runtime import initialize_success_term
@@ -193,14 +207,15 @@ def initial_placement(env) -> dict:
     return out
 
 
-def observation_input(obs_dict: dict, observation: dict) -> dict:
-    """Policy input from one environment's observation dict (groups of tensors with a leading batch of 1).
+def camera_frames(obs_dict: dict, observation: dict) -> dict[str, np.ndarray]:
+    """``{camera: (H, W, 3) uint8}`` of one environment's observation dict (groups of tensors with a leading batch of 1),
+    as the datasets store frames. The evaluation and ``tmg rerender`` both read the cameras through this function.
 
     Cameras are looked up in the ``policy`` group first and then in any other group (Arena records its head camera in a
-    ``camera_obs`` group); frames larger than ``observation.image_size`` are resized with the dataset's resize.
+    ``camera_obs`` group); frames of another size than ``observation.image_size`` are resized with the dataset's resize.
     """
     policy = obs_dict.get("policy", obs_dict)
-    flat = {}
+    frames = {}
     for cam in observation.get("cameras") or []:
         group = policy if cam in policy else next((g for g in obs_dict.values() if isinstance(g, dict) and cam in g), None)
         if group is None:
@@ -208,19 +223,34 @@ def observation_input(obs_dict: dict, observation: dict) -> dict:
         frame = to_uint8_frame(_to_numpy(group[cam])[0])
         if observation.get("image_size"):
             frame = resize_frames(frame, observation["image_size"])
-        flat[cam] = frame
+        frames[cam] = frame
+    return frames
+
+
+def observation_input(obs_dict: dict, observation: dict) -> dict:
+    """Policy input from one environment's observation dict (groups of tensors with a leading batch of 1): the cameras
+    (``camera_frames``) and the robot and object state terms of the ``policy`` group."""
+    policy = obs_dict.get("policy", obs_dict)
+    flat = dict(camera_frames(obs_dict, observation))
     for key in [*observation["robot_state"], *(observation.get("object_state") or [])]:
         flat[key] = _to_numpy(policy[key])[0].astype(np.float32)
     return policy_input(flat, observation, image_key="{cam}")
 
 
-def run_episode(env, success_term, policy: PolicyClient, reset: Scene, task: dict, observation: dict, *, horizon: int, seed: int) -> dict:
-    """Play one seed-fixed scene; returns ``{"success", "steps", "error", "initial"}``."""
+def run_episode(env, success_term, policy: PolicyClient, reset: Scene, task: dict, observation: dict, *, horizon: int, seed: int,
+                reset_render: ResetRender | None = None, first_reset: bool = False) -> dict:
+    """Play one seed-fixed scene; returns ``{"success", "steps", "error", "initial"}``. ``reset_render``: what is done after
+    the reset so that the first observation shows the reset scene (``ResetRender.refresh``; None: nothing); ``first_reset``:
+    this is the first reset of the process (its ``reset_render.first_reset_renders`` are taken off the environment's count)."""
     import torch
 
     try:
         seed_all(int(reset["seed"]), env)
         obs_dict, _ = env.reset()
+        if reset_render is not None:
+            if first_reset:              # the further renders of the first reset are not needed again
+                reset_render.lower_after_first_reset(env.cfg)
+            obs_dict = reset_render.refresh(env) or obs_dict
         reset_success_term(success_term, [0])        # class-based terms keep per-environment progress state
         initial = initial_placement(env)
         policy.reset(seed, task.get("instruction"))
@@ -251,12 +281,17 @@ def play_isaaclab(plain: dict, todo: list[Scene], checkpoint: str, horizon: int,
         register_arena_environment(task, device, seed=int(ev["seed"]))
     import_task_modules(plain["generator"], task)
     env, success_term, task_id = build_env(plain, device)
-    print(f"[tmg] Isaac Lab environment {task_id} on {device}; success term {getattr(success_term.func, '__name__', success_term.func)} "
+    reset_render = ResetRender.from_config(plain["generator"], task)
+    print(f"[tmg] Isaac Lab environment {task_id} on {device}; reset render {reset_render.as_dict()}; success term {getattr(success_term.func, '__name__', success_term.func)} "
           f"called after every step", flush=True)
+
+    episodes = []                       # the first reset of this process may render more (reset_render.first_reset_renders)
 
     def run_one(policy, reset, seed):
         # the scene seed goes first in the row, before success/steps/error/initial
-        result = run_episode(env, success_term, policy, reset, task, obs_cfg, horizon=horizon, seed=seed)
+        episodes.append(int(reset["seed"]))
+        result = run_episode(env, success_term, policy, reset, task, obs_cfg, horizon=horizon, seed=seed, reset_render=reset_render,
+                             first_reset=len(episodes) == 1)
         return {"scene_seed": int(reset["seed"]), **result}
 
     try:

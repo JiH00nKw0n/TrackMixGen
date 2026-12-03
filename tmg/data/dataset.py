@@ -26,7 +26,14 @@ Output layout (``<output>``, robomimic-compatible plus our extras)::
         states                  (T, S) float64          simulator states (for replay and for the first-state reset)
         subtask_of_step         (T,)   int16            subtask index of each step (from the segment table)
         src_demo_inds           (K,)   int64            source demonstration chosen for each subtask
-        attrs: chunk, attempt, num_samples, pool, model_file (the scene XML, copied when the generator's demo has it)
+        attrs: chunk, attempt, num_samples, pool, and the demo attributes the generator's layout declares for replay
+               (``DemoLayout.replay_attrs``; MimicGen and CP-Gen: model_file, the scene XML)
+        initial_state/...       nested groups            Isaac Lab generators only (``DemoLayout.replay_groups``): the
+        states/...              (T, ...) per leaf        recorder's scene state at reset and per step (articulation,
+                                                         rigid_object, deformable_object or deformable / <asset> / <field>),
+                                                         copied unchanged (keys, dtypes, gzip filters) for replay; every
+                                                         leaf of a per-step group (``DemoLayout.per_step_groups``: states)
+                                                         must have T entries
     mask/train                  (N,)   bytes            every demo key (one split; validation is by rollout)
 
 Selection is uniform without replacement among all successes of the pool (``seed``) unless a ``curation`` is chosen:
@@ -45,7 +52,8 @@ from __future__ import annotations
 
 import json
 import shutil
-from dataclasses import dataclass, fields
+from collections.abc import Mapping
+from dataclasses import dataclass, fields, replace
 from pathlib import Path
 from typing import TypedDict
 
@@ -56,7 +64,15 @@ from tmg.config import dump_yaml, load_plain, resolved
 from tmg.core.chunks import CHUNKS_DIR, POOL_DONE, chunk_is_done, read_json, write_json
 from tmg.core.layout import DATASET_SIDECAR, RESOLVED_CONFIG, dataset_name, dataset_names, indexed_keys, part_file, sidecar
 from tmg.core.provenance import write_provenance
-from tmg.core.records import IMAGES_FORMAT, LABELS_FORMAT, NPZ_FORMAT, RECORDS_DIR, read_attempts, record_file
+from tmg.core.records import (
+    IMAGES_FORMAT,
+    LABELS_FORMAT,
+    NPZ_FORMAT,
+    RECORDS_DIR,
+    read_attempts,
+    record_file,
+    sized_images_format,
+)
 from tmg.core.rollouts import task_state_keys
 from tmg.data.curation import CurationError, DemoTable, build_curator, check_same_settings, enabled, keep
 from tmg.data.images import camera_obs_key, resize_frames
@@ -75,6 +91,7 @@ from tmg.data.union import (
 SIDECAR = DATASET_SIDECAR
 # names of a published dataset record that must equal the command's (``fetch_hub_dataset``)
 RECORD_NAMES = ("task", "generator", "scene", "selection", "method", "observation")
+REPLACEMENTS = "REPLACEMENTS.json"      # sidecar of a dataset built with exclude_first_frame_jump (``replace_first_frame_jumps``)
 
 
 @dataclass(frozen=True)
@@ -87,7 +104,27 @@ class DemoLayout:
     states_key: str | None = "states" # simulator states, or None when the generator keeps none in that layout
     labels_from_records: bool = False # pre-noise labels in ``records/labels_%06d.npz`` instead of the attempt npz
     images_from_records: bool = False # camera frames in ``records/images_%06d.npz`` (AutoData keeps no camera group)
+    # further image sizes ``(height, width)`` whose frames the records hold as recorded during generation
+    # (``records/images_<h>x<w>_%06d.npz``; ``generator.extra_image_sizes()``, set by ``build_dataset``)
+    sized_images: tuple[tuple[int, int], ...] = ()
     success_only_file: bool = True    # the file lists successes in attempt order
+    # nested state groups of the demo copied whole into the dataset demo for replay (Isaac Lab: initial_state, states);
+    # () for generators whose states are one flat dataset (``states_key``: MimicGen, CP-Gen)
+    replay_groups: tuple[str, ...] = ()
+    # the replay groups that hold one entry per step: every leaf dataset must have as many entries as the demo has steps
+    per_step_groups: tuple[str, ...] = ()
+    # attributes of the generator's demo that a replay needs, copied to the dataset demo (MimicGen and CP-Gen: model_file,
+    # the scene XML with the fixtures placed at reset); a demo without one is reported once per dataset
+    replay_attrs: tuple[str, ...] = ()
+
+    def __post_init__(self):
+        for name in ("replay_groups", "per_step_groups", "replay_attrs"):
+            object.__setattr__(self, name, tuple(str(g) for g in getattr(self, name)))
+        object.__setattr__(self, "sized_images", tuple(tuple(int(v) for v in size) for size in self.sized_images))
+        if self.states_key and "states" in self.replay_groups:
+            raise ValueError("demo_layout(): a flat states_key and a replay group 'states' would write the same name")
+        if set(self.per_step_groups) - set(self.replay_groups):
+            raise ValueError(f"demo_layout(): per_step_groups {self.per_step_groups} must be among replay_groups {self.replay_groups}")
 
     @classmethod
     def from_mapping(cls, m: dict) -> DemoLayout:
@@ -100,7 +137,7 @@ class DemoLayout:
         return cls(**{k: m[k] for k in known if k in m})
 
 
-MIMICGEN_LAYOUT = DemoLayout(demo_glob="*/demo.hdf5", image_key="{cam}_image")
+MIMICGEN_LAYOUT = DemoLayout(demo_glob="*/demo.hdf5", image_key="{cam}_image", replay_attrs=("model_file",))
 
 
 class Candidate(TypedDict):
@@ -131,12 +168,14 @@ def successes_of_chunk(chunk: Path) -> list[dict]:
 
 
 def candidates(pool: Path, layout: DemoLayout = MIMICGEN_LAYOUT) -> list[Candidate]:
-    """Every success of the pool as ``{chunk, demo_key, attempt, n_steps}``; demo order checked against the records.
+    """Every success of the pool as ``{chunk, demo_key, attempt, n_steps}``; demo order checked against the records. A
+    successful attempt whose record says ``invalid`` (an Isaac Lab attempt of a mixing method with a subtask whose scene
+    could not be read, so it was not mixed as the method says) keeps its place in the demo order and is left out.
 
     Raises:
         DatasetError: a chunk's demonstration count or step counts disagree with its attempt records.
     """
-    out = []
+    out, invalid = [], {}
     for chunk in sorted(p for p in (pool / CHUNKS_DIR).glob("seed*") if chunk_is_done(p)):
         records = successes_of_chunk(chunk)
         demo_file = chunk_demo_file(chunk, layout)
@@ -149,12 +188,18 @@ def candidates(pool: Path, layout: DemoLayout = MIMICGEN_LAYOUT) -> list[Candida
             if len(keys) != len(records):
                 raise DatasetError(f"{chunk.name}: {demo_file.name} has {len(keys)} demos, records list {len(records)} successes")
             for key, rec in zip(keys, records):
+                if rec.get("invalid"):          # exported by the generator, but not a demonstration of the pool's method
+                    invalid[str(rec["invalid"])] = invalid.get(str(rec["invalid"]), 0) + 1
+                    continue
                 n = int(f["data"][key][layout.actions_key].shape[0])
                 if n != int(rec["n_steps"]):
                     raise DatasetError(f"{chunk.name}/{key}: {n} steps in {demo_file.name}, {rec['n_steps']} in the records "
                                        f"(attempt {rec['attempt']})")
                 out.append({"chunk": chunk.name, "demo_file": str(demo_file), "demo_key": key,
                             "attempt": int(rec["attempt"]), "n_steps": n, "src_demo_inds": rec.get("src_demo_inds")})
+    for reason, count in invalid.items():
+        print(f"[tmg] WARNING {count} successful attempts of {pool} are marked invalid ({reason}) and left out of the dataset",
+              flush=True)
     return out
 
 
@@ -291,20 +336,131 @@ def _subtask_of_step(z) -> np.ndarray:
 
 
 def candidate_records_dir(pool: Path, c: Candidate) -> Path:
-    """``<pool>/chunks/<chunk>/records`` of a candidate."""
-    return Path(pool) / CHUNKS_DIR / c["chunk"] / RECORDS_DIR
+    """``<pool>/chunks/<chunk>/records`` of a candidate; a candidate of another pool (``refill_candidates``) names its own."""
+    return Path(c.get("pool") or pool) / CHUNKS_DIR / c["chunk"] / RECORDS_DIR
 
 
-def recorded_frames_file(c: Candidate, layout: DemoLayout, records: Path) -> Path | None:
-    """The records file that holds the candidate's camera frames (``records/images_%06d.npz``), or None when the
-    layout keeps the frames in the generator's demonstration file."""
+@dataclass(frozen=True)
+class FirstFrameJump:
+    """The rule by which a demonstration's first stored frame counts as not showing its own first scene.
+
+    Measure, per camera, on the frames as the pool stores them (uint8): ``d01`` = mean absolute difference of frame 0
+    against frame 1 and ``d12`` = of frame 1 against frame 2. The demonstration jumps when for any camera
+    ``d01 > threshold`` and ``d01 > ratio * d12``: frame 0 differs from frame 1 by far more than one control step moves
+    the picture. (The first observation of a freshly started Isaac Sim process can be such a frame: attempt 0 of a
+    chunk process, measured 2026-11-30/12-01.) A demonstration of fewer than three frames is never said to jump.
+    """
+
+    threshold: float
+    ratio: float
+
+    @classmethod
+    def from_mapping(cls, settings: Mapping | None) -> FirstFrameJump | None:
+        """From ``exclude_first_frame_jump`` of the dataset command; no rule (None) while its ``threshold`` is null.
+
+        Raises:
+            ValueError: a threshold without a ratio.
+        """
+        if not settings or settings.get("threshold") is None:
+            return None
+        if settings.get("ratio") is None:
+            raise ValueError("exclude_first_frame_jump.threshold is set, so exclude_first_frame_jump.ratio must be too")
+        return cls(threshold=float(settings["threshold"]), ratio=float(settings["ratio"]))
+
+    @staticmethod
+    def differences(frames: np.ndarray) -> tuple[float, float] | None:
+        """``(d01, d12)`` of ``(T, H, W, 3)`` uint8 frames; None with fewer than three frames."""
+        if len(frames) < 3:
+            return None
+        first = np.asarray(frames[:3]).astype(np.int16)
+        return float(np.abs(first[0] - first[1]).mean()), float(np.abs(first[1] - first[2]).mean())
+
+    def jumps(self, differences: Mapping[str, tuple[float, float] | None]) -> bool:
+        """Whether any camera of ``{camera: (d01, d12)}`` jumps."""
+        return any(d is not None and d[0] > self.threshold and d[0] > self.ratio * d[1] for d in differences.values())
+
+
+def first_frame_differences(pool: Path, c: Candidate, cameras: list[str], layout: DemoLayout) -> dict:
+    """``{camera: [d01, d12]}`` of a candidate's stored frames (``FirstFrameJump.differences``; rounded for the manifest)."""
+    with h5py.File(c["demo_file"], "r") as f:
+        demo = f["data"][c["demo_key"]]
+        out = {}
+        for cam, _, frames in stored_camera_frames(c, demo, cameras, layout, candidate_records_dir(pool, c)):
+            d = FirstFrameJump.differences(frames)
+            out[cam] = None if d is None else [round(d[0], 2), round(d[1], 2)]
+        return out
+
+
+def refill_candidates(pools: list[Path], layout: DemoLayout) -> list[Candidate]:
+    """The successes of further finished pools, in pool, chunk and attempt order, each naming its pool (``pool``).
+
+    Raises:
+        DatasetError: a pool is not finished.
+    """
+    out = []
+    for pool in pools:
+        if not (Path(pool) / POOL_DONE).exists():
+            raise DatasetError(f"refill pool {pool} is not finished (no {POOL_DONE})")
+        out += [{**c, "pool": str(pool)} for c in candidates(Path(pool), layout)]
+    return out
+
+
+def replace_first_frame_jumps(chosen: list[Candidate], refill: list[Candidate], rule: FirstFrameJump, differences) -> tuple[list, dict]:
+    """The selection with every demonstration whose first frame jumps replaced by the next refill candidate that does not.
+
+    A replacement takes the place of the demonstration it replaces, so the other demonstrations keep their index.
+    ``differences(candidate) -> {camera: (d01, d12)}`` is measured once per candidate.
+
+    Returns:
+        ``(selection, manifest)``; the manifest names the rule, every replaced demonstration with its replacement and
+        both measurements, and the refill candidates passed over because they jump themselves.
+
+    Raises:
+        DatasetError: the refill candidates run out.
+    """
+    spare = iter(refill)
+    out, replaced, passed_over = [], [], []
+
+    def named(c: Candidate, d: dict) -> dict:
+        return {**({"pool": c["pool"]} if c.get("pool") else {}), "chunk": c["chunk"], "demo_key": c["demo_key"],
+                "attempt": c["attempt"], "n_steps": c["n_steps"], "differences": d}
+
+    for index, c in enumerate(chosen):
+        d = differences(c)
+        if not rule.jumps(d):
+            out.append(c)
+            continue
+        for r in spare:
+            dr = differences(r)
+            if not rule.jumps(dr):
+                out.append(r)
+                replaced.append({"index": index, "excluded": named(c, d), "replacement": named(r, dr)})
+                break
+            passed_over.append(named(r, dr))
+        else:
+            raise DatasetError(f"{len(replaced) + 1} or more demonstrations' first frame jumps and the refill pools hold only "
+                               f"{len(refill)} successes ({len(passed_over)} of them jump too): generate more refill successes")
+    manifest = {"rule": {"threshold": rule.threshold, "ratio": rule.ratio},
+                "metric": "mean absolute uint8 difference per camera at the pool's stored size: d01 = frame 0 against 1, "
+                          "d12 = frame 1 against 2; a demonstration jumps when d01 > threshold and d01 > ratio * d12 for any camera",
+                "checked": len(chosen), "replaced": replaced, "refill_candidates": len(refill), "refill_passed_over": passed_over}
+    return out, manifest
+
+
+def recorded_frames_file(c: Candidate, layout: DemoLayout, records: Path, image_size=None) -> Path | None:
+    """The records file that holds the candidate's camera frames: the file of ``image_size`` when the pool recorded that
+    size as a further one (``layout.sized_images``, ``records/images_<h>x<w>_%06d.npz``), else ``records/images_%06d.npz``
+    when the layout keeps the frames in the records, else None (they are in the generator's demonstration file)."""
+    if image_size and tuple(int(v) for v in image_size) in layout.sized_images:
+        return record_file(records, sized_images_format(image_size), c["attempt"])
     return record_file(records, IMAGES_FORMAT, c["attempt"]) if layout.images_from_records else None
 
 
-def stored_camera_frames(c: Candidate, demo, cameras: list[str], layout: DemoLayout, records: Path):
+def stored_camera_frames(c: Candidate, demo, cameras: list[str], layout: DemoLayout, records: Path, image_size=None):
     """Yield ``(camera, obs key, frames)`` per camera, the frames as the pool stores them (no resize).
 
-    Frames come from ``records/images_%06d.npz`` when the layout says so (AutoData), else from the generator's
+    Frames come from the records when the layout says so (AutoData: ``records/images_%06d.npz``) or when the pool
+    recorded ``image_size`` as a further image size (``recorded_frames_file``), else from the generator's
     demonstration file under ``layout.image_key`` or Arena's ``camera_obs/<cam>``. This is the one place that knows where
     a generator keeps its images: the dataset writer (``_camera_frames``) and the pool check (``tmg.data.pool_check``)
     both read through it.
@@ -313,7 +469,7 @@ def stored_camera_frames(c: Candidate, demo, cameras: list[str], layout: DemoLay
         DatasetError: a camera is missing or its frame count disagrees with the records.
     """
     frames_npz = None
-    frames_path = recorded_frames_file(c, layout, records) if cameras else None
+    frames_path = recorded_frames_file(c, layout, records, image_size) if cameras else None
     if frames_path is not None:
         if not frames_path.exists():
             raise DatasetError(f"{c['chunk']}/{c['demo_key']}: no recorded images {frames_path.name}")
@@ -342,13 +498,13 @@ def needs_resize(frames: np.ndarray, image_size) -> bool:
 
 def _camera_frames(c: Candidate, demo, cameras: list[str], observation: dict, layout: DemoLayout, records: Path):
     """Yield ``(obs key, (T, H, W, 3) uint8 frames)`` per camera of the observation config: the stored frames
-    (``stored_camera_frames``), resized to ``observation.image_size`` when their size differs (Arena's 512x512 head
-    camera -> 128x128).
+    (``stored_camera_frames``; those recorded at ``observation.image_size`` when the pool has them), resized to
+    ``observation.image_size`` when their size differs (Arena's 512x512 head camera -> 128x128).
 
     Raises:
         DatasetError: a camera is missing or its frame count disagrees with the records.
     """
-    for _, key, arr in stored_camera_frames(c, demo, cameras, layout, records):
+    for _, key, arr in stored_camera_frames(c, demo, cameras, layout, records, observation.get("image_size")):
         if needs_resize(arr, observation.get("image_size")):
             arr = resize_frames(arr, observation["image_size"])     # e.g. Arena's 512x512 head camera -> 128x128
         yield key, arr
@@ -391,6 +547,45 @@ def _action_triplet(c: Candidate, demo, z, layout: DemoLayout, label: str | None
     return actions, a_exec, a_label
 
 
+def _leaf_lengths(group, prefix: str = "") -> dict:
+    """``{path: first-axis length}`` of every dataset under an hdf5 group."""
+    out = {}
+    for key, item in group.items():
+        path = f"{prefix}/{key}" if prefix else key
+        if isinstance(item, h5py.Dataset):
+            out[path] = int(item.shape[0]) if item.ndim else 0
+        else:
+            out.update(_leaf_lengths(item, path))
+    return out
+
+
+def _copy_replay(c: Candidate, demo, g, layout: DemoLayout, missing: dict) -> None:
+    """Copy what a replay of the demo needs, as the layout declares it.
+
+    The nested state groups ``layout.replay_groups`` go into the dataset demo ``g`` unchanged: h5py's group copy keeps every
+    key, shape, dtype, attribute and the source's gzip filter, so the per-step deformable states (Towel: 5,989 nodes,
+    about 12.8 MB per demo already compressed, 2026-11-27) are not recompressed. Every leaf of a per-step group
+    (``layout.per_step_groups``) must have one entry per step of the demo (``DatasetError``): a replay indexes it by step.
+    The attributes ``layout.replay_attrs`` are copied as they are. A group or attribute the demo lacks is counted in
+    ``missing`` (the caller warns once per dataset)."""
+    for name in layout.replay_groups:
+        if not isinstance(demo.get(name), h5py.Group):
+            missing[f"group {name!r}"] = missing.get(f"group {name!r}", 0) + 1
+            continue
+        if name in layout.per_step_groups:
+            wrong = {path: n for path, n in _leaf_lengths(demo[name]).items() if n != int(c["n_steps"])}
+            if wrong:
+                path, n = next(iter(wrong.items()))
+                raise DatasetError(f"{c['chunk']}/{c['demo_key']}: replay group {name!r} has {len(wrong)} per-step datasets "
+                                   f"whose length is not the demo's {c['n_steps']} steps, e.g. {name}/{path}: {n}")
+        demo.file.copy(demo[name], g, name=name)
+    for name in layout.replay_attrs:
+        if name in demo.attrs:
+            g.attrs[name] = demo.attrs[name]
+        else:
+            missing[f"attribute {name!r}"] = missing.get(f"attribute {name!r}", 0) + 1
+
+
 def write_dataset(path: Path, chosen: list[Candidate], *, pool: Path, observation: dict, meta: dict,
                   layout: DemoLayout = MIMICGEN_LAYOUT) -> dict:
     """Write the common hdf5 (layout in the module docstring) atomically (``.part`` then rename).
@@ -414,6 +609,7 @@ def write_dataset(path: Path, chosen: list[Candidate], *, pool: Path, observatio
                            "would see only the robot state (low_dim needs task.object_state)")
     part = part_file(path)
     path.parent.mkdir(parents=True, exist_ok=True)
+    missing_replay: dict[str, int] = {}
     total_steps = 0
     image_shape = None
     env_args = None
@@ -448,16 +644,18 @@ def write_dataset(path: Path, chosen: list[Candidate], *, pool: Path, observatio
                                                                   else demo["src_demo_inds"], dtype=np.int64))
                 g.attrs["chunk"], g.attrs["attempt"] = c["chunk"], int(c["attempt"])
                 g.attrs["num_samples"], g.attrs["pool"] = int(c["n_steps"]), str(pool)
-                # the demo's scene XML (MimicGen and CP-Gen store it per demo): fixtures placed at reset (Square's peg,
-                # the Cleanup tasks' drawer) live only in the XML, not in `states`, so without it a demo cannot be
-                # replayed or re-rendered faithfully (2026-11-27: the 11-23 Stack Three re-render drew 94 demos with
-                # the default camera because the dataset had no model_file)
-                if "model_file" in demo.attrs:
-                    g.attrs["model_file"] = demo.attrs["model_file"]
+                # e.g. the demo's scene XML (MimicGen and CP-Gen: model_file): fixtures placed at reset (Square's peg, the
+                # Cleanup tasks' drawer) live only in the XML, not in `states`, so without it a demo cannot be replayed or
+                # re-rendered faithfully (2026-11-27: the 11-23 Stack Three re-render drew 94 demos with the default
+                # camera because the dataset had no model_file)
+                _copy_replay(c, demo, g, layout, missing_replay)
                 total_steps += int(c["n_steps"])
         finally:
             for f in open_files.values():
                 f.close()
+        for what, count in missing_replay.items():          # once per dataset, not once per demo
+            print(f"[tmg] WARNING {count} of {len(chosen)} demos have no replay {what} in the generator's demo file; "
+                  f"those demos cannot be replayed faithfully from the dataset", flush=True)
         data.attrs["env_args"] = env_args if env_args is not None else "{}"
         data.attrs["total"] = total_steps
         data.attrs["cameras"] = json.dumps(cameras)
@@ -498,20 +696,41 @@ def build_dataset(cfg) -> dict:
     from tmg.generation.generators import make_generator
 
     generator = make_generator(plain)
-    layout = DemoLayout.from_mapping(generator.demo_layout())
+    # the further image sizes this pool recorded are the generation's choice, not the generator's static layout
+    layout = replace(DemoLayout.from_mapping(generator.demo_layout()), sized_images=generator.extra_image_sizes())
     cands = candidates(pool, layout)
+    # demonstrations whose first frame does not show their first scene, replaced by successes of further pools of the
+    # same settings (decided on the frames as the pool stores them, so every observation gets the same demonstrations)
+    rule = FirstFrameJump.from_mapping(plain.get("exclude_first_frame_jump"))
+    if rule is not None and enabled(plain.get("curation")):
+        raise DatasetError(f"curation {plain['curation'].get('name')!r} and exclude_first_frame_jump: the replacements are "
+                           f"drawn from refill pools without the curator's scores. Use one of them")
     chosen, curated = choose(cands, plain, layout)
+    jump_manifest = None
+    if rule is not None:
+        cameras = [str(c) for c in (plain["task"].get("cameras") or [])]
+        if not cameras:
+            raise DatasetError("exclude_first_frame_jump needs the task's cameras in the pool")
+        refill_pools = [pool.parent / str(name) for name in (plain.get("refill_from") or [])]
+        chosen, jump_manifest = replace_first_frame_jumps(chosen, refill_candidates(refill_pools, layout), rule,
+                                                          lambda c: first_frame_differences(pool, c, cameras, layout))
+        jump_manifest["refill_pools"] = [str(p) for p in refill_pools]
+        print(f"[tmg] first-frame jumps: {len(jump_manifest['replaced'])} of {jump_manifest['checked']} demonstrations replaced "
+              f"(rule {jump_manifest['rule']}, {jump_manifest['refill_candidates']} refill successes)", flush=True)
     # CP-Gen: the authors' noisy-state replay re-renders the chosen successes; the candidates then point at those files
     to_write, prepared = generator.prepare_selection(chosen, pool=pool, output=output, observation=plain["observation"])
     meta = dataset_meta(plain)
     stats = write_dataset(output, to_write, pool=pool, observation=plain["observation"], meta=meta, layout=layout)
     summary = {"path": str(output), "pool": str(pool), "candidates": len(cands), **stats, **meta,
-               "chosen": [{k: c[k] for k in ("chunk", "demo_key", "attempt", "n_steps")} for c in chosen],
+               "chosen": [{k: c[k] for k in ("pool", "chunk", "demo_key", "attempt", "n_steps") if k in c} for c in chosen],
                "pool_done": read_json(pool / POOL_DONE)}
     if prepared is not None:
         summary["prepared"] = prepared
     if curated is not None:
         summary["curation_record"] = curated
+    if jump_manifest is not None:        # also on its own next to the file: which demonstrations were replaced, and by which
+        summary["first_frame_jump"] = jump_manifest
+        write_json(sidecar(output, REPLACEMENTS), jump_manifest)
     write_json(summary_path, summary)
     dump_yaml(plain, sidecar(output, RESOLVED_CONFIG))
     write_provenance(output.parent, extra={"command": "dataset", "output": str(output)})

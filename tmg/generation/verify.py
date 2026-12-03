@@ -72,6 +72,11 @@ def verify_baseline(cfg) -> dict:
     """
     plain = resolved(cfg)
     generator = make_generator(plain)
+    if not generator.supports_byte_verify:
+        raise RuntimeError(f"verify_baseline compares two runs of the official generator byte for byte and reads its "
+                           f"{IMPORTANT_STATS}; generator {generator.name!r} does not declare that (generator.byte_verify): "
+                           f"its reruns are not byte-identical (Isaac Sim: the same seed gave 16 and 14 successes, "
+                           f"2026-11-27) or it writes no such statistics. Compare its unmixed pools by statistics instead.")
     problems = generator.check_sources()
     if problems:
         raise RuntimeError("; ".join(problems))

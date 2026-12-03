@@ -11,3 +11,8 @@ select_src_per_subtask: null      # MimicGen: null = official (false, Stack Thre
 selection_strategy: null          # MimicGen: null keeps each subtask's template value
 selection_strategy_kwargs: null
 all_sources: false                # CP-Gen: load only source demonstration 0
+fit_selection: ours               # SkillMix has no rule files fitted with this rule: it reads those of selection=ours
+                                  # (the Isaac Lab generators have one rule under both names; scripts/ensure_coefficients.sh
+                                  # makes a missing rule file from pools of that selection)
+coefficients: ${generator.name}/${task.name}   # SkillMix rule file of pools made with this rule (method.mixing.coefficients):
+                                  # configs/experiment/generator/<generator>/coefficients/<task>.yaml

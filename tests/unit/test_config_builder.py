@@ -48,3 +48,17 @@ def test_null_selection_takes_the_task_official_per_subtask_flag():
     explicit = dict(protocol, select_src_per_subtask=False)                       # an explicit protocol value wins
     assert build_generation_config(TEMPLATE, explicit, official_select_src_per_subtask=True, **args)[
         "experiment"]["generation"]["select_src_per_subtask"] is False
+
+
+def test_nearest_selection_sets_every_subtask_and_keeps_the_task_official_per_subtask_flag():
+    """selection=nearest (strategy and nn_k given, select_src_per_subtask null): every subtask selects by nearest neighbour,
+    and whether a source is selected once per attempt (Square) or at every subtask (Stack Three) stays the task's value."""
+    protocol = dict(PROTOCOL, select_src_per_subtask=None, selection_strategy="nearest_neighbor_object",
+                    selection_strategy_kwargs={"nn_k": 3})
+    args = dict(env_name="Square_OURS", source_dataset="/data/s.hdf5", output_folder="/out", attempts=50, seed=30001)
+    once = build_generation_config(TEMPLATE, protocol, **args)
+    assert once["experiment"]["generation"]["select_src_per_subtask"] is False
+    for key, sub in once["task"]["task_spec"].items():
+        assert sub["selection_strategy"] == "nearest_neighbor_object" and sub["selection_strategy_kwargs"] == {"nn_k": 3}, key
+    again = build_generation_config(TEMPLATE, protocol, official_select_src_per_subtask=True, **args)
+    assert again["experiment"]["generation"]["select_src_per_subtask"] is True

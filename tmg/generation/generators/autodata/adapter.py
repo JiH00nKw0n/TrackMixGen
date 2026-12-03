@@ -103,6 +103,9 @@ class DexMimicGenGenerator(IsaacLabGenerator):
             return []
         return ["--", "--seed", str(chunk.seed), *[str(a) for a in (self.task.get("env_args") or [])]]
 
+    def recorded_cameras(self, inputs: dict) -> list[str]:
+        return list(inputs["cameras"])
+
     def task_extra(self, inputs: dict) -> dict:
         task, cameras = self.task, inputs["cameras"]
         return {"camera_module": task.get("camera_module") if cameras else None,

@@ -1,0 +1,17 @@
+defaults:
+  - pool_isaac
+  - _self_
+# The full pool of an Isaac Lab generator (`pool_isaac`: 1,000 successes in 4 chunks, the official generation settings)
+# with the cameras recorded at two image sizes in the same run: the task's own (`task.image_size`, 128x128, stored where
+# `pool_isaac` stores it) and 224x224, the input size of the vision-language-action policies (OBSERVATION=image_highres).
+# `make dataset` with OBSERVATION=image and with OBSERVATION=image_highres then writes two datasets of the SAME
+# demonstrations, states and actions from this one pool, so no stored state is drawn again (`tmg rerender` cannot draw a
+# deformable object's stored state, docs/HIGHRES_RERENDER.md). User decision 2026-11-30: every Soft/Dex image dataset,
+# official baseline and SkillMix, is generated anew this way, with the first frame of the Arena tasks corrected
+# (`generator.reset_render`).
+# How a camera delivers the second size is the rule of the evaluation (`simulators.isaaclab.apply_camera_size`): a camera
+# that renders the task's size directly gets a twin sensor of the second size at the same pose and lens (Rope, Towel, Pick
+# Place); a camera stored resized (Arena's 512x512 head camera) has the same render resized to both sizes.
+name: pool_isaac_twosize
+protocol:
+  extra_image_sizes: [[224, 224]]   # further (height, width) recorded per step: records/images_<h>x<w>_%06d.npz

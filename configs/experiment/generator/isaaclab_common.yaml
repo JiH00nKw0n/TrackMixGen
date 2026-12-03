@@ -1,0 +1,84 @@
+# Settings shared by the Isaac Lab generators (softmimicgen.yaml and dexmimicgen.yaml list this file in their defaults; it
+# is not a generator of its own). The flat keys the Makefile reads (simulator, byte_verify, gpu_variable, image) stay in
+# each generator's file.
+
+# One chunk process is one Isaac Sim instance of about 15 GB of host memory (12 at once ran the Isaac server out of memory,
+# 2026-11): with workers: auto a pool runs at most this many at once, on every machine, unless the machine's cluster file
+# names its own number (max_workers_by_simulator: {isaaclab: N}).
+default_max_workers: 3
+
+# How the runtime reads a subtask's scene for the records and SkillMix (tmg/generation/generators/isaaclab/runtime.py).
+# held_rule: a hand counts as holding the previous subtask's reference object when the object's origin is within rigid_m
+#   of the end effector (rigid object) or its nearest simulation node within nodes_m (deformable). A grasp leaves the
+#   object at the hand (Rope calibration pools of 2026-11-27: at most 6.2 mm to the nearest node in the sources; a dropped
+#   rope 0.35 to 0.40 m away); a hand that only reached, pushed or supported the object is 0.4 to 1.3 m away (GR1 Bottle
+#   Placement pilot, 2026-11-27). The rule is written into every record and into the rule file, and the mixer refuses a
+#   rule file fitted with another one. Change the values only together with `version`.
+# unversioned_held_rule: the rule of records without a record_version (made by the code up to commit 2fcfc0d, 2026-11-27,
+#   where these two distances were constants and were not recorded); tmg fit_coefficients reads such records with it.
+# unversioned_donor_registration: the settings with which those same records registered the donors of a deformable
+#   subtask (constants of the code up to 2fcfc0d, not recorded); they equal the literals of the official builder's own
+#   call at SoftMimicGen c9d146ba, which the runtime now reads and records (mix record `registration`, rule file
+#   `donor_registration`).
+# Not part of a chunk's identity (ChunkSpec.scene_reading): it changes no unmixed demonstration.
+scene_reading:
+  held_rule: {version: 1, rigid_m: 0.20, nodes_m: 0.10}
+  unversioned_held_rule: {version: 1, rigid_m: 0.20, nodes_m: 0.10}
+  unversioned_donor_registration: {use_rotation_transform: true, bend_coef: 0.1, rot_coef: 0.001}
+
+# Limits of the records checks of tmg fit_coefficients and of every chunk result (tmg/generation/method/fit_records.py,
+# fit_layout.py). A rate is an error only when the counts of everything read so far (the whole pool in the fit, the pool's
+# finished chunks in a chunk result) show with `confidence` that the true rate is above its limit; one chunk's share is
+# never compared with a limit, so a few unlucky attempts do not stop a pool, while a failure of every attempt stops it at
+# the first chunk. With a true rate equal to the limit a pool of 80 chunks of 50 attempts stops wrongly with probability
+# 0.009 (simulated); with a true rate of 2 % against 5 %, never in 2,000 simulated pools.
+#   max_scene_error_rate: attempts whose subtask scene could not be read (e.g. a towel folded so far that its nodal frame
+#     has no yaw). Stops a calibration or mixing pool.
+#   max_unreached_success_rate: successful attempts of a block that count as not having reached it. A successful attempt
+#     completed every subtask, so this means the task's reached rule misreads the records. Stops the fit and a
+#     calibration pool; a warning in any other pool.
+# Measured on the Rope calibration pools of 2fcfc0d (2026-11-27, 941 attempts read): 0 of 941 attempts with a scene error
+# (below 0.8 % at this confidence) and 0 of 526 successes not reached (below 1.3 %); the limits are several times that.
+record_checks:
+  max_scene_error_rate: 0.05
+  max_unreached_success_rate: 0.05
+  confidence: 0.999
+
+# How `tmg rerender` draws a stored step again (tmg/data/rerender.py, tmg/evaluation/isaaclab_replay.py).
+# states: Isaac Lab's recorder keeps the scene state as nested groups (articulation / rigid_object / deformable_object or
+#   deformable / <asset> / <field>): `initial_state` at reset and `states` after every action. The observation of a step
+#   is recorded before its action, so frame t shows the state step t started from (frame_state: before_step): initial_state
+#   for frame 0, states[t - 1] after. No scene description is stored per demo (the environment builds the scene).
+# renderer: the name recorded in the output (Isaac Sim's RTX renderer; there is no other in these images).
+# settle_renders: extra render calls after a state is written, before the cameras are read (0: the one render of the
+#   environment's reset_to).
+# sync_physics_seconds: null, or the duration of ONE PhysX call made after the state is written (no action, not an
+#   environment step) so that the simulator hands the state to the scene the renderer draws; the cameras are then rendered
+#   and read again. DexMimicGen sets it (dexmimicgen.yaml); SoftMimicGen's deformable objects were not validated with it
+#   (Rope and Towel get their 224x224 data from a new generation).
+replay:
+  renderer: rtx
+  states: {steps: states, initial: initial_state, frame_state: before_step, scene_attr: null}
+  settle_renders: 0
+  sync_physics_seconds: null
+
+# What makes the FIRST observation after every reset show the reset scene, in generation (the stored frame 0) and in
+# evaluation (the policy's first input) alike (tmg/generation/simulators/isaaclab_render.py). All zero and null: nothing is
+# done, the environment's own reset is trusted (SoftMimicGen's environments render at their reset: Rope and Towel frame 0
+# against frame 1 differ by 0.33 and 0.17 where the next pair differs by 0.36 and 0.24, measured 2026-11-30).
+#   num_rerenders: the environment's reset renders at least this many times (never lowers the environment's own value).
+#   first_reset_renders: that many more renders inside the environment's reset until the first episode of the process is
+#     reset (the first observation of a freshly started simulator can be a picture that is not the reset scene: attempt 0
+#     of a chunk process in the regenerated Microwave pools). 0 here; the DexMimicGen top-up pools set it
+#     (docs/HIGHRES_RERENDER.md). Needs an environment with a render count (Isaac Lab 3.0). Unset it is not written into
+#     a chunk spec, so chunks made before the key existed keep their identity.
+#   sync_physics_seconds, settle_renders: EVALUATION and state replay only (a physics call, then render-and-read passes
+#     after the reset). A generation does not apply them: from inside the generator's event loop they do not return
+#     (measured 2026-11-30 and 2026-12-01).
+# A task may override keys with `task.reset_render`. Part of a chunk's identity when the chunk stores cameras (the
+# pictures differ); a chunk without cameras is the same chunk with or without it.
+reset_render:
+  num_rerenders: 0
+  sync_physics_seconds: null
+  settle_renders: 0
+  first_reset_renders: 0

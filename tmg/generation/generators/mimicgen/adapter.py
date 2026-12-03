@@ -10,6 +10,8 @@ from tmg.generation.base import ChunkSpec
 from tmg.generation.generators._shared import count_hdf5_demos, records_summary
 from tmg.generation.generators.mimicgen import config_builder
 from tmg.generation.generators.robosuite_base import RobosuiteGenerator
+from tmg.generation.method.fit_layout import FitLayout
+from tmg.generation.method.interfaces import Arms
 
 __all__ = ["ENTRYPOINT", "IMPORTANT_STATS", "MG_CONFIG", "MimicGenGenerator", "RobosuiteGenerator"]
 
@@ -79,10 +81,15 @@ class MimicGenGenerator(RobosuiteGenerator):
             extra={"env_name": env_name, "experiment": experiment, "graft_hashes": self.graft_hashes(),
                    "commit": self.generator_cfg.get("commit")})
 
+    def fit_layout(self) -> FitLayout:
+        """One arm; an attempt reached a subtask when the per-step termination signals of the earlier subtasks fired
+        (``task.subtask_term_signals``); the sources' in-hand poses come from the source file's ``datagen_info``."""
+        return FitLayout(arms=Arms(), reached="step_signals", source_poses="datagen_info")
+
     def demo_layout(self) -> dict:
         """How ``tmg dataset`` reads MimicGen chunk outputs (``<experiment>/demo.hdf5``, robomimic layout)."""
         return {"demo_glob": "*/demo.hdf5", "image_key": "{cam}_image", "actions_key": "actions", "states_key": "states",
-                "labels_from_records": False, "success_only_file": True}
+                "labels_from_records": False, "success_only_file": True, "replay_attrs": ["model_file"]}
 
     def chunk_result(self, spec: ChunkSpec) -> dict | None:
         """Summary of a finished chunk, an ``error`` entry when MimicGen's outputs and our records disagree,

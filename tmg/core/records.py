@@ -5,6 +5,13 @@ Layout under ``<chunk>/records/``::
     attempts.jsonl        one line per attempt: scalars and per-subtask metadata (keys below)
     attempt_000012.npz    per-step arrays of attempt 12 (arrays below)
 
+Every attempt line carries ``record_version`` (``RECORD_VERSION``, now 3); a line without it is version 1 (written
+before 2026-11-27, commit 2fcfc0d and earlier). Version 3 has the field and, for the runtimes that test whether a hand
+holds an object, the hold rule (``held_rule``) and what the test was applied to (``held_distance``: now, source,
+deformable), and in a deformable subtask's mix record the settings its donors were registered with (``registration``).
+Version 2 was an interim format of this branch (it stored the hold verdicts) with which no pool was ever made; readers
+accept versions 1 and 3 only (``tmg/generation/method/fit_records.py``).
+
 The recorder is fed by the generator adapters; it never imports a simulator. Everything is written when the
 attempt ends (``flush``), so a process that dies mid-attempt leaves the previous attempts intact. A rerun of
 the same chunk starts from attempt 0 again, so ``configure`` wipes stale partial records of that chunk.
@@ -41,12 +48,22 @@ from tmg.core.io_json import read_jsonl
 from tmg.core.layout import ATTEMPTS_JSONL, RECORDS_DIR  # noqa: F401  re-exported: callers import them from here
 from tmg.core.poses import pose_to_list
 
+RECORD_VERSION = 3                    # schema version of an attempts.jsonl line (module docstring)
 NPZ_FORMAT = "attempt_%06d.npz"
 NPZ_GLOB = "attempt_*.npz"
 # Written by the Isaac Lab runtimes next to the attempt npz (tmg/generation/generators/isaaclab/runtime.py writes the
 # labels, tmg/generation/generators/autodata/runtime.py the images); read by tmg.data.dataset through record_file.
 LABELS_FORMAT = "labels_%06d.npz"     # actions_executed, actions_pre_noise of one attempt
 IMAGES_FORMAT = "images_%06d.npz"     # one array per camera of one attempt
+
+
+def sized_images_format(image_size) -> str:
+    """The ``record_file`` pattern of an attempt's camera frames at a further image size ``(height, width)``
+    (``generation.protocol.extra_image_sizes``): ``images_224x224_%06d.npz``."""
+    height, width = (int(v) for v in image_size)
+    return f"images_{height}x{width}_%06d.npz"
+
+
 SEG_BRIDGE = 0
 SEG_SKILL = 1
 REGION_CODES = {"rest": 0, "approach": 1, "bridge": 2}
@@ -261,6 +278,7 @@ class AttemptRecorder:
             n_failure_so_far=self.n_failure,
             npz=NPZ_FORMAT % self.attempt,
             eef_names=list(self.eef_names),
+            record_version=RECORD_VERSION,
         )
         line.update(self.extra)
         if self.dir is None:

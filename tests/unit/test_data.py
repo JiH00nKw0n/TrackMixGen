@@ -677,12 +677,11 @@ def test_dataset_names_reads_the_folders_of_a_dataset_path(tmp_path):
         dataset_names("image_highres/n1000_seed0.hdf5")
 
 
-def test_skillmix_nearest_trains_but_does_not_generate_here(tmp_path, monkeypatch):
-    """The method config names the published skillmix_nearest datasets for training; its mixer is not in this checkout,
-    so a pool with it is refused before it is planned, and so is a chunk's method build."""
+def test_skillmix_nearest_trains_and_generates(tmp_path, monkeypatch):
+    """The method config names the published skillmix_nearest datasets for training, and with the nearest-candidate mixer
+    in this checkout a pool with it passes the method check (``check_method_config`` refuses only removed methods)."""
     from tmg.config import compose, resolved
-    from tmg.generation import runner
-    from tmg.generation.method import build_method
+    from tmg.generation.method import check_method_config
 
     monkeypatch.setenv("TMG_DATA_ROOT", str(tmp_path))
     train = resolved(compose("train", ["generator=dexmimicgen", "task=pick_place", "scene=ours", "selection=ours",
@@ -690,12 +689,12 @@ def test_skillmix_nearest_trains_but_does_not_generate_here(tmp_path, monkeypatc
                                        "policy=pi05"]))
     assert train["dataset"]["path"].endswith(
         "/dexmimicgen/pick_place/ours/ours/skillmix_nearest/hub_twosize/image_highres/n1000_seed0.hdf5")
-    generate = compose("generate", ["generator=dexmimicgen", "task=pick_place", "scene=ours", "selection=ours",
-                                    "method=skillmix_nearest", "generation=pool_isaac"])
-    with pytest.raises(runner.PoolError, match="mixing.candidates"):
-        runner.run_pool(generate)
-    with pytest.raises(ValueError, match="mixing.candidates"):
-        build_method(resolved(generate)["method"], chunk_seed=1)
+    generate = resolved(compose("generate", ["generator=dexmimicgen", "task=pick_place", "scene=ours", "selection=ours",
+                                             "method=skillmix_nearest", "generation=pool_isaac"]))
+    assert generate["method"]["mixing"]["candidates"]
+    check_method_config(generate["method"])
+    with pytest.raises(ValueError, match="no longer supported"):
+        check_method_config({**generate["method"], "tracking": {"enabled": True}})
 
 
 def test_hub_generation_has_no_pool_to_generate(tmp_path, monkeypatch):
@@ -705,6 +704,148 @@ def test_hub_generation_has_no_pool_to_generate(tmp_path, monkeypatch):
     monkeypatch.setenv("TMG_DATA_ROOT", str(tmp_path))
     with pytest.raises(runner.PoolError, match="no pool to generate"):
         runner.run_pool(compose("generate", ["task=square", "scene=ours", "selection=ours", "method=none", "generation=hub"]))
+
+
+def _add_isaaclab_replay_groups(pool, rng, skip=None):
+    """Nested initial_state/ and states/ groups as Isaac Lab's recorder writes them (rope: articulation + deformable
+    object), gzip-compressed, in every demo of the pool except ``skip`` = (chunk, demo key)."""
+    for demo_file in sorted(pool.glob(f"{CHUNKS_DIR}/*/*/demo.hdf5")):
+        with h5py.File(demo_file, "a") as f:
+            for key, g in f["data"].items():
+                n = g["actions"].shape[0]
+                del g["states"]                                   # Isaac Lab demos have no flat state vector
+                for name, steps in (("initial_state", 1), ("states", n)):
+                    if skip == (demo_file.parent.parent.name, key) and name == "states":
+                        continue
+                    robot = g.create_group(f"{name}/articulation/robot")
+                    robot.create_dataset("joint_position", data=rng.normal(size=(steps, 9)).astype(np.float32), compression="gzip")
+                    robot.create_dataset("root_pose", data=rng.normal(size=(steps, 7)).astype(np.float32), compression="gzip")
+                    rope = g.create_group(f"{name}/deformable_object/object")
+                    rope.create_dataset("nodal_position", data=rng.normal(size=(steps, 549, 3)).astype(np.float32),
+                                        compression="gzip", compression_opts=4)
+                    rope.attrs["note"] = "nodes"
+
+
+def _same_tree(a, b, path=""):
+    """Every key, shape, dtype, filter, attribute and value of group ``a`` equals ``b``'s."""
+    assert sorted(a.keys()) == sorted(b.keys()), path
+    assert dict(a.attrs) == dict(b.attrs), path
+    for k in a:
+        if isinstance(a[k], h5py.Group):
+            _same_tree(a[k], b[k], f"{path}/{k}")
+            continue
+        assert a[k].shape == b[k].shape and a[k].dtype == b[k].dtype and a[k].compression == b[k].compression, f"{path}/{k}"
+        assert np.array_equal(a[k][()], b[k][()]), f"{path}/{k}"
+
+
+def test_isaaclab_datasets_copy_the_replay_groups_of_the_same_demo(tmp_path, capsys):
+    """The Isaac Lab adapter's layout copies initial_state/ and states/ of each chosen demo unchanged; a demo without one
+    is warned about once per dataset; MimicGen's layout writes no such groups."""
+    from tmg.data.dataset import MIMICGEN_LAYOUT, DemoLayout
+    from tmg.generation.generators.isaaclab.adapter import IsaacLabGenerator
+
+    rng = np.random.default_rng(3)
+    pool = make_pool(tmp_path)
+    cands = candidates(pool)
+    _add_isaaclab_replay_groups(pool, rng, skip=(cands[3]["chunk"], cands[3]["demo_key"]))
+    mg_pool = make_pool(tmp_path / "mg")
+    official = IsaacLabGenerator.demo_layout(None)
+    assert official["replay_groups"] == ["initial_state", "states"] and official["states_key"] is None
+    layout = DemoLayout.from_mapping({**official, "demo_glob": "*/demo.hdf5", "image_key": "{cam}_image",
+                                      "labels_from_records": False})
+    assert layout.replay_groups == ("initial_state", "states")
+    out = tmp_path / "isaac.hdf5"
+    write_dataset(out, cands, pool=pool, observation=IMAGE, meta={"label": "pre_noise"}, layout=layout)
+    warned = capsys.readouterr().out
+    assert warned.count("WARNING") == 1 and "1 of 4 demos have no replay group 'states'" in warned
+    with h5py.File(out, "r") as f:
+        for j, c in enumerate(cands):
+            d = f["data"][f"demo_{j}"]
+            with h5py.File(c["demo_file"], "r") as src:
+                s = src["data"][c["demo_key"]]
+                for name in ("initial_state", "states"):
+                    if name in s:
+                        _same_tree(s[name], d[name], name)
+                    else:
+                        assert name not in d
+            assert d["initial_state/deformable_object/object/nodal_position"].shape == (1, 549, 3)
+    with pytest.raises(ValueError, match="same name"):
+        DemoLayout(demo_glob="x", image_key="{cam}", states_key="states", replay_groups=("states",))
+    mg = tmp_path / "mimicgen.hdf5"
+    write_dataset(mg, candidates(mg_pool)[:2], pool=mg_pool, observation=IMAGE, meta={"label": "pre_noise"}, layout=MIMICGEN_LAYOUT)
+    with h5py.File(mg, "r") as f:
+        assert "initial_state" not in f["data/demo_0"] and isinstance(f["data/demo_0/states"], h5py.Dataset)
+
+
+def test_per_step_replay_groups_must_have_one_entry_per_step(tmp_path):
+    """The layout declares which replay groups are per step (Isaac Lab: states); a leaf of another length is a
+    DatasetError naming it, since a replay would index it by step. initial_state (one entry) is not per step."""
+    from tmg.data.dataset import DemoLayout
+    from tmg.generation.generators.isaaclab.adapter import IsaacLabGenerator
+
+    official = IsaacLabGenerator.demo_layout(None)
+    assert official["per_step_groups"] == ["states"]
+    layout = DemoLayout.from_mapping({**official, "demo_glob": "*/demo.hdf5", "image_key": "{cam}_image", "labels_from_records": False})
+    assert layout.per_step_groups == ("states",)
+    pool = make_pool(tmp_path)
+    _add_isaaclab_replay_groups(pool, np.random.default_rng(5))
+    cands = candidates(pool)
+    write_dataset(tmp_path / "ok.hdf5", cands, pool=pool, observation=IMAGE, meta={"label": "pre_noise"}, layout=layout)
+    with h5py.File(cands[1]["demo_file"], "a") as f:                  # one leaf of one demo is a step short
+        g = f["data"][cands[1]["demo_key"]]["states/articulation/robot"]
+        short = g["root_pose"][:-1]
+        del g["root_pose"]
+        g.create_dataset("root_pose", data=short)
+    with pytest.raises(DatasetError, match=rf"{cands[1]['demo_key']}: replay group 'states' has 1 per-step datasets.*"
+                                           rf"states/articulation/robot/root_pose: {cands[1]['n_steps'] - 1}"):
+        write_dataset(tmp_path / "short.hdf5", cands, pool=pool, observation=IMAGE, meta={"label": "pre_noise"}, layout=layout)
+    assert not (tmp_path / "short.hdf5").exists()
+    with pytest.raises(ValueError, match="per_step_groups"):
+        DemoLayout(demo_glob="x", image_key="{cam}", states_key=None, replay_groups=("initial_state",), per_step_groups=("states",))
+
+
+def test_replay_attributes_are_declared_by_the_layout_and_a_missing_one_is_warned_about_once(tmp_path, capsys):
+    """model_file is copied because MimicGen's and CP-Gen's layouts declare it (``replay_attrs``), not by a special case of
+    the writer; a layout that declares none copies none; a demo that lacks a declared one is reported once per dataset."""
+    from tmg.data.dataset import MIMICGEN_LAYOUT, DemoLayout
+    from tmg.generation.generators.cpgen.adapter import CPGenGenerator
+    from tmg.generation.generators.isaaclab.adapter import IsaacLabGenerator
+    from tmg.generation.generators.mimicgen.adapter import MimicGenGenerator
+
+    assert MimicGenGenerator.demo_layout(None)["replay_attrs"] == ["model_file"] == CPGenGenerator.demo_layout(None)["replay_attrs"]
+    assert MIMICGEN_LAYOUT.replay_attrs == ("model_file",) and "replay_attrs" not in IsaacLabGenerator.demo_layout(None)
+    pool = make_pool(tmp_path)
+    cands = candidates(pool)
+    with h5py.File(cands[2]["demo_file"], "a") as f:
+        del f["data"][cands[2]["demo_key"]].attrs["model_file"]
+    write_dataset(tmp_path / "mg.hdf5", cands, pool=pool, observation=IMAGE, meta={"label": "pre_noise"})
+    out = capsys.readouterr().out
+    assert out.count("WARNING") == 1 and "1 of 4 demos have no replay attribute 'model_file'" in out
+    with h5py.File(tmp_path / "mg.hdf5", "r") as f:
+        assert ["model_file" in f["data"][f"demo_{j}"].attrs for j in range(4)] == [True, True, False, True]
+    plain = DemoLayout(demo_glob="*/demo.hdf5", image_key="{cam}_image")           # declares no replay attribute
+    write_dataset(tmp_path / "plain.hdf5", cands, pool=pool, observation=IMAGE, meta={"label": "pre_noise"}, layout=plain)
+    with h5py.File(tmp_path / "plain.hdf5", "r") as f:
+        assert all("model_file" not in f["data"][k].attrs for k in f["data"]) and "WARNING" not in capsys.readouterr().out
+    other = DemoLayout(demo_glob="*/demo.hdf5", image_key="{cam}_image", replay_attrs=("model_file", "scene_usd"))
+    write_dataset(tmp_path / "other.hdf5", cands, pool=pool, observation=IMAGE, meta={"label": "pre_noise"}, layout=other)
+    assert "4 of 4 demos have no replay attribute 'scene_usd'" in capsys.readouterr().out
+
+
+def test_invalid_successes_keep_their_place_in_the_demo_file_and_are_left_out_of_the_dataset(tmp_path, capsys):
+    """An Isaac Lab attempt of a mixing method whose subtask scene could not be read is exported by the official recorder
+    (it succeeded) but is not a demonstration of the method: the k-th demo stays the k-th success, the invalid one is not a
+    candidate."""
+    pool = make_pool(tmp_path, chunks=1, attempts=6)                   # successes: attempts 0, 2, 4 = demo_0, demo_1, demo_2
+    before = candidates(pool)
+    records = pool / CHUNKS_DIR / "seed1" / RECORDS_DIR / ATTEMPTS_JSONL
+    lines = [json.loads(text) for text in records.read_text().splitlines()]
+    lines[2]["invalid"] = "scene_error"
+    records.write_text("".join(json.dumps(line) + "\n" for line in lines))
+    after = candidates(pool)
+    assert [(c["attempt"], c["demo_key"]) for c in before] == [(0, "demo_0"), (2, "demo_1"), (4, "demo_2")]
+    assert [(c["attempt"], c["demo_key"]) for c in after] == [(0, "demo_0"), (4, "demo_2")]
+    assert "1 successful attempts" in capsys.readouterr().out and "scene_error" not in str(after)
 
 
 def test_channel_stats_stay_exact_over_many_pixels():

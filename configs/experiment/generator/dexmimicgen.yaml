@@ -6,8 +6,13 @@
 # Isaac Lab Mimic environment config), Microwave Opening and Bottle Placement and Door Closing (Arena environments registered
 # through Arena's callback, task.external_callback). Decision 2026-10-29: until then Pick Place ran on a separate Isaac Lab
 # 2.x image (isaaclab_mimic directly) and the Arena tasks under a generator named autodata.
+defaults:
+  - isaaclab_common            # default_max_workers, scene_reading (hold rule), record_checks
+  - _self_
 name: dexmimicgen
 simulator: isaaclab
+byte_verify: false              # tmg verify_baseline (byte-for-byte rerun against the official generator) is not available
+gpu_variable: ISAAC_GPU          # make variable that names the one GPU the simulator container gets; required on a cluster with shared_gpus
 image: tmg/isaaclab-dex
 package: autodata_core                     # DataGenerator, MultiWaypoint (a rewrite of isaaclab_mimic.datagen, not that package)
 commit: 835f4aab0fff759a789586454d939f12a9a40997
@@ -42,9 +47,49 @@ measure_links: {left: left_hand_pitch_link, right: right_hand_pitch_link}
 # randn_like draws of AutoData's target_eef_pose_to_action per step, in order: left pos, left quat, right pos, right quat;
 # a hand whose noise scale is zero at that step draws nothing
 noise_draw_shapes: [3, 4, 3, 4]
+# Per-step subtask signals (2026-11-27, read in the isaaclab-dex image), which decide a task's fit.reached (how
+# tmg fit_coefficients tells which subtasks an attempt reached; a task-config key outside the chunk identity): AutoData reads
+# them from the environment's subtask_terms observation group or get_subtask_term_signals, and neither the Arena
+# environments (Microwave Opening, Bottle Placement and Door Closing: their tasks define the Mimic subtask configs and the
+# signal names, no subtask_terms group) nor Isaac Lab Mimic's GR1T2 Pick Place env (get_subtask_term_signals not
+# implemented) publish any; the released datasets carry annotated signals. Generation never checks a subtask end online,
+# only the task success, so every task of this generator declares fit: {reached: task_success} (every recorded subtask
+# counts as reached and the task-success label alone is used).
+# nn_k of the official source selection, the same in every subtask of the three tasks (autodata_examples/tasks/
+# gr1_open_microwave.yaml, gr1_put_and_close_door.yaml, gr1_pick_place.yaml @ 835f4aab: nearest_neighbor_object with
+# selection_strategy_kwargs {nn_k: 3}). Our selection group changes nothing for this generator, so this is where method
+# skillmix_nearest reads its number of nearest candidates (mixing.candidates.k).
+selection_nn_k: 3
 method_overrides:
   skillmix: &closure_events        # the mixer aligns segments by the hands' closure events (a hand's 11 commands:
     mixing: {gripper_events: {type: closure, columns: [0, 1, 2, 3]}}   # proximal index, middle, pinky, ring first)
   skillmix_sample: *closure_events
-  skillmix_randmix:             # the randmix pools of the SkillMix fit (method skillmix, rule randmix)
-    mixing: {gripper_events: {type: closure, columns: [0, 1, 2, 3]}}
+  skillmix_randmix: *closure_events            # the randmix pools of the SkillMix fit (method skillmix, rule randmix)
+  # method skillmix_nearest and its randmix pools: sources exactly as far as the last candidate kept are candidates too
+  # (mixing.candidates.ties, decision 2026-11-30). The microwave and the refrigerator sit at one pose in every source
+  # demonstration, so every source has the same distance there: all of them are candidates (Microwave Opening: the
+  # candidates of method skillmix), and only the bottle subtasks and Pick Place are narrowed to nn_k.
+  skillmix_nearest: &nearest_candidates
+    mixing: {gripper_events: {type: closure, columns: [0, 1, 2, 3]}, candidates: {ties: include}}
+  skillmix_nearest_randmix: *nearest_candidates
+# tmg rerender on this stack (Isaac Lab 3.0; the shared `replay` block is in isaaclab_common.yaml): the RTX renderer draws the
+# USD scene, which takes the simulator's state only at a physics call, so a written state is followed by one PhysX call of
+# one microsecond and one more render (measured 2026-11-30 on Microwave: without it the cameras return the previous picture,
+# mean absolute difference 40; with it 1.3 to 3.0 per frame, the renderer's own noise, joints moved by at most 0.003 rad).
+# User decision 2026-11-30.
+replay:
+  sync_physics_seconds: 1.0e-6
+  settle_renders: 1
+# First frame after a reset (the shared key is described in isaaclab_common.yaml). Arena's environments (Microwave, Bottle
+# Door) reset without rendering (num_rerenders_on_reset 0), so the first observation of an episode was the last picture
+# of the episode before: stored frame 0 against frame 1 differed by 51.8 (Microwave) and 19.1 (Bottle Door) where
+# consecutive frames differ by 7.2 and 3.5, in generation and, the environment being built the same way, in evaluation
+# (measured 2026-11-30, docs/HIGHRES_RERENDER.md). One render at the reset is what our Pick Place camera environment
+# already asks for (rerender_on_reset; its frame 0 is continuous: 1.16 against 1.63), so Pick Place is not changed.
+# User decision 2026-11-30 ("다 고쳐"): every DexMimicGen image pool, dataset and evaluation from then on uses it; the
+# image data made before is not comparable in its first frame.
+reset_render:
+  num_rerenders: 1
+  sync_physics_seconds: null      # do not set it here: in the Isaac smoke of 2026-11-30 a generation with 1.0e-6 made no attempt in 27 minutes
+  settle_renders: 0
+  first_reset_renders: 0

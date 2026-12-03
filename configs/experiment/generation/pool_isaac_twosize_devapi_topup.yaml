@@ -1,0 +1,9 @@
+defaults:
+  - pool_isaac_twosize_topup
+  - _self_
+# The top-up successes of a `pool_isaac_twosize_devapi` pool (see that file and `pool_isaac_twosize_topup`): the same
+# dev-endpoint scene, chunk seed 31001.
+name: pool_isaac_twosize_devapi_topup
+asset_source:
+  lightwheel_endpoint: https://api-dev.lightwheel.net
+  floorplan: robocasa-robocasakitchen-1-2

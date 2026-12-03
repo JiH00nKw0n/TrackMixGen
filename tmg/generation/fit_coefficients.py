@@ -1,17 +1,16 @@
 """``tmg fit_coefficients``: fit the SkillMix model of a task and write its rule file.
 
-Input: finished pools of (generator, task, scene, selection=ours) made with the same code and settings:
+Input: finished pools of (generator, task, scene, selection) made with the same code and settings:
 
 - randmix pools (``randmix_pools``): method ``skillmix`` with ``mixing.rule: randmix`` under the method name
   ``skillmix_randmix``. Every subtask of every attempt is blended with random Dirichlet weights (recorded under
-  ``subtasks[k].mix``: ``weights``, ``scene_features``, ``inhand_features``), so the pools show how task success changes
-  with the weights;
+  ``subtasks[k].mix``: ``weights``, ``scene_features``, ``inhand_features``, ``held``), so the pools show how task success
+  changes with the weights;
 - unmix pools (``unmix_pools``): method ``none``, one source per subtask (a one-hot weight).
 
-and, for MimicGen, the task's source demonstrations (their ``datagen_info`` gives each source's in-hand pose). Rows of
-subtask k are the attempts that reached k, labelled with the attempt's task success
-(``tmg.generation.method.success_model``). Columns: the weights ``w`` (J), the weighted features ``sum_j w_j phi_j`` (five)
-and the spread ``H(w) = -sum_j w_j log w_j`` (0 for a unmix row). The model
+Rows of a block are the attempts that reached its subtask, labelled with the attempt's task success
+(``tmg.generation.method.success_model``). Columns: the weights ``w`` (J), the weighted features ``sum_j w_j phi_j`` and the
+spread ``H(w) = -sum_j w_j log w_j`` (0 for a unmix row). The model
 
     P(task succeeds | reached k, w) = sigmoid( c0 + sum_j w_j a_j + g . sum_j w_j phi_j + d H(w) )
 
@@ -19,16 +18,32 @@ is a logistic regression on standardized columns with an L2 penalty chosen per s
 ``PENALTIES`` (``PENALTY_FOLDS`` folds), folds grouped by chunk (attempts of one chunk share their scenes; a randmix
 chunk and a unmix chunk are different groups even when they share a seed); the reported gain is the chunk-grouped
 cross-validated log-loss gain over the base rate (``GAIN_FOLDS`` folds), on all rows and on the randmix rows. The rule
-file keeps ``a``, ``g``, ``d`` and ``c0`` per subtask (``tmg.generation.method.skillmix`` turns them into the softmax
+file keeps ``a``, ``g``, ``d`` and ``c0`` per block (``tmg.generation.method.skillmix`` turns them into the softmax
 weights).
 
+One fit path for every generator (``fit_blocks``). What differs between generators is declared by the generator adapter
+as its fit layout (``SyntheticDataGenerator.fit_layout``, ``tmg.generation.method.fit_layout``): the arms (one block per
+``SubtaskId``: ``k`` for one arm, ``<eef>/<k>`` when every arm numbers its subtasks from 0), the rule that says which
+subtasks an attempt reached, where the selected source's poses come from, and the features. The records are first
+brought to the current record version and checked (``tmg.generation.method.fit_records.prepare``): attempts whose scene
+could not be read are left out, the records must name the layout's arms, and records measured with different
+deformable-object frames or hold rules are refused. A subtask without a reference object gets no block (the mixer
+leaves it unmixed). The fit prints, per block, where the reached verdicts came from and a sanity report
+(``fit_records.sanity_report``, judged on the whole pool by ``judge_sanity``), and stops when the report has an error.
+A randmix row whose mix record cannot say what a feature needs (``success_model.FeatureUnknown``: an unversioned record
+without per-source hold flags that the pools' own hold tests could not fill) is left out and counted. A feature whose
+column is the same in every row of a block cannot be fitted: its slope is reported, and a slope other than 0 is a
+loud warning.
+
 Output: ``<output>/coefficients.yaml`` and ``<output>/FIT_COEFFICIENTS.json`` (summary), and when ``write_config`` is true
-``configs/experiment/generator/<generator>/coefficients/<task>.yaml``, the file ``method.mixing.coefficients`` names.
+the rule file ``rule`` names (``selection.coefficients``, the name ``method.mixing.coefficients`` reads for pools of
+that selection rule): ``configs/experiment/generator/<generator>/coefficients/[<folder>/]<task>.yaml``. The
+rule file records what its records were measured with (``features``, ``object_frame``, ``held_rule``,
+``donor_registration``); the mixer refuses a scene measured otherwise.
 """
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
 from pathlib import Path
 from typing import NamedTuple
 
@@ -36,17 +51,35 @@ import numpy as np
 import yaml
 
 from tmg.config import dump_yaml, resolved
-from tmg.core.chunks import CHUNKS_DIR, RESOLVED_CONFIG, chunk_is_done, write_json
-from tmg.core.layout import ATTEMPTS_JSONL
+from tmg.core.chunks import RESOLVED_CONFIG, write_json
 from tmg.core.provenance import write_provenance
-from tmg.core.records import RECORDS_DIR, read_attempts
+from tmg.generation.generators import make_generator
+from tmg.generation.method.fit_layout import FitLayout
+from tmg.generation.method.fit_records import (
+    ASSUMED,
+    SIGNAL,
+    Attempts,
+    complete_source_holds,
+    describe_outcomes,
+    judge_sanity,
+    measured_with,
+    mix_records,
+    prepare,
+    print_sanity,
+    reached_rule,
+    read_pools,
+    sanity_report,
+)
+from tmg.generation.method.interfaces import HeldRule, SubtaskId
 from tmg.generation.method.skillmix import rule_path
 from tmg.generation.method.success_model import (
     FEATURES,
+    HELD_FEATURE,
     UNITS,
+    FeatureUnknown,
     design_rows,
-    reached_outcomes,
-    subtask_outcomes,
+    eef_subtasks,
+    mix_record_features,
 )
 
 COEFFICIENT_FILE = "coefficients.yaml"
@@ -71,64 +104,13 @@ def read_source_infos(path) -> list[dict]:
     return out
 
 
-# reading pools --------------------------------------------------------------------------------------------------------
-@dataclass
-class Attempts:
-    """The attempt records of the pools of one kind, with the records folder and chunk index (0, 1, ... over the chunks
-    read) of every attempt."""
-    records: list[dict]
-    folders: list[Path]
-    chunks: list[int]
-
-    def __len__(self) -> int:
-        return len(self.records)
-
-
+# rows -----------------------------------------------------------------------------------------------------------------
 class Rows(NamedTuple):
-    """Rows of one subtask from one kind of pool: the columns ``[w (J), sum_j w_j phi_j (5), H(w)]``, the task-success
+    """Rows of one block from one kind of pool: the columns ``[w (J), sum_j w_j phi_j (F), H(w)]``, the task-success
     labels and the chunk index of every row."""
     x: list
     y: list
     chunks: list
-
-
-def finished_chunks(pools: Sequence) -> list[Path]:
-    """The finished chunks with attempt records of the pools, in pool order and chunk-name order; a chunk name seen in an
-    earlier pool is skipped (a copy of the same chunk)."""
-    seen, out = set(), []
-    for pool in pools:
-        for chunk in sorted((Path(pool) / CHUNKS_DIR).glob("seed*")):
-            if chunk.name in seen or not chunk_is_done(chunk) or not (chunk / RECORDS_DIR / ATTEMPTS_JSONL).exists():
-                continue
-            seen.add(chunk.name)
-            out.append(chunk)
-    return out
-
-
-def read_pools(pools: Sequence) -> Attempts:
-    """Every attempt record of the finished chunks of ``pools``."""
-    out = Attempts([], [], [])
-    for index, chunk in enumerate(finished_chunks(pools)):
-        folder = chunk / RECORDS_DIR
-        for a in read_attempts(folder):
-            out.records.append(a)
-            out.folders.append(folder)
-            out.chunks.append(index)
-    return out
-
-
-def subtask_success(attempts: Attempts, signals: Sequence | None, num_subtasks: int) -> list[list[bool]]:
-    """Success of every subtask of every attempt (``success_model`` module docstring): from the recorded termination
-    signals when the task has them (``task.subtask_term_signals``, MimicGen), otherwise from how far the attempt went (a
-    generator that stops an attempt at its first failed subtask, CP-Gen)."""
-    if not signals:
-        return [reached_outcomes(a, num_subtasks) for a in attempts.records]
-    out = []
-    for a, folder in zip(attempts.records, attempts.folders):
-        with np.load(folder / a["npz"]) as z:
-            steps = {k: z[k] for k in z.files if k in ("seg_sub", "seg_of_step") or k.startswith("term__")}
-        out.append(subtask_outcomes(a, steps, signals))
-    return out
 
 
 def entropy(w) -> float:
@@ -138,35 +120,34 @@ def entropy(w) -> float:
     return float(-(w[nz] * np.log(w[nz])).sum())
 
 
-def mix_records(attempt: Mapping) -> dict[int, dict]:
-    """The first mix record with weights of every subtask of an attempt (planned segments, then solves whose motion plan
-    failed)."""
-    out = {}
-    for m in [s.get("mix") for s in attempt["subtasks"]] + list(attempt.get("unplanned_mixes") or []):
-        if m and "weights" in m and int(m["subtask"]) not in out:
-            out[int(m["subtask"])] = m
-    return out
-
-
-def unmix_rows(attempts: Attempts, success: Sequence, k: int, num_sources: int, infos) -> Rows:
-    """Rows of subtask k from a unmix pool: the one-hot source weight, its features, spread 0."""
-    X, y, kept = design_rows(attempts.records, success, k, num_sources, infos)
+def unmix_rows(attempts: Attempts, success: Sequence, k: int, num_sources: int, *, layout: FitLayout, eef: str | None = None,
+               source_infos=None) -> Rows:
+    """Rows of subtask k (of end effector ``eef``) from a unmix pool: the one-hot source weight, its features, spread 0."""
+    X, y, kept = design_rows(attempts.records, success, k, num_sources, eef=eef, features=layout.features,
+                             source_poses=layout.source_poses, source_infos=source_infos)
     return Rows([np.append(x, 0.0) for x in X], list(y), [attempts.chunks[i] for i in kept])
 
 
-def randmix_rows(attempts: Attempts, success: Sequence | None, k: int, num_sources: int) -> Rows:
-    """Rows of subtask k from a randmix pool: the recorded weights, the weighted features, their spread. An attempt
-    counts when it has a mix record of subtask k and, with ``success`` (termination signals), every earlier subtask
-    succeeded. ``success`` None is the generator that stops at the first failed subtask: there the mix record itself shows
-    that the attempt reached k, also when the motion plan to k then failed and k has no subtask record."""
+def randmix_rows(attempts: Attempts, success: Sequence | None, k: int, num_sources: int, *, features: Sequence[str] = FEATURES,
+                 eef: str | None = None, unknown: list | None = None) -> Rows:
+    """Rows of subtask k (of end effector ``eef``) from a randmix pool: the recorded weights, the weighted features, their
+    spread. An attempt counts when it has a mix record of subtask k and, with ``success`` (the reached rule's verdicts),
+    every earlier subtask succeeded. ``success`` None is the generator whose mix record itself shows that the attempt
+    reached k (``ReachedRule.mix_record_proves_reach``), also when the motion plan to k then failed and k has no subtask
+    record. An attempt whose mix record cannot say a feature (``FeatureUnknown``) gives no row; its index in ``attempts``
+    is appended to ``unknown``."""
     rows = Rows([], [], [])
     for index, a in enumerate(attempts.records):
-        m = mix_records(a).get(k)
+        m = mix_records(a, eef).get(k)
         if m is None or (success is not None and not all(success[index][:k])):
             continue
         w = np.asarray(m["weights"], dtype=float)
-        inhand = np.asarray(m["inhand_features"], dtype=float) if m.get("inhand_features") else np.zeros((num_sources, 2))
-        phi = np.hstack([np.asarray(m["scene_features"], dtype=float), inhand])
+        try:
+            phi = mix_record_features(m, features, num_sources)
+        except FeatureUnknown:
+            if unknown is not None:
+                unknown.append(index)
+            continue
         rows.x.append(np.concatenate([w, w @ phi, [entropy(w)]]))
         rows.y.append(float(bool(a["success"])))
         rows.chunks.append(attempts.chunks[index])
@@ -251,8 +232,9 @@ def cv_gain(X: np.ndarray, y: np.ndarray, groups: np.ndarray, randmix: np.ndarra
             100 * (base_cal - model_cal) / base_cal if base_cal else float("nan"))
 
 
-def fit_subtask(randmix: Rows, unmix: Rows, num_sources: int, with_cv: bool = True) -> dict:
-    """One subtask's block of the rule file from its randmix and unmix rows (``Rows``, or ``(x, y, chunks)``)."""
+def fit_subtask(randmix: Rows, unmix: Rows, num_sources: int, with_cv: bool = True, features: Sequence[str] = FEATURES) -> dict:
+    """One block of the rule file from its randmix and unmix rows (``Rows``, or ``(x, y, chunks)``) with the feature
+    columns ``features``."""
     randmix, unmix = Rows(*randmix), Rows(*unmix)
     rows = list(unmix.x) + list(randmix.x)
     if not rows:
@@ -264,8 +246,8 @@ def fit_subtask(randmix: Rows, unmix: Rows, num_sources: int, with_cv: bool = Tr
     rank = {key: i for i, key in enumerate(sorted(set(keys)))}
     groups = np.array([rank[key] for key in keys])
     m = MixingModel(X, y, groups)
-    J, F = num_sources, len(FEATURES)
-    block = {"a": [float(v) for v in m.coef[:J]], "g": {f: float(v) for f, v in zip(FEATURES, m.coef[J:J + F])},
+    J, F = num_sources, len(features)
+    block = {"a": [float(v) for v in m.coef[:J]], "g": {f: float(v) for f, v in zip(features, m.coef[J:J + F])},
              "d": float(m.coef[J + F]), "c0": m.c0, "penalty": m.penalty,
              "rows": {"randmix": int(is_randmix.sum()), "unmix": int((~is_randmix).sum())},
              "successes": int(y.sum())}
@@ -275,33 +257,101 @@ def fit_subtask(randmix: Rows, unmix: Rows, num_sources: int, with_cv: bool = Tr
     return block
 
 
-def fit_blocks(randmix: Attempts, unmix: Attempts, *, num_sources: int, signals: Sequence | None, source,
-               with_cv: bool = True) -> dict[int, dict]:
-    """The rule-file block of every subtask from the attempts of the randmix and unmix pools. ``signals`` are the
-    task's subtask termination signals (None for a generator that stops an attempt at its first failed subtask);
-    ``source`` is the source-demonstration file whose ``datagen_info`` gives each source's in-hand pose, read when the
-    records do not carry it (with ``signals``, from the second subtask on)."""
-    successful = [a for a in randmix.records + unmix.records if a["success"]]
-    K = len(signals) if signals else max(len(a["subtasks"]) for a in successful)
-    infos = read_source_infos(source) if signals and K > 1 else None
-    reached_unmix = subtask_success(unmix, signals, K)
-    reached_randmix = subtask_success(randmix, signals, K) if signals else None
-    return {k: fit_subtask(randmix_rows(randmix, reached_randmix, k, num_sources),
-                           unmix_rows(unmix, reached_unmix, k, num_sources, infos), num_sources, with_cv)
-            for k in range(K)}
+# the blocks of a task ----------------------------------------------------------------------------------------------
+def has_reference_object(attempts: Attempts, eef: str | None, k: int) -> bool:
+    """False when subtask k of ``eef`` was recorded and never with a reference object (the mixer leaves it unmixed)."""
+    subs = [s for a in attempts.records for s in eef_subtasks(a, eef) if int(s["subtask_ind"]) == k]
+    return not subs or any(s.get("object_name") is not None for s in subs)
+
+
+def constant_features(randmix: Rows, unmix: Rows, num_sources: int, features: Sequence[str]) -> dict:
+    """``{feature: value}`` of the features whose column is the same in every row of a block (nothing to fit there)."""
+    randmix, unmix = Rows(*randmix), Rows(*unmix)
+    rows = np.array(list(unmix.x) + list(randmix.x))
+    if not len(rows):
+        return {}
+    columns = rows[:, num_sources:num_sources + len(features)]
+    return {f: float(columns[0, i]) for i, f in enumerate(features) if np.all(columns[:, i] == columns[0, i])}
+
+
+def fit_blocks(randmix: Attempts, unmix: Attempts, *, layout: FitLayout, task: Mapping, num_sources: int, source=None,
+               with_cv: bool = True) -> tuple[dict, dict]:
+    """The rule-file block of every subtask from the (prepared) attempts of the randmix and unmix pools, keyed by
+    ``SubtaskId``, and per block what the fit says about it: ``reached`` (where the reached verdicts of the earlier
+    subtasks came from), ``unknown_rows`` (randmix attempts left out because their mix record could not say a feature)
+    and ``constant_features`` (module docstring). ``source``: the source-demonstration file, read when the layout takes
+    the sources' poses from its ``datagen_info``."""
+    rule = reached_rule(layout.reached)
+    blocks, about = {}, {}
+    for eef in layout.arms.record_eefs:
+        K = rule.num_subtasks(randmix.records + unmix.records, eef, task)
+        infos = read_source_infos(source) if layout.source_poses == "datagen_info" and K > 1 else None
+        reached_unmix, used_unmix = rule.outcomes(unmix, eef, K, task)
+        if rule.mix_record_proves_reach:
+            reached_randmix, used_randmix = None, {k: {SIGNAL: len(randmix), ASSUMED: 0} for k in used_unmix}
+        else:
+            reached_randmix, used_randmix = rule.outcomes(randmix, eef, K, task)
+        for k in range(K):
+            if not has_reference_object(unmix, eef, k):
+                continue
+            key, unknown = layout.arms.subtask(k, eef), []
+            mixed = randmix_rows(randmix, reached_randmix, k, num_sources, features=layout.features, eef=eef, unknown=unknown)
+            single = unmix_rows(unmix, reached_unmix, k, num_sources, layout=layout, eef=eef, source_infos=infos)
+            blocks[key] = fit_subtask(mixed, single, num_sources, with_cv, layout.features)
+            about[key] = {"reached": describe_outcomes({j: {kind: used_unmix[j][kind] + used_randmix[j][kind] for kind in (SIGNAL, ASSUMED)}
+                                                        for j in range(k)}),
+                          "unknown_rows": len(unknown), "constant_features": constant_features(mixed, single, num_sources, layout.features)}
+    if not blocks:
+        raise ValueError("no subtask with a reference object in the records")
+    return blocks, about
+
+
+def print_block(key, block: Mapping, about: Mapping) -> None:
+    """What the fit says about one block, the warnings loud."""
+    print(f"[tmg] subtask {key}: rows randmix/unmix {block['rows']['randmix']}/{block['rows']['unmix']}, d {block['d']:+.3f} "
+          f"({'softmax' if block['d'] > 0 else 'best source alone'}), CV gain {block.get('cv_log_loss_gain_percent')}", flush=True)
+    print(f"[tmg] subtask {key}: reached from {about['reached']}", flush=True)
+    if about["unknown_rows"]:
+        print(f"[tmg] WARNING subtask {key}: {about['unknown_rows']} randmix attempts left out: their mix records do not say "
+              f"which sources hold the carried object, and no hold test of these pools settles it", flush=True)
+    for feature, value in about["constant_features"].items():
+        slope = block["g"][feature]
+        if slope != 0.0:
+            print(f"[tmg] WARNING subtask {key}: feature {feature} is {value} in every row, yet its fitted slope is {slope:+.3g}: "
+                  f"nothing in these pools supports that slope", flush=True)
+        else:
+            print(f"[tmg] subtask {key}: feature {feature} is {value} in every row (slope 0: these pools say nothing about it)",
+                  flush=True)
 
 
 # rule file ------------------------------------------------------------------------------------------------------------
-def write_rule(path: Path, *, generator: str, task: str, basis: str, num_sources: int, blocks: Mapping) -> Path:
-    """Write a SkillMix softmax rule file (read by ``tmg.generation.method.skillmix.load_rule``)."""
+def write_rule(path: Path, *, generator: str, task: str, basis: str, num_sources: int, blocks: Mapping,
+               features: Sequence[str] = FEATURES, object_frame: Mapping | None = None, held_rule: HeldRule | None = None,
+               donor_registration: Mapping | None = None) -> Path:
+    """Write a SkillMix softmax rule file (read by ``tmg.generation.method.skillmix.load_rule``); ``blocks`` are keyed by
+    ``SubtaskId``."""
     path.parent.mkdir(parents=True, exist_ok=True)
+    blocks = {(k if isinstance(k, SubtaskId) else SubtaskId.parse(k)): v for k, v in blocks.items()}
     head = (f"# SkillMix rule of {generator} {task} (tmg fit_coefficients). Per subtask k, with phi_j = (|dx|, |dy|, rotation,\n"
             f"# inhand_position, inhand_rotation) of source j against the current scene (in-hand terms 0 for k = 0):\n"
             f"#   P(task succeeds | reached k, weights w) = sigmoid(c0 + sum_j w_j s_j + d H(w)),  s_j = a[j] + g . phi_j\n"
             f"#   weights: softmax(s / d) over the sources compatible with the selected one when d > 0, the best one when d <= 0\n"
-            f"# Units: {UNITS}.\n")
+            f"# Units: {{{', '.join(f'{f!r}: {UNITS[f]!r}' for f in features)}}}.\n")
+    if HELD_FEATURE in features:
+        head += (f"# {HELD_FEATURE}: 1 when exactly one of the two hands (now, source j) holds the carried object; the in-hand terms\n"
+                 f"# are 0 then, and when neither holds it. held_rule: the distances within which a hand counts as holding it.\n")
+    keyed = any(k.eef is not None for k in blocks)
+    if keyed:
+        head += "# Subtask keys <eef>/<k>: subtask k of that end effector (the subtasks of every arm are numbered from 0).\n"
     data = {"generator": generator, "task": task, "rule": "softmax", "basis": basis, "num_sources": int(num_sources),
-            "features": list(FEATURES), "units": UNITS, "subtasks": {int(k): dict(v) for k, v in sorted(blocks.items())}}
+            "features": list(features), "units": {f: UNITS[f] for f in features},
+            "subtasks": {k.key: dict(blocks[k]) for k in sorted(blocks, key=lambda k: k.order)}}
+    if object_frame is not None:          # deformable reference object: the mixer checks the frame of the scene against it
+        data["object_frame"] = dict(object_frame)
+    if held_rule is not None:             # the mixer checks the hold rule of the scene against it
+        data["held_rule"] = held_rule.as_dict()
+    if donor_registration is not None:    # the mixer checks how the scene's donors were registered against it
+        data["donor_registration"] = dict(donor_registration)
     path.write_text(head + yaml.safe_dump(data, sort_keys=False, width=120))
     return path
 
@@ -316,28 +366,71 @@ def fit_coefficients(cfg) -> dict:
     write_provenance(output, extra={"command": "fit_coefficients", "output": str(output),
                                     "randmix_pools": pools["randmix"], "unmix_pools": pools["unmix"]})
     task, generator = plain["task"], plain["generator"]
+    layout = make_generator(plain).fit_layout()
     attempts = {kind: read_pools(paths) for kind, paths in pools.items()}
     for kind, read in attempts.items():
         if len(read) < int(plain["min_attempts"]):
             raise ValueError(f"{len(read)} attempts in the {kind} pools {pools[kind]}, fewer than "
                              f"min_attempts={plain['min_attempts']}")
     num_sources = int(task["num_sources"])
-    blocks = fit_blocks(attempts["randmix"], attempts["unmix"], num_sources=num_sources,
-                        signals=task.get("subtask_term_signals") or None, source=plain["source"])
-    for k, b in blocks.items():
-        print(f"[tmg] subtask {k}: rows randmix/unmix {b['rows']['randmix']}/{b['rows']['unmix']}, d {b['d']:+.3f} "
-              f"({'softmax' if b['d'] > 0 else 'best source alone'}), CV gain {b['cv_log_loss_gain_percent']}", flush=True)
+    name = f"{generator['name']}/{task['name']}"
+    print(f"[tmg] {name}: fit layout arms {list(layout.arms.names) or 'one arm'}, reached rule {layout.reached}, source poses "
+          f"from {layout.source_poses}, features {list(layout.features)}", flush=True)
+    prepared, sanity, problems = {}, {}, []
+    for kind, read in attempts.items():
+        attempts[kind], prepared[kind] = prepare(read, layout)
+        about = prepared[kind]
+        if about["without_scene"]:
+            print(f"[tmg] WARNING {kind} pools: {about['without_scene']} of {about['attempts']} attempts left out, their "
+                  f"subtask scene could not be read (e.g. {about['scene_error_examples'][0] if about['scene_error_examples'] else 'marked invalid'})",
+                  flush=True)
+        if about["unversioned_upgraded"]:
+            print(f"[tmg] WARNING {kind} pools: {about['unversioned_upgraded']} attempt records carry no record_version "
+                  f"(written before 2026-11-27): read as version 1 with the hold rule declared for unversioned records, "
+                  f"{layout.unversioned_held_rule}, checked against their recorded hold distances"
+                  + (f", and with the donor registration declared for them, {dict(layout.unversioned_donor_registration)} (not "
+                     f"recorded in version 1: the constants of the code that made them)" if layout.unversioned_donor_registration else ""),
+                  flush=True)
+    holds = complete_source_holds(attempts["randmix"].records + attempts["unmix"].records)
+    if holds["filled"] or holds["unknown"]:
+        print(f"[tmg] WARNING {holds['filled'] + holds['unknown']} mix records do not say which sources hold the carried object "
+              f"(unversioned records where the hand held nothing): {holds['filled']} filled from the hold tests these pools "
+              f"recorded per (end effector/subtask/source: [held, tested]) {holds['evidence']}, {holds['unknown']} left "
+              f"unknown (their rows are left out)", flush=True)
+    for kind in attempts:
+        sanity[kind] = sanity_report(attempts[kind], layout, task)
+        # the scene errors are counted over everything read, before the unreadable attempts were left out
+        sanity[kind].update(attempts=prepared[kind]["attempts"], without_scene=prepared[kind]["without_scene"])
+        errors, warnings = judge_sanity(sanity[kind], layout.sanity)
+        print_sanity(sanity[kind], f"{kind} pools", errors, warnings)
+        sanity[kind].update(errors=errors, warnings=warnings)
+        problems += [f"{kind} pools: {text}" for text in errors]
+    if problems:
+        raise ValueError("the records fail the sanity check of the fit: " + "; ".join(problems))
+    measured = measured_with(attempts["randmix"].records + attempts["unmix"].records)
+    blocks, about = fit_blocks(attempts["randmix"], attempts["unmix"], layout=layout, task=task, num_sources=num_sources,
+                               source=plain.get("source"))
+    for key, b in blocks.items():
+        print_block(key, b, about[key])
     basis = (f"Fit (tmg fit_coefficients) on the randmix pools {pools['randmix']} ({len(attempts['randmix'])} "
              f"attempts) and the unmix pools {pools['unmix']} ({len(attempts['unmix'])} attempts); rows of "
              f"subtask k: the attempts that reached it, label = the attempt's task success.")
-    kwargs = dict(generator=generator["name"], task=task["name"], basis=basis, num_sources=num_sources, blocks=blocks)
+    kwargs = dict(generator=generator["name"], task=task["name"], basis=basis, num_sources=num_sources, blocks=blocks,
+                  features=layout.features, object_frame=measured.object_frame, held_rule=measured.held_rule,
+                  donor_registration=measured.donor_registration)
     written = [str(write_rule(output / COEFFICIENT_FILE, **kwargs))]
     if plain.get("write_config", True):
-        written.append(str(write_rule(rule_path(f"{generator['name']}/{task['name']}"), **kwargs)))
+        written.append(str(write_rule(rule_path(str(plain["rule"])), **kwargs)))
     summary = {"randmix_pools": pools["randmix"], "unmix_pools": pools["unmix"],
                "randmix_attempts": len(attempts["randmix"]), "unmix_attempts": len(attempts["unmix"]),
-               "subtasks": {k: {key: b[key] for key in ("d", "penalty", "rows", "successes", "cv_log_loss_gain_percent")}
-                            for k, b in blocks.items()},
+               "subtasks": {key.key: {field: b[field] for field in ("d", "penalty", "rows", "successes", "cv_log_loss_gain_percent")}
+                            for key, b in blocks.items()},
+               "layout": {"arms": list(layout.arms.names), "reached": layout.reached, "source_poses": layout.source_poses,
+                          "features": list(layout.features)},
+               "reached_from": {str(key.key): a["reached"] for key, a in about.items()},
+               "unknown_rows": {str(key.key): a["unknown_rows"] for key, a in about.items()},
+               "constant_features": {str(key.key): a["constant_features"] for key, a in about.items()},
+               "records": prepared, "source_holds": holds, "sanity": sanity,
                "written": written}
     write_json(output / SUMMARY, summary)
     print(f"[tmg] written: {', '.join(written)}")

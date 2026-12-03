@@ -24,7 +24,7 @@ TAG        ?= latest
 DATA_ROOT  ?= $(or $(TMG_DATA_ROOT),$(call cluster_value,data_root),$(HOME)/tmg_data)
 TASK       ?= square
 SCENE      ?= official_d1
-SELECTION  ?= official     # source-demonstration selection rule: official | ours (configs/experiment/selection)
+SELECTION  ?= official     # source-demonstration selection rule: official | ours | nearest (configs/experiment/selection)
 METHOD     ?= none
 GENERATION ?= test/pilot20
 CURATION   ?= none         # dataset curation: none | deminf | demo_score (configs/experiment/curation); OVERRIDES carries curation.candidates=...
@@ -66,6 +66,29 @@ comma  := ,
 # (/etc/vulkan/icd.d/nvidia_icd.json) into the container, which `--gpus all` alone did not on the Isaac server (2026-10-28).
 # ISAAC_GPU (a GPU index, e.g. exported by scripts/run_isaaclab_baseline.sh from its GPU variable) exposes only that GPU to
 # the container, where it is device 0; empty exposes all GPUs and Isaac Sim takes device 0 of the host.
+# On a machine whose GPUs are shared (cluster config `shared_gpus: true`: the Isaac server) an empty ISAAC_GPU would put Isaac
+# Sim on host GPU 0, which other users hold. A generator whose simulator container takes one GPU names the make variable that
+# chooses it (generator config `gpu_variable`: ISAAC_GPU for the Isaac Lab generators), and the targets that start the
+# simulator (generate and with it coefficients, rerender, resets, eval, validate, evaluate, check-scene) refuse to run on such a machine
+# without it (GPU_CHOICE_CHECK, the first line of their recipes; validate and evaluate stop before the policy server starts).
+# The machine is the one CLUSTER names, or the one whose cluster config declares this host's name (`hostname`, compared with
+# `hostname -s`): a run that forgot CLUSTER and got the default, local, is still on that machine.
+GPU_CHOICE_CHECK = @true
+GPU_VARIABLE         := $(call config_value,experiment/generator/$(GENERATOR),gpu_variable)
+SHARED_GPU_CLUSTERS  := $(basename $(notdir $(shell grep -lE '^shared_gpus:[[:space:]]*true' $(REPO)/configs/machine/cluster/*.yaml 2>/dev/null)))
+# The host's short name, always asked of the machine (`:=`, so a HOSTNAME in the environment, which may be a fully qualified
+# name, is not used) and cut at the first dot wherever it comes from (a command-line HOSTNAME=..., as the tests pass).
+HOSTNAME             := $(shell hostname -s 2>/dev/null)
+HOST_SHORT           := $(firstword $(subst ., ,$(HOSTNAME)))
+HOST_CLUSTERS        := $(foreach c,$(SHARED_GPU_CLUSTERS),$(if $(filter $(HOST_SHORT),$(firstword $(subst ., ,$(call config_value,machine/cluster/$(c),hostname)))),$(c),))
+ON_SHARED_GPU_HOST   := $(if $(or $(filter $(SHARED_GPU_CLUSTERS),$(strip $(CLUSTER))),$(strip $(HOST_CLUSTERS))),1,)
+ifneq ($(GPU_VARIABLE),)
+ifeq ($(ON_SHARED_GPU_HOST),1)
+ifeq ($(strip $($(GPU_VARIABLE))),)
+GPU_CHOICE_CHECK = @echo "shared-GPU machine (CLUSTER=$(strip $(CLUSTER))) with GENERATOR=$(GENERATOR): set $(GPU_VARIABLE) to the GPU index its simulator may use (e.g. $(GPU_VARIABLE)=6); without it the container sees every GPU and the simulator takes host GPU 0" >&2; exit 1
+endif
+endif
+endif
 ifneq (,$(filter isaaclab-%,$(IMAGE)))
 DOCKER_GPU   = --runtime=nvidia --gpus $(if $(ISAAC_GPU),device=$(ISAAC_GPU),all) -e NVIDIA_VISIBLE_DEVICES=$(or $(ISAAC_GPU),all) -e NVIDIA_DRIVER_CAPABILITIES=all
 DOCKER_EXTRA = --shm-size 8g
@@ -200,26 +223,30 @@ sif:  ## build the singularity image SIF from a docker archive ARCHIVE (made wit
 sources:  ## download and prepare the source demonstrations of TASK
 	$(PREP) && $(CONTAINER_RUN) sources generator=$(GENERATOR) task=$(TASK)
 
-generate:  ## generate one pool (TASK, SCENE, SELECTION=official|ours, METHOD, GENERATION, OVERRIDES); builds the SkillMix rule file first when METHOD needs a missing one
-	@METHOD=$(strip $(METHOD)) OVERRIDES="$(OVERRIDES)" GENERATOR=$(GENERATOR) IMAGE=$(IMAGE) TASK=$(TASK) SCENE=$(strip $(SCENE)) CLUSTER=$(CLUSTER) scripts/ensure_coefficients.sh
+generate:  ## generate one pool (TASK, SCENE, SELECTION=official|ours|nearest, METHOD, GENERATION, OVERRIDES); builds the SkillMix rule file first when METHOD needs a missing one
+	$(GPU_CHOICE_CHECK)
+	@METHOD=$(strip $(METHOD)) OVERRIDES="$(OVERRIDES)" GENERATOR=$(GENERATOR) IMAGE=$(IMAGE) TASK=$(TASK) SCENE=$(strip $(SCENE)) CLUSTER=$(CLUSTER) SELECTION=$(strip $(SELECTION)) scripts/ensure_coefficients.sh
 	$(PREP) && $(CONTAINER_RUN) generate $(GEN_ARGS)
 
-verify-baseline:  ## official generator vs adapter with method=none on one chunk; must be identical
+verify-baseline:  ## official generator vs adapter with method=none on one chunk; must be identical (generators with byte_verify: true)
+	$(if $(filter true,$(call config_value,experiment/generator/$(GENERATOR),byte_verify)),@true,@echo "verify-baseline: GENERATOR=$(GENERATOR) does not declare byte_verify: true in its generator config (its reruns are not byte-identical, or it writes no important_stats.json; tmg/README.md)" >&2; exit 1)
 	$(PREP) && $(CONTAINER_RUN) verify_baseline generator=$(GENERATOR) task=$(TASK) scene=$(SCENE) selection=$(SELECTION) generation=$(GENERATION) cluster=$(CLUSTER) $(OVERRIDES)
 
-fit-coefficients:  ## fit TASK's SkillMix rule on its randmix pool (skillmix_randmix/pool_randmix) and unmix pool (none/GENERATION), SELECTION=ours GENERATION=pool_unmix; writes coefficients/<task>.yaml
+fit-coefficients:  ## fit TASK's SkillMix rule on the randmix pool (skillmix_randmix/pool_randmix) and unmix pool (none/GENERATION) of SELECTION (ours | nearest), GENERATION=pool_unmix; writes that selection's rule file coefficients/[nearest/]<task>.yaml
 	$(PREP) && $(CONTAINER_RUN) fit_coefficients generator=$(GENERATOR) task=$(TASK) scene=$(SCENE) selection=$(SELECTION) generation=$(GENERATION) cluster=$(CLUSTER) $(OVERRIDES)
 
-coefficients:  ## build TASK's SkillMix rule file from scratch when missing (the unmix and randmix pools of GENERATION=pool_unmix, then fit-coefficients)
-	GENERATOR=$(GENERATOR) IMAGE=$(IMAGE) TASK=$(TASK) SCENE=$(strip $(SCENE)) CLUSTER=$(CLUSTER) scripts/ensure_coefficients.sh
+coefficients:  ## build the SkillMix rule file of (TASK, SELECTION; METHOD when it has rule files of its own) from scratch when missing (the unmix and randmix pools of GENERATION=pool_unmix, then fit-coefficients)
+	METHOD=$(filter-out none,$(strip $(METHOD))) GENERATOR=$(GENERATOR) IMAGE=$(IMAGE) TASK=$(TASK) SCENE=$(strip $(SCENE)) CLUSTER=$(CLUSTER) SELECTION=$(strip $(SELECTION)) scripts/ensure_coefficients.sh
 
 dataset:  ## write a training dataset from the finished pool (TASK, SCENE, METHOD, GENERATION, OBSERVATION=image|low_dim, CURATION=none|deminf|demo_score; OVERRIDES: size=... seed=... curation.candidates=...)
 	$(PREP) && $(CONTAINER_RUN) dataset $(GEN_ARGS) observation=$(OBSERVATION) curation=$(strip $(CURATION))
 
-rerender:  ## render a dataset's camera images again from its stored states at OBSERVATION's image size (OBSERVATION=image_highres: 224x224; TASK, SCENE, SELECTION, METHOD, GENERATION name the source dataset; OVERRIDES: workers=... verify.demos=...)
+rerender:  ## render a dataset's camera images again from its stored states at OBSERVATION's image size (OBSERVATION=image_highres: 224x224; GENERATOR, TASK, SCENE, SELECTION, METHOD, GENERATION name the dataset to write; OVERRIDES: workers=... verify.demos=... max_chunks=...)
+	$(GPU_CHOICE_CHECK)
 	$(PREP) && $(CONTAINER_RUN) rerender $(GEN_ARGS) observation=$(OBSERVATION)
 
 resets:  ## draw the fixed evaluation scenes of (TASK, SCENE) in the simulator image
+	$(GPU_CHOICE_CHECK)
 	$(PREP) && $(CONTAINER_RUN) resets generator=$(GENERATOR) task=$(TASK) scene=$(SCENE) cluster=$(CLUSTER) $(OVERRIDES)
 
 train:  ## train POLICY on the dataset of (TASK, SCENE, METHOD, GENERATION, OBSERVATION) in the train image (GPU)
@@ -229,12 +256,15 @@ select-checkpoint:  ## choose the checkpoint of the run (TASK, SCENE, METHOD, GE
 	$(TRAIN_RUN) select_checkpoint $(GEN_ARGS) observation=$(OBSERVATION) policy=$(POLICY) seed=$(SEED) curation=$(strip $(CURATION))
 
 validate:  ## evaluate checkpoint CKPT of run RUN on the validation scenes: policy server (train image) + rollouts (simulator image)
+	$(GPU_CHOICE_CHECK)
 	RUN=$(RUN) CKPT=$(CKPT) TASK=$(TASK) SCENE=$(SCENE) OBSERVATION=$(OBSERVATION) CLUSTER=$(CLUSTER) SPLIT=val $(REPO)/scripts/evaluate_checkpoint.sh
 
 evaluate:  ## evaluate checkpoint CKPT on the test scenes (SPLIT=test)
+	$(GPU_CHOICE_CHECK)
 	RUN=$(RUN) CKPT=$(CKPT) TASK=$(TASK) SCENE=$(SCENE) OBSERVATION=$(OBSERVATION) CLUSTER=$(CLUSTER) SPLIT=$(SPLIT) $(REPO)/scripts/evaluate_checkpoint.sh
 
 eval:  ## play the fixed scenes against a running policy server (OBSERVATION as trained; OVERRIDES: checkpoint=... split=val|test ...)
+	$(GPU_CHOICE_CHECK)
 	$(PREP) && $(CONTAINER_RUN) eval generator=$(GENERATOR) task=$(TASK) scene=$(SCENE) observation=$(OBSERVATION) cluster=$(CLUSTER) $(OVERRIDES)
 
 PORT        ?= 8765
@@ -276,6 +306,7 @@ print-runtime-data-root:
 	@echo $(if $(filter native,$(RUNTIME)),$(DATA_ROOT),/data)
 
 check-scene:  ## reset the (TASK, SCENE) environment many times and report placement problems (OVERRIDES: resets=...)
+	$(GPU_CHOICE_CHECK)
 	$(PREP) && $(CONTAINER_RUN) check_scene generator=$(GENERATOR) task=$(TASK) scene=$(SCENE) $(OVERRIDES)
 
 check-pool:  ## read the finished pool (TASK, SCENE, METHOD, GENERATION) as `make dataset` would: records, record versions, camera frames (OVERRIDES: sample=... require_record_version=... reference_config=...)

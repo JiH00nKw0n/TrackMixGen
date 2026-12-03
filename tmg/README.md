@@ -40,7 +40,7 @@ tmg/
 |---|---|
 | `base.py` | `SyntheticDataGenerator`, the contract every adapter implements: `fetch_sources`, `prepare_chunk`, `chunk_result`, `demo_layout`; a default `chunk_command` that runs the adapter's `entrypoint_module`; `_spec`, which builds the `ChunkSpec` the same way for every adapter; `apply_method_overrides` (the generator's `method_overrides` merged into the method config). |
 | `runner.py` | `run_pool`: plans the chunks, skips finished ones, runs the others as parallel processes, validates each result, writes `DONE.json`. Generator-independent. |
-| `verify.py` | `verify_baseline`: one MimicGen chunk run two times with the same `mg_config.json`, without the grafts and with the grafts and `method=none`, compared byte for byte. It shows that the grafts change nothing when the method is off, not that our settings equal the authors' settings. MimicGen only (CP-Gen and the Isaac Lab generators are not deterministic from run to run on the GPU). |
+| `verify.py` | `verify_baseline` (for a generator whose config declares `byte_verify: true`, MimicGen): one MimicGen chunk run two times with the same `mg_config.json`, without the grafts and with the grafts and `method=none`, compared byte for byte. It shows that the grafts change nothing when the method is off, not that our settings equal the authors' settings. MimicGen only (CP-Gen and the Isaac Lab generators are not deterministic from run to run on the GPU). |
 | `graft.py` | `Graft`: reads an official function's source, checks its hash, inserts our calls at named anchors in the syntax tree, recompiles. The official source is never copied or edited on disk. |
 | `execution.py` | `TrajectoryExecution`: the step bookkeeping of the MimicGen adapter (record segments, pre-noise labels, feeding the recorder), and `SegmentTable`, the waypoint-to-record-segment map that the CP-Gen runtime also uses. |
 | `seeds.py` | The random streams we derive from a chunk seed (the source pick of CP-Gen, per attempt or per subtask), named once so every adapter derives them the same way. |
@@ -62,7 +62,7 @@ entrypoint and sources):
 
 `mimicgen/` also has `config_builder.py` (the official json config from the task template and our protocol). `cpgen/` also has
 `windows.py` (per-demonstration constraint windows of the source demonstrations), `checkout.py` (puts CP-Gen's checkout on the path), `mixing.py` (SkillMix on the re-solved constraints) and `noisy_replay.py` (the noisy-state replay and re-rendering that `tmg dataset` runs).
-`isaaclab/` is the Isaac Lab base (SoftMimicGen on its Isaac Lab fork; the chunk entrypoint and the mixing runtime, whose package-specific steps are hooks), `autodata/` the DexMimicGen generator (NVIDIA AutoData's `autodata_core` on Isaac Lab 3.0 with Arena: Pick Place, Microwave, Bottle Door). `cpgen/` is CP-Gen.
+`isaaclab/` is the Isaac Lab base (SoftMimicGen on its Isaac Lab fork; the chunk entrypoint and the mixing runtime, whose package-specific steps are hooks; `selection.py`: the distance of a subtask's official source selection, which the candidate rule of method `skillmix_nearest` ranks by), `autodata/` the DexMimicGen generator (NVIDIA AutoData's `autodata_core` on Isaac Lab 3.0 with Arena: Pick Place, Microwave, Bottle Door). `cpgen/` is CP-Gen.
 
 ### Adding a method variant
 
@@ -101,7 +101,8 @@ See `tmg/generation/method/README.md`: the hook interface, the current values, a
 |---|---|
 | `resets.py` | `tmg resets`: draws and stores the fixed validation and test scenes of a (task, scene) with their model xml. |
 | `rollout.py` | `tmg eval` for robosuite: restores each stored scene, asks the policy server for an action every step, records success per episode; appends the validation row the checkpoint selection reads. |
-| `isaaclab_rollout.py` | `tmg eval` for the Isaac Lab tasks, with the same session code and output files as `rollout.py`. |
+| `isaaclab_rollout.py` | `tmg eval` for the Isaac Lab tasks, with the same session code and output files as `rollout.py`. An observation of another image size than the task stores (`image_highres`) sizes the cameras through `simulators/isaaclab.apply_camera_size`. |
+| `isaaclab_replay.py` | Isaac Lab side of `tmg rerender`: a stored scene state (the recorder's nested `initial_state` / `states` groups) is written into the evaluation environment with its `reset_to`, no action and no physics step, and the cameras are read back; `generator.replay` (`isaaclab_common.yaml`) names the state layout. The verification of `rerender.py` decides whether a dataset is reproduced (docs/HIGHRES_RERENDER.md section 5). |
 | `session.py` | What both rollouts share: checking that the policy server matches the evaluation (cameras, state size), the per-scene loop, episode seeds, the Wilson interval and the summary. |
 | `envs.py` | Environment construction details shared by resets and rollouts (robosuite evaluation keyword arguments, Isaac Lab task id). |
 | `client.py` | Synchronous websocket client of the policy server. |

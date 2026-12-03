@@ -1,7 +1,12 @@
 # SoftMimicGen (NVlabs/SoftMimicGen @ c9d146ba on the Isaac Lab fork masoudmoghani/IsaacLab, branch softmimicgen
 # @ 25c69e08) on Isaac Sim 5.1. One Franka arm, soft objects (rope, towel).
+defaults:
+  - isaaclab_common            # default_max_workers, scene_reading (hold rule), record_checks
+  - _self_
 name: softmimicgen
 simulator: isaaclab
+byte_verify: false              # tmg verify_baseline (byte-for-byte rerun against the official generator) is not available
+gpu_variable: ISAAC_GPU          # make variable that names the one GPU the simulator container gets; required on a cluster with shared_gpus
 image: tmg/isaaclab-soft
 package: softmimicgen.datagen           # official datagen package (DataGenerator, MultiWaypoint)
 commit: c9d146ba57358a544167de8ebe946caaac8f6220
@@ -27,4 +32,21 @@ hand_prefixes: null
 hand_term: null
 measure_links: null                     # the observed eef pose is the controller target for the Franka
 noise_draw_shapes: [6]                  # target_eef_pose_to_action draws one 6-vector per step (also at zero noise)
-method_overrides: {}
+# Per-step subtask signals (2026-11-27, read in the isaaclab-soft image), which decide a task's fit.reached (how
+# tmg fit_coefficients tells which subtasks an attempt reached; a task-config key outside the chunk identity): the rope
+# environment publishes them (its subtask_terms observation group has the term grasp = mdp.object_grasped, read by
+# FrankaRopeMimicEnv.get_subtask_term_signals), so Rope keeps the default, term_window. The towel environment
+# (softmimicgen_tasks/franka_towel/env_cfg.py) has the policy group only, its mdp has no grasp term and
+# FrankaTowelMimicEnv implements no get_subtask_term_signals, so its source signal grasp_1 is an annotation and
+# generation records none: towel.yaml declares fit: {reached: task_success} (every recorded subtask counts as reached and
+# the task-success label alone is used).
+# nn_k of the official source selection, the same in every subtask of the three tasks (softmimicgen/envs/
+# franka_{rope,towel,jenga}_ik_rel_mimic_env_cfg.py @ c9d146ba: selection_strategy_kwargs={"nn_k": 3}; the strategies are
+# registration_cost, and nearest_neighbor_object for Jenga's placement). Our selection group changes nothing for this
+# generator, so this is where method skillmix_nearest reads its number of nearest candidates (mixing.candidates.k).
+selection_nn_k: 3
+# Sources exactly as far as the last candidate kept are candidates too (mixing.candidates.ties, decision 2026-11-30); with
+# three sources per task nothing is ranked here, the value is set for the day a task has more.
+method_overrides:
+  skillmix_nearest: &tied_candidates {mixing: {candidates: {ties: include}}}
+  skillmix_nearest_randmix: *tied_candidates

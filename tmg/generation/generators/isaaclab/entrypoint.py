@@ -12,7 +12,10 @@ That function runs after the script's imports and before its ``main()``:
    :func:`import_task_modules`);
 2. wraps the script's ``setup_env_config`` (:func:`wrap_setup_env_config`) so that the scene ranges are written into the
    environment config (``simulators.isaaclab.apply_scene``), the task's low-dim observation terms are added to the policy
-   group (``simulators.isaaclab_lowdim.add_lowdim_terms``), the chunk seed is written into ``datagen_config.seed`` (the
+   group (``simulators.isaaclab_lowdim.add_lowdim_terms``), the environment's reset renders as ``generator.reset_render``
+   says (``simulators.isaaclab_render.ResetRender.configure``; the first frame of an attempt shows its reset scene), the
+   cameras get their terms of the further image sizes (``simulators.isaaclab.add_sized_cameras``,
+   ``generation.protocol.extra_image_sizes``), the chunk seed is written into ``datagen_config.seed`` (the
    official scripts take no ``--seed``; they seed random, numpy and torch with that config value), ``generation_guarantee``
    is set from ``generation.protocol.guarantee`` (true: ``--generation_num_trials`` counts successes, the official value;
    false: it counts attempts, for the test pilots and the SkillMix fit pools) and the overrides are logged;
@@ -53,8 +56,9 @@ def import_task_modules(spec: dict) -> None:
 
 def wrap_setup_env_config(namespace: dict, spec: dict) -> None:
     """Replace the script's ``setup_env_config`` with one that applies the chunk's scene, seed and protocol to the config."""
-    from tmg.generation.simulators.isaaclab import apply_scene, isolate_controller_scratch
+    from tmg.generation.simulators.isaaclab import add_sized_cameras, apply_scene, isolate_controller_scratch
     from tmg.generation.simulators.isaaclab_lowdim import add_lowdim_terms
+    from tmg.generation.simulators.isaaclab_render import ResetRender
 
     scene, task_name = spec["scene"], str(spec["task"]["name"])
     chunk_seed = int(spec["chunk"]["seed"])
@@ -68,6 +72,17 @@ def wrap_setup_env_config(namespace: dict, spec: dict) -> None:
         print(f"[tmg] scene {scene.get('name')}: {'ranges applied ' + json.dumps(applied) if applied else 'official ranges kept'}", flush=True)
         added = add_lowdim_terms(env_cfg, spec["task"])       # low-dim object terms, recorded with the policy group
         print(f"[tmg] low-dim observation terms: {json.dumps(added) if added else 'none'}", flush=True)
+        reset_render = ResetRender.from_mapping(spec["extra"].get("reset_render"))
+        rendered = reset_render.configure(env_cfg)
+        if rendered:              # the first observation of an attempt shows its reset scene
+            print(f"[tmg] reset render: {json.dumps(rendered)}", flush=True)
+        if reset_render.refreshes():    # a physics call or a render from inside the generator's event loop does not return
+            print(f"[tmg] reset render: sync_physics_seconds and settle_renders are for evaluation and state replay and are "
+                  f"NOT applied in a generation ({json.dumps(reset_render.as_dict())})", flush=True)
+        sized = dict(spec["extra"].get("sized_images") or {})
+        if sized:                 # the cameras at further image sizes, recorded in the same run
+            added_cameras = add_sized_cameras(env_cfg, sized["cameras"], sized["stored_size"], sized["sizes"])
+            print(f"[tmg] cameras at further image sizes: {json.dumps(added_cameras)}", flush=True)
         moved = isolate_controller_scratch(env_cfg, spec["folder"])   # per-chunk URDF folder (parallel chunks shared /tmp/urdf)
         if moved:
             print(f"[tmg] controller URDF output folders: {json.dumps(moved)}", flush=True)
