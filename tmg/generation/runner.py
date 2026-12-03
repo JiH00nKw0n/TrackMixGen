@@ -32,6 +32,7 @@ from tmg.core.records import RECORDS_DIR
 from tmg.core.workers import resolve_workers
 from tmg.generation.base import ChunkSpec
 from tmg.generation.generators import make_generator
+from tmg.generation.method import check_method_config
 
 
 class PoolError(RuntimeError):
@@ -250,6 +251,10 @@ def run_pool(cfg) -> dict:
     if generation.get("hub"):
         raise PoolError(f"generation={generation.get('name')} names a published dataset ({generation['hub'].get('repo_id')}): "
                         f"there is no pool to generate, `tmg dataset` downloads it")
+    try:
+        check_method_config(plain["method"])
+    except ValueError as exc:
+        raise PoolError(str(exc)) from exc
     generator = make_generator(plain)
     output = Path(str(plain["output"])).expanduser()
     cluster = dict(plain["cluster"])

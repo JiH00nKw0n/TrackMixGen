@@ -5,7 +5,8 @@ defaults:
 # repository per generator, <generator.hub_datasets>-skillmix, holding per task the dataset of a `pool_isaac_twosize` pool
 # at both recorded image sizes, <task>/<height>/n1000_seed0.hdf5 (128: the task's own size, observation=image; 224:
 # observation=image_highres, the vision-language-action input). Use with GENERATOR=softmimicgen|dexmimicgen SCENE=ours
-# SELECTION=ours METHOD=skillmix GENERATION=hub_twosize OBSERVATION=image_highres (or image); datasets and runs live under
+# SELECTION=ours METHOD=<the method of the task's record: skillmix, skillmix_nearest> GENERATION=hub_twosize
+# OBSERVATION=image_highres (or image); datasets and runs live under
 # .../hub_twosize/<observation>/. Generator, task, method and observation are checked against the published dataset
 # record (`hub.record`) before the file is downloaded, so a task whose published file was made otherwise is refused.
 name: hub_twosize
@@ -14,6 +15,6 @@ hub:
   # the observation's image height names the folder (the task's own size where a command has no observation)
   filename: ${task.name}/${oc.select:observation.image_size.0,${task.image_size.0}}/n1000_seed0.hdf5
   record: DATASET.json                 # the published `<stem>.DATASET.json` next to the file, checked against the command
-  # null: not fixed by the repository (the generator names the repository, the observation the file), and checked
-  # against the record instead
-  made_with: {generator: null, scene: ours, selection: ours, method: skillmix, observation: null}
+  # null: not fixed by the repository, checked against each file's record instead: the generator names the repository,
+  # the observation the file, and the SkillMix variant differs per task (Pick Place of DexMimicGen: skillmix_nearest)
+  made_with: {generator: null, scene: ours, selection: ours, method: null, observation: null}

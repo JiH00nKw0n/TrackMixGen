@@ -10,4 +10,5 @@ from tmg.generation.method.interfaces import (  # noqa: F401
     MixedSegment,
     SegmentMixer,
     build_method,
+    check_method_config,
 )

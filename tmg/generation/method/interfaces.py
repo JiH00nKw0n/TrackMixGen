@@ -86,12 +86,14 @@ def _mixer_types() -> dict[str, MixerType]:
     return _MIXERS
 
 
-def build_method(cfg: Mapping, *, chunk_seed: int) -> Method:
-    """Build the method of a ``method`` config block (plain mapping).
+def check_method_config(cfg: Mapping) -> None:
+    """Refuse a ``method`` config block this checkout cannot generate with: a ``tracking`` or ``sources`` block (path
+    following, rank-based source sampling, removed from the repository) or ``mixing.candidates`` (the nearest-candidate
+    mixer of method skillmix_nearest, whose config is here only to name the datasets published with it). Called before
+    a pool is planned (``tmg.generation.runner.run_pool``) and by ``build_method``.
 
-    ``mixing.type`` picks the mixer implementation; a new variant is a class added to ``_mixer_types`` plus a method
-    config file naming it. A ``tracking`` or ``sources`` block (path following, rank-based source sampling) is refused:
-    those methods were removed from the repository.
+    Raises:
+        ValueError: the block asks for one of them.
     """
     name = str(cfg.get("name", "none"))
     for removed in ("tracking", "sources"):
@@ -99,6 +101,19 @@ def build_method(cfg: Mapping, *, chunk_seed: int) -> Method:
         if block and (removed == "sources" or dict(block).get("enabled", False)):
             raise ValueError(f"method {name!r}: method.{removed} is no longer supported (removed with TrackMix, "
                              f"rank-based sampling and path following)")
+    if dict(cfg.get("mixing") or {}).get("candidates"):
+        raise ValueError(f"method {name!r}: method.mixing.candidates (the nearest-candidate mixer) is not implemented in "
+                         f"this checkout; the method config is here only to train on the datasets published with it")
+
+
+def build_method(cfg: Mapping, *, chunk_seed: int) -> Method:
+    """Build the method of a ``method`` config block (plain mapping), refused by ``check_method_config`` first.
+
+    ``mixing.type`` picks the mixer implementation; a new variant is a class added to ``_mixer_types`` plus a method
+    config file naming it.
+    """
+    check_method_config(cfg)
+    name = str(cfg.get("name", "none"))
     mixing = dict(cfg.get("mixing") or {})
     labels = str(cfg.get("labels", "executed"))
     if labels not in ("executed", "pre_noise"):

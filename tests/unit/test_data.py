@@ -463,22 +463,27 @@ def test_hub_twosize_names_the_generator_repository_and_the_size_folder(tmp_path
     assert ours["generation"]["hub"]["record"] == base["generation"]["hub"]["record"] == "DATASET.json"
     assert dict(base["generation"]["hub"]["made_with"]) == {"generator": None, "scene": "ours", "selection": "official",
                                                             "method": "none", "observation": None}
+    assert ours["generation"]["hub"]["made_with"]["method"] is None          # the record names the SkillMix variant
     assert ours["output"].endswith(f"/datasets/{generator}/{task}/ours/ours/skillmix/hub_twosize/image_highres/n1000_seed0.hdf5")
 
 
-def test_hub_record_refuses_a_file_made_otherwise_before_downloading_it(tmp_path, monkeypatch):
-    """``hub.record``: the published DATASET.json is read first; a name it holds that differs from the command's (here
-    the method, as DexMimicGen-skillmix's Pick Place, made with skillmix_nearest) stops before the hdf5 is fetched, and
-    an accepted record is kept in our sidecar."""
+def test_hub_record_decides_the_skillmix_variant_of_a_published_file(tmp_path, monkeypatch):
+    """``hub.record`` of hub_twosize: the method is not fixed by the repository; the published DATASET.json, read before
+    the hdf5, must name the run's METHOD. DexMimicGen-skillmix's Pick Place was made with skillmix_nearest: METHOD=
+    skillmix_nearest downloads it (and keeps the record in our sidecar), METHOD=skillmix and METHOD=none are refused,
+    the latter already by the repository's fixed names (selection, the baseline repository's method)."""
     from pathlib import Path
 
     from tmg.config import compose, resolved
     from tmg.data import dataset as ds
 
     monkeypatch.setenv("TMG_DATA_ROOT", str(tmp_path))
-    plain = resolved(compose("dataset", ["generator=dexmimicgen", "task=pick_place", "scene=ours", "selection=ours",
-                                         "method=skillmix", "generation=hub_twosize", "observation=image_highres",
-                                         "size=2"]))
+
+    def command(method: str, generation: str = "hub_twosize", selection: str = "ours") -> dict:
+        return resolved(compose("dataset", ["generator=dexmimicgen", "task=pick_place", "scene=ours",
+                                            f"selection={selection}", f"method={method}", f"generation={generation}",
+                                            "observation=image_highres", "size=2"]))
+
     published = tmp_path / "hub"
     (published / "pick_place" / "224").mkdir(parents=True)
     with h5py.File(published / "pick_place" / "224" / "n1000_seed0.hdf5", "w") as f:
@@ -486,23 +491,53 @@ def test_hub_record_refuses_a_file_made_otherwise_before_downloading_it(tmp_path
             f.create_group(f"data/demo_{j}")
     record = {"task": "pick_place", "generator": "dexmimicgen", "scene": "ours", "method": "skillmix_nearest",
               "observation": "image_highres", "generation": "pool_isaac_twosize"}
-    record_file = published / "pick_place" / "224" / "n1000_seed0.DATASET.json"
+    (published / "pick_place" / "224" / "n1000_seed0.DATASET.json").write_text(json.dumps(record))
     calls = []
 
     def download(**kw):
-        calls.append(kw["filename"])
-        assert kw["repo_id"] == "Mayfull/DexMimicGen-skillmix" and kw["repo_type"] == "dataset"
+        calls.append((kw["repo_id"], kw["filename"]))
         return str(published / kw["filename"])
 
-    out = Path(plain["output"])
-    record_file.write_text(json.dumps(record))
+    # refused: the record names another method; nothing but the record is read and nothing is written
+    wrong = command("skillmix")
     with pytest.raises(ds.DatasetError, match="'published': 'skillmix_nearest', 'asked': 'skillmix'"):
-        ds.fetch_hub_dataset(plain, out, download=download)
-    assert calls == ["pick_place/224/n1000_seed0.DATASET.json"] and not out.exists()
-    record_file.write_text(json.dumps({**record, "method": "skillmix"}))
+        ds.fetch_hub_dataset(wrong, Path(wrong["output"]), download=download)
+    assert calls == [("Mayfull/DexMimicGen-skillmix", "pick_place/224/n1000_seed0.DATASET.json")]
+    assert not Path(wrong["output"]).exists()
+    # refused by the baseline repository's fixed names, before any download
+    baseline = command("skillmix_nearest", generation="hub_twosize_baseline", selection="official")
+    with pytest.raises(ds.DatasetError, match="'method': 'skillmix_nearest'"):
+        ds.fetch_hub_dataset(baseline, Path(baseline["output"]), download=download)
+    assert len(calls) == 1
+    # accepted: METHOD follows the record, and the run's dataset folder is named after it
+    plain = command("skillmix_nearest")
+    out = Path(plain["output"])
+    assert out.parts[-5:-1] == ("ours", "skillmix_nearest", "hub_twosize", "image_highres")
     summary = ds.fetch_hub_dataset(plain, out, download=download)
-    assert calls[1:] == ["pick_place/224/n1000_seed0.DATASET.json", "pick_place/224/n1000_seed0.hdf5"]
-    assert out.exists() and summary["hub"]["record"] == {**record, "method": "skillmix"}
+    assert calls[1:] == [("Mayfull/DexMimicGen-skillmix", "pick_place/224/n1000_seed0.DATASET.json"),
+                         ("Mayfull/DexMimicGen-skillmix", "pick_place/224/n1000_seed0.hdf5")]
+    assert out.exists() and summary["hub"]["record"] == record and summary["method"] == "skillmix_nearest"
+
+
+def test_skillmix_nearest_trains_but_does_not_generate_here(tmp_path, monkeypatch):
+    """The method config names the published skillmix_nearest datasets for training; its mixer is not in this checkout,
+    so a pool with it is refused before it is planned, and so is a chunk's method build."""
+    from tmg.config import compose, resolved
+    from tmg.generation import runner
+    from tmg.generation.method import build_method
+
+    monkeypatch.setenv("TMG_DATA_ROOT", str(tmp_path))
+    train = resolved(compose("train", ["generator=dexmimicgen", "task=pick_place", "scene=ours", "selection=ours",
+                                       "method=skillmix_nearest", "generation=hub_twosize", "observation=image_highres",
+                                       "policy=pi05"]))
+    assert train["dataset"]["path"].endswith(
+        "/dexmimicgen/pick_place/ours/ours/skillmix_nearest/hub_twosize/image_highres/n1000_seed0.hdf5")
+    generate = compose("generate", ["generator=dexmimicgen", "task=pick_place", "scene=ours", "selection=ours",
+                                    "method=skillmix_nearest", "generation=pool_isaac"])
+    with pytest.raises(runner.PoolError, match="mixing.candidates"):
+        runner.run_pool(generate)
+    with pytest.raises(ValueError, match="mixing.candidates"):
+        build_method(resolved(generate)["method"], chunk_seed=1)
 
 
 def test_hub_generation_has_no_pool_to_generate(tmp_path, monkeypatch):
