@@ -441,7 +441,7 @@ def test_a_dataset_with_the_rule_holds_the_same_demonstrations_at_every_image_si
         FirstFrameJump,
         candidate_records_dir,
         first_frame_differences,
-        refill_candidates,
+        pool_candidates,
         replace_first_frame_jumps,
     )
 
@@ -458,7 +458,7 @@ def test_a_dataset_with_the_rule_holds_the_same_demonstrations_at_every_image_si
 
     pool = make_pool(tmp_path / "main" / "pool", layout, attempts=6, frames_of=frames_of({0}))        # successes 0, 2, 4; attempt 0 jumps
     top = make_pool(tmp_path / "main" / "topup", layout, attempts=4, frames_of=frames_of({0}))       # successes 0, 2; attempt 0 jumps too
-    cands, refill = candidates(pool, layout), refill_candidates([top], layout)
+    cands, refill = candidates(pool, layout), pool_candidates([top], layout, "refill")
     assert [c["attempt"] for c in cands] == [0, 2, 4] and all(c["pool"] == str(top) for c in refill)
     assert candidate_records_dir(pool, refill[0]) == top / "chunks" / "seed1" / "records"
     assert first_frame_differences(pool, cands[0], CAMERAS, layout) == {"front": [80.0, 0.0], "wrist": [80.0, 0.0]}
@@ -472,7 +472,7 @@ def test_a_dataset_with_the_rule_holds_the_same_demonstrations_at_every_image_si
             firsts.append(sorted({int(arr[0, 0, 0, 0]) for arr in frames.values()}))
     assert firsts == [[99], [99], [99]]                   # no demonstration of the dataset starts with the jumping frame
     with pytest.raises(DatasetError, match="not finished"):
-        refill_candidates([tmp_path / "nowhere"], layout)
+        pool_candidates([tmp_path / "nowhere"], layout, "refill")
 
 
 def test_the_topup_generation_is_the_twosize_pool_with_other_seeds(tmp_path, monkeypatch):

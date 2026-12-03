@@ -225,6 +225,12 @@ class IsaacLabGenerator(SyntheticDataGenerator):
         if (sum(1 for r in records if r.get("success")) if guaranteed else len(records)) < attempts:
             return None
         validate_records(folder / RECORDS_DIR, attempts)
+        return self.summarize_chunk(spec)
+
+    def summarize_chunk(self, spec: ChunkSpec) -> dict:
+        """Attempt and success counts of the records, the episodes of ``generated.hdf5`` and the records check."""
+        folder = Path(spec.folder)
+        records = read_attempts(folder / RECORDS_DIR)
         exported = 0
         generated = folder / GENERATED
         if generated.exists():

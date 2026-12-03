@@ -20,6 +20,9 @@ POOL_DONE = "DONE.json"
 POOL_PLAN = "plan.json"
 RESOLVED_CONFIG = "resolved_config.yaml"
 LOGS_DIR = "logs"
+# keys of the generation config that say how much of a pool is run and how the runner behaves, not how an attempt is
+# generated: two pools that differ only here (a pool and the fill pool of its missing successes) hold the same kind of data
+PLAN_KEYS = ("name", "attempts", "chunk", "seed_offset", "shard", "on_config_change", "chunk_retries")
 
 
 @dataclass(frozen=True)
