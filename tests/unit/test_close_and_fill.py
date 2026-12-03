@@ -322,3 +322,18 @@ def test_the_duplicate_check_fails_on_exact_duplicates_and_reports_near_ones(tmp
     with h5py.File(main / CHUNKS_DIR / "seed30001" / "generated.hdf5", "r") as f:
         state = first_state(f["data/demo_0"], LAYOUT)
         assert state.tolist() == [0.0, 1.0, 2.0] + [0.0] * 7              # entry 0 of every states leaf, in path order
+
+
+def test_the_fill_generation_is_the_devapi_pool_with_seeds_of_its_own(tmp_path, monkeypatch):
+    from tmg.config import compose, resolved
+
+    monkeypatch.setenv("TMG_DATA_ROOT", str(tmp_path))
+    args = ["generator=dexmimicgen", "task=bottle_door", "scene=ours", "selection=official"]
+    full = resolved(compose("generate", [*args, "generation=pool_isaac_twosize_devapi"]))
+    fill = resolved(compose("generate", [*args, "generation=pool_isaac_twosize_devapi_fill", "generation.attempts=240", "generation.chunk=60"]))
+    plan = ("name", "attempts", "chunk", "seed_offset")
+    assert {k: v for k, v in fill["generation"].items() if k not in plan} == {k: v for k, v in full["generation"].items() if k not in plan}
+    assert (fill["generation"]["attempts"], fill["generation"]["chunk"], fill["generation"]["seed_offset"]) == (240, 60, 32000)
+    assert fill["output"].endswith("bottle_door/ours/official/none/pool_isaac_twosize_devapi_fill")
+    unset = compose("generate", [*args, "generation=pool_isaac_twosize_devapi_fill"])
+    assert OmegaConf.is_missing(unset.generation, "attempts") and OmegaConf.is_missing(unset.generation, "chunk")   # the caller's
