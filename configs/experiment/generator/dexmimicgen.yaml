@@ -18,6 +18,9 @@ script: scripts/generate_dataset.py
 embodiment: autodata_examples/embodiments/gr1_ik_abs.yaml      # GR1 whole-body IK, absolute poses, 36-D action
 kit_args: null
 extra_args: []
+# our published datasets: Hugging Face dataset repositories <hub_datasets>-official and <hub_datasets>-skillmix, with
+# <task>/<image height>/n1000_seed0.hdf5 of a pool_isaac_twosize pool (generation=hub_twosize, hub_twosize_baseline)
+hub_datasets: Mayfull/DexMimicGen
 # Source text hashes of the grafted functions (sha256 of inspect.getsource) at AutoData 835f4aab, read from the first chunk
 # log of 2026-10-29 (the chunk prints them under "hashes"); a changed package refuses to run.
 graft_hashes:

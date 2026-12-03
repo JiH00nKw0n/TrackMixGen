@@ -7,6 +7,7 @@ image: tmg/cpgen
 package: demo_aug
 commit: 1e7c1fc4a467c7678c8542ca762e332d1757d8d5
 source_repo: cpgen/datasets-src        # Hugging Face dataset repo of the source demonstrations and annotations
+hub_datasets: Mayfull/CPGen                # our published datasets: <hub_datasets>-official, <hub_datasets>-skillmix (Hugging Face)
 source_root: ${oc.env:TMG_CPGEN_SRC,/opt/src/cpgen}   # checkout: working directory of the chunk (relative config paths)
 # Source text hash (sha256 of inspect.getsource) of the grafted DemoGenerator.generate_demo at the pinned commit
 # (tests/unit/fixtures/cpgen_generate_demo.py holds that text); a changed package refuses to run.

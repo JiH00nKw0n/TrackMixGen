@@ -539,3 +539,26 @@ def test_widen_pi05_copies_the_pretrained_32_values_and_leaves_short_vectors_alo
     assert dex.model.action_in_proj.in_features == 36 and dex.model.action_out_proj.out_features == 36
     assert torch.equal(dex.model.action_in_proj.weight[:, :32], w_in)
     assert torch.equal(dex.model.action_out_proj.weight[:32], w_out) and torch.equal(dex.model.action_out_proj.bias[:32], b_out)
+
+
+@pytest.mark.parametrize("generator,task,generation,selection,method,cameras", [
+    ("softmimicgen", "towel", "hub_twosize", "ours", "skillmix", ["agentview_image", "robot0_eye_in_hand_image"]),
+    ("dexmimicgen", "microwave", "hub_twosize_baseline", "official", "none", ["robot_pov_cam_rgb"])])
+def test_pi05_trains_on_the_published_isaaclab_datasets_with_the_mimicgen_recipe(
+        tmp_path, monkeypatch, generator, task, generation, selection, method, cameras):
+    """π0.5 on the 224x224 Soft/Dex datasets: the same recipe as MimicGen (pi05_base, 30,000 updates of batch 16, last
+    checkpoint), the task's cameras at 224x224 and instruction, and the published file's dataset path (the GR1 state and
+    action of 36 values are widened at build time, test_widen_pi05_copies_the_pretrained_32_values_...)."""
+    from tmg.config import compose, resolved
+
+    monkeypatch.setenv("TMG_DATA_ROOT", str(tmp_path))
+    train = resolved(compose("train", [f"generator={generator}", f"task={task}", "scene=ours", f"selection={selection}",
+                                       f"method={method}", f"generation={generation}", "observation=image_highres",
+                                       "policy=pi05", "seed=202601"]))
+    mimicgen = resolved(compose("train", ["task=stack_three", "scene=ours", "generation=hub_baseline_highres",
+                                          "observation=image_highres", "policy=pi05", "seed=202601"]))
+    assert train["policy"] == mimicgen["policy"] and train["training"] == mimicgen["training"]
+    assert train["observation"]["cameras"] == cameras and train["observation"]["image_size"] == [224, 224]
+    assert train["task"]["instruction"]
+    assert train["dataset"]["path"].endswith(
+        f"/datasets/{generator}/{task}/ours/{selection}/{method}/{generation}/image_highres/n1000_seed0.hdf5")

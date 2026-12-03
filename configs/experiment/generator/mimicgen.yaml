@@ -10,6 +10,7 @@ graft_hashes:
   generate: 5259272430921d419d37661d168dea8f6d95c8d79258f040a9a35dee606e7be1   # DataGenerator.generate
   execute: 5bdf546e1ddd515b1b7fc95624d5c9428b0a1f21d8be16c2ea853e171415f643    # WaypointTrajectory.execute
 source_repo: amandlek/mimicgen_datasets      # Hugging Face dataset repo of the released source demonstrations
+hub_datasets: Mayfull/Mimicgen                # our published datasets: <hub_datasets>-official, <hub_datasets>-skillmix (Hugging Face)
 # MimicGen's config templates are data files of its repository, not of the installed package. The image keeps the
 # pinned checkout at /opt/src/mimicgen; set TMG_MIMICGEN_SRC to point elsewhere.
 source_root: ${oc.env:TMG_MIMICGEN_SRC,/opt/src/mimicgen}

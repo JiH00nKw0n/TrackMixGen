@@ -7,7 +7,10 @@
 # Variables: CLUSTER (a100), GPU (CUDA device for the train image, 1), GENERATOR (mimicgen), IMAGE (simulator image of the
 # rollouts, robosuite), SELECTION (source selection rule, official), METHOD (none), GENERATION (pool_robosuite_lowdim), OBSERVATION (low_dim), POLICY (bc_rnn), SEED (1), SCENE (ours),
 # SIZE (dataset demos, 1000), VAL_PARALLEL (5), TEST_SHARDS (6), SKIP_TRAIN (1: the run is already trained),
-# TRAIN_OVERRIDES (extra `tmg train` overrides), EXTRA (extra `tmg eval` overrides, e.g. max_scenes=6).
+# TRAIN_OVERRIDES (extra `tmg train` overrides), EXTRA (extra `tmg eval` overrides, e.g. max_scenes=6),
+# FETCH_HUB (1: `make dataset` before training, for a GENERATION with a `hub` block: downloads the published file when it
+# is missing; run in the train image, since a download needs no simulator), EVALUATE (0: stop after the checkpoint
+# selection, e.g. where the simulator of the rollouts is on another machine).
 set -uo pipefail
 TASK=$1; PORT0=$2
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
@@ -40,6 +43,11 @@ log() { echo "[$TASK $(date +%H:%M:%S)] $*"; }
 validated() { [ -f "$RUN/validation.jsonl" ] && grep -q "/$1\"" "$RUN/validation.jsonl"; }
 port_busy() { python3 -c "import socket,sys; s=socket.socket(); s.settimeout(1); sys.exit(0 if s.connect_ex(('127.0.0.1', int(sys.argv[1])))==0 else 1)" "$1"; }
 
+if [ "${FETCH_HUB:-0}" = 1 ]; then
+log "dataset from the Hub ($GENERATION)"
+make -s -C "$REPO" dataset GENERATOR=$GENERATOR IMAGE=train TASK=$TASK SCENE=$SCENE SELECTION=$SELECTION METHOD=$METHOD GENERATION=$GENERATION \
+  OBSERVATION=$OBSERVATION CLUSTER=$CLUSTER OVERRIDES="size=$SIZE" || { log "DATASET FAILED"; exit 1; }
+fi
 log "train -> $RUN"
 if [ "${SKIP_TRAIN:-0}" = 1 ]; then log "train skipped (SKIP_TRAIN=1)"; else
 make -s -C "$REPO" train GENERATOR=$GENERATOR TASK=$TASK SCENE=$SCENE SELECTION=$SELECTION METHOD=$METHOD GENERATION=$GENERATION OBSERVATION=$OBSERVATION POLICY=$POLICY SEED=$SEED CLUSTER=$CLUSTER \
@@ -72,6 +80,7 @@ log "select checkpoint"
 make -s -C "$REPO" select-checkpoint $C || { log "SELECT FAILED"; exit 1; }
 SEL=$(python3 -c "import json,sys; print(json.load(open(sys.argv[1]))['checkpoint'])" "$RUN/SELECTED.json")
 SEL_HOST="${SEL/#$RUNTIME_DATA_ROOT/$DATA_ROOT}"
+[ "${EVALUATE:-1}" = 0 ] && { log "selected $(basename "$SEL_HOST"); not evaluated (EVALUATE=0)"; log "done"; exit 0; }
 # the test shards need TEST_SHARDS consecutive free ports from PORT0+20
 tport=$((PORT0 + 20))
 while :; do ok=1; for p in $(seq "$tport" $((tport + TEST_SHARDS - 1))); do port_busy "$p" && { ok=0; break; }; done; [ "$ok" = 1 ] && break; tport=$((tport + 1)); done

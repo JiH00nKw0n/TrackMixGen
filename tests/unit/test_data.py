@@ -443,6 +443,68 @@ def test_hub_baseline_names_the_mimicgen_baseline_copy(tmp_path, monkeypatch):
     assert plain["output"].endswith("/datasets/mimicgen/stack_three/ours/official/none/hub_baseline/image/n1000_seed0.hdf5")
 
 
+@pytest.mark.parametrize("generator,task,repo", [("softmimicgen", "rope", "Mayfull/SoftMimicGen"),
+                                                  ("dexmimicgen", "pick_place", "Mayfull/DexMimicGen")])
+def test_hub_twosize_names_the_generator_repository_and_the_size_folder(tmp_path, monkeypatch, generator, task, repo):
+    """The Isaac Lab hub configs read the repository from the generator and the size folder from the observation, so one
+    config serves both generators and both published image sizes."""
+    from tmg.config import compose, resolved
+
+    monkeypatch.setenv("TMG_DATA_ROOT", str(tmp_path))
+    common = [f"generator={generator}", f"task={task}", "scene=ours"]
+    ours = resolved(compose("dataset", common + ["selection=ours", "method=skillmix", "generation=hub_twosize",
+                                                 "observation=image_highres"]))
+    base = resolved(compose("dataset", common + ["selection=official", "method=none", "generation=hub_twosize_baseline",
+                                                 "observation=image"]))
+    assert (ours["generation"]["hub"]["repo_id"], ours["generation"]["hub"]["filename"]) == (
+        f"{repo}-skillmix", f"{task}/224/n1000_seed0.hdf5")
+    assert (base["generation"]["hub"]["repo_id"], base["generation"]["hub"]["filename"]) == (
+        f"{repo}-official", f"{task}/128/n1000_seed0.hdf5")
+    assert ours["generation"]["hub"]["record"] == base["generation"]["hub"]["record"] == "DATASET.json"
+    assert dict(base["generation"]["hub"]["made_with"]) == {"generator": None, "scene": "ours", "selection": "official",
+                                                            "method": "none", "observation": None}
+    assert ours["output"].endswith(f"/datasets/{generator}/{task}/ours/ours/skillmix/hub_twosize/image_highres/n1000_seed0.hdf5")
+
+
+def test_hub_record_refuses_a_file_made_otherwise_before_downloading_it(tmp_path, monkeypatch):
+    """``hub.record``: the published DATASET.json is read first; a name it holds that differs from the command's (here
+    the method, as DexMimicGen-skillmix's Pick Place, made with skillmix_nearest) stops before the hdf5 is fetched, and
+    an accepted record is kept in our sidecar."""
+    from pathlib import Path
+
+    from tmg.config import compose, resolved
+    from tmg.data import dataset as ds
+
+    monkeypatch.setenv("TMG_DATA_ROOT", str(tmp_path))
+    plain = resolved(compose("dataset", ["generator=dexmimicgen", "task=pick_place", "scene=ours", "selection=ours",
+                                         "method=skillmix", "generation=hub_twosize", "observation=image_highres",
+                                         "size=2"]))
+    published = tmp_path / "hub"
+    (published / "pick_place" / "224").mkdir(parents=True)
+    with h5py.File(published / "pick_place" / "224" / "n1000_seed0.hdf5", "w") as f:
+        for j in range(2):
+            f.create_group(f"data/demo_{j}")
+    record = {"task": "pick_place", "generator": "dexmimicgen", "scene": "ours", "method": "skillmix_nearest",
+              "observation": "image_highres", "generation": "pool_isaac_twosize"}
+    record_file = published / "pick_place" / "224" / "n1000_seed0.DATASET.json"
+    calls = []
+
+    def download(**kw):
+        calls.append(kw["filename"])
+        assert kw["repo_id"] == "Mayfull/DexMimicGen-skillmix" and kw["repo_type"] == "dataset"
+        return str(published / kw["filename"])
+
+    out = Path(plain["output"])
+    record_file.write_text(json.dumps(record))
+    with pytest.raises(ds.DatasetError, match="'published': 'skillmix_nearest', 'asked': 'skillmix'"):
+        ds.fetch_hub_dataset(plain, out, download=download)
+    assert calls == ["pick_place/224/n1000_seed0.DATASET.json"] and not out.exists()
+    record_file.write_text(json.dumps({**record, "method": "skillmix"}))
+    summary = ds.fetch_hub_dataset(plain, out, download=download)
+    assert calls[1:] == ["pick_place/224/n1000_seed0.DATASET.json", "pick_place/224/n1000_seed0.hdf5"]
+    assert out.exists() and summary["hub"]["record"] == {**record, "method": "skillmix"}
+
+
 def test_hub_generation_has_no_pool_to_generate(tmp_path, monkeypatch):
     from tmg.config import compose
     from tmg.generation import runner

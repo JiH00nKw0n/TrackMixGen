@@ -1,0 +1,11 @@
+defaults:
+  - hub_twosize
+  - _self_
+# The official (baseline) datasets of an Isaac Lab generator (the official source selection, no mixing) as published on
+# the Hugging Face Hub, <generator.hub_datasets>-official, laid out like `hub_twosize`. Use with
+# GENERATOR=softmimicgen|dexmimicgen SCENE=ours SELECTION=official METHOD=none GENERATION=hub_twosize_baseline
+# OBSERVATION=image_highres (or image).
+name: hub_twosize_baseline
+hub:
+  repo_id: ${generator.hub_datasets}-official
+  made_with: {scene: ours, selection: official, method: none}

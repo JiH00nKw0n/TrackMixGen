@@ -54,6 +54,8 @@ from tmg.core.records import IMAGES_FORMAT, LABELS_FORMAT, NPZ_FORMAT, RECORDS_D
 from tmg.data.images import camera_obs_key, resize_frames
 
 SIDECAR = DATASET_SIDECAR
+# names of a published dataset record that must equal the command's (``fetch_hub_dataset``)
+RECORD_NAMES = ("task", "generator", "scene", "selection", "method", "observation")
 
 
 @dataclass(frozen=True)
@@ -395,20 +397,31 @@ def fetch_hub_dataset(plain: dict, output: Path, download=None) -> dict:
     Downloads ``hub.filename`` of the Hugging Face repository ``hub.repo_id`` (``hub.repo_type``, ``hub.revision``) with
     ``huggingface_hub.hf_hub_download`` (cache under ``HF_HOME``), checks that it holds ``size`` demonstrations and copies
     it to ``output``. The file is filed under the generator, scene, selection, method and observation of the command, so
-    those must be the ones the published files were made with (``hub.made_with``). ``download`` replaces
-    ``hf_hub_download`` in tests. Returns the sidecar summary.
+    those must be the ones the published files were made with: ``hub.made_with`` (a null value is not fixed by the
+    repository) and, when ``hub.record`` names the published sidecar (``DATASET.json``: ``<stem>.DATASET.json`` next to
+    the file), every name that record holds (``RECORD_NAMES``), read before the file is downloaded. ``download``
+    replaces ``hf_hub_download`` in tests. Returns the sidecar summary.
     """
     hub = dict(plain["generation"]["hub"])
-    wrong = {k: plain[k]["name"] for k, v in (hub.get("made_with") or {}).items() if plain[k]["name"] != v}
+    wrong = {k: plain[k]["name"] for k, v in (hub.get("made_with") or {}).items() if v is not None and plain[k]["name"] != v}
     if wrong:
         raise DatasetError(f"{hub['repo_id']} was made with {dict(hub['made_with'])}; this command asks for {wrong} and "
                            f"would file the download under those names")
     if download is None:
         from huggingface_hub import hf_hub_download as download
     repo_id, filename = str(hub["repo_id"]), str(hub["filename"])
+    fetch = dict(repo_id=repo_id, repo_type=str(hub.get("repo_type") or "dataset"), revision=hub.get("revision"))
+    published = None                   # the published record's names, kept in our sidecar
+    if hub.get("record"):
+        record_name = sidecar(Path(filename), str(hub["record"])).as_posix()
+        record = read_json(Path(download(filename=record_name, **fetch)))
+        wrong = {k: {"published": record[k], "asked": plain[k]["name"]} for k in RECORD_NAMES
+                 if k in record and record[k] != plain[k]["name"]}
+        if wrong:
+            raise DatasetError(f"{repo_id}/{filename} was made otherwise than this command asks ({record_name}): {wrong}")
+        published = {k: record[k] for k in (*RECORD_NAMES, "generation") if k in record}
     print(f"[tmg] dataset from the Hugging Face Hub: {repo_id} / {filename}", flush=True)
-    local = Path(download(repo_id=repo_id, filename=filename, repo_type=str(hub.get("repo_type") or "dataset"),
-                          revision=hub.get("revision")))
+    local = Path(download(filename=filename, **fetch))
     demos = count_demos(local)
     if demos != int(plain["size"]):
         raise DatasetError(f"{repo_id}/{filename} holds {demos} demonstrations, the dataset path asks for size="
@@ -418,7 +431,8 @@ def fetch_hub_dataset(plain: dict, output: Path, download=None) -> dict:
     shutil.copyfile(local, part)
     part.replace(output)
     summary = {"path": str(output), "demos": demos,
-               "hub": {"repo_id": repo_id, "filename": filename, "repo_type": hub.get("repo_type"), "revision": hub.get("revision")},
+               "hub": {"repo_id": repo_id, "filename": filename, "repo_type": hub.get("repo_type"), "revision": hub.get("revision"),
+                       "record": published},
                "task": plain["task"]["name"], "generator": plain["generator"]["name"], "scene": plain["scene"]["name"],
                "method": plain["method"]["name"], "generation": plain["generation"]["name"],
                "observation": plain["observation"]["name"]}

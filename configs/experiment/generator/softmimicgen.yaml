@@ -11,6 +11,9 @@ source_root: ${oc.env:TMG_SOFTMIMICGEN_SRC,/opt/src/SoftMimicGen}   # SoftMimicG
 script: scripts/imitation_learning/isaaclab_mimic/generate_dataset.py   # softmimicgen.envs/.datagen and softmimicgen_tasks
 kit_args: "--/renderer/multiGpu/enabled=false --/renderer/activeGpu=0"
 extra_args: []
+# our published datasets: Hugging Face dataset repositories <hub_datasets>-official and <hub_datasets>-skillmix, with
+# <task>/<image height>/n1000_seed0.hdf5 of a pool_isaac_twosize pool (generation=hub_twosize, hub_twosize_baseline)
+hub_datasets: Mayfull/SoftMimicGen
 # Source text hashes of the grafted functions (sha256 of inspect.getsource). null = not pinned yet: the first chunk
 # run prints the installed hashes; pin them here afterwards so a changed package refuses to run.
 graft_hashes: {generate: null, trajectory: null, execute: null}
