@@ -6,7 +6,7 @@
 
 ## 1. 비교 방법
 
-- Isaac 서버 `/home/gpuadmin/workspace/jihoonkwon/` 아래 네 사본 `TrackMixGen_q5`, `TrackMixGen_q5signed`,
+- Isaac 서버 작업 폴더 아래 네 사본 `TrackMixGen_q5`, `TrackMixGen_q5signed`,
   `TrackMixGen_q5_rope_split`, `TrackMixGen_q5rope_signed`에서 `tmg configs scripts tests docker` 아래의 코드·설정 파일
   (`*.py *.yaml *.md *.sh`, 백업 파일 `*.bak* *.orig *~ *.backup*`)과 `Makefile pyproject.toml README.md`의 md5와 수정 시각을
   읽기 전용 호출 한 번(2026-11-27)으로 받았다. 파일 내용도 같은 호출의 tar로 받아 md5가 서버 값과 모두 같음을 확인했다.
