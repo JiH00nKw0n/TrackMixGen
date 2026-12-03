@@ -1,0 +1,31 @@
+# Demo-SCORE baseline (Chen et al., RSS 2025; alessing/demo-score): a classifier trained on the rollouts of a base policy
+# scores how much a demonstration looks like a successful rollout (tmg/data/curation/demo_score.py). Needs, before the
+# dataset step: the uniform dataset of size=<candidates> and the same seed, a policy trained on it, and evaluations of
+# several of its checkpoints with rollouts.record=true. Values of the official example sweep
+# (diffusion_policy/experiments/example/step2_classifier_sweep.py, demo_score/train_stepwise_classifier.py).
+name: demo_score
+enabled: true
+type: demo_score
+candidates: ???                     # successes drawn uniformly from the pool as the candidate set (required, dataset seed);
+                                    # the base policy is trained on exactly this set
+state_groups: [robot_state, object_state]   # task keys whose observation keys form the state columns (as rollouts.state_groups)
+keep: {rule: threshold}             # draw `size` among those above the mean score of the chosen classifier's training rollouts
+                                    # (official filter: keep all above it); fewer than `size` above: the `size` highest
+                                    # scores, marked `filled` in the record. `top`: always the `size` highest scores
+tag: _${.name}_c${.candidates}      # appended to the dataset file name and the run's policy folder
+device: auto
+threads: 8                          # CPU threads torch may use (null: torch's default, every core of the machine)
+base_dataset: null                  # dataset file the base policy must have been trained on; null: the uncurated
+                                    # file of size=<candidates> and the same seed next to the output
+rollouts:                           # needed by `tmg dataset` only (train and select_checkpoint read just name, candidates, tag)
+  train: []                         # one evaluation output folder per base-policy checkpoint (each holds rollouts/); one
+                                    # classifier is trained per folder
+  cross_val: []                     # evaluation output folder(s) of the last checkpoint: its loss chooses the classifier
+classifier:
+  hidden_sizes: [8, 8]
+  dropout: 0.3
+  lr: 1.0e-4
+  weight_decay: 0.1
+  batch_size: 1024
+  epochs: 3000
+  weight_ratio: 4

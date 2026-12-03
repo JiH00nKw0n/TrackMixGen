@@ -1,0 +1,12 @@
+defaults:
+  - hub
+  - _self_
+# The DemInf baseline datasets of MimicGen: 1,000 of the 1,500 union_topup candidates kept by curation=deminf.
+# Published as Mayfull/Mimicgen-deminf (one file per task, 1,000 demos, 84x84 images). Use with GENERATOR=mimicgen SCENE=ours SELECTION=official
+# METHOD=none OBSERVATION=image GENERATION=hub_deminf. Not uploaded yet (2026-12-01): the repository name is fixed here so
+# that the upload and every later download use the same one.
+name: hub_deminf
+hub:
+  repo_id: Mayfull/Mimicgen-deminf
+  filename: ${task.name}.hdf5
+  made_with: {generator: mimicgen, scene: ours, selection: official, method: none, observation: image}

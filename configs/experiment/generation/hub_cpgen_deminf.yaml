@@ -1,0 +1,12 @@
+defaults:
+  - hub
+  - _self_
+# The DemInf baseline datasets of CP-Gen: 1,000 of the 1,500 union_topup candidates kept by curation=deminf.
+# Published as Mayfull/CPGen-deminf (one file per task, 1,000 demos, 84x84 images). Use with GENERATOR=cpgen SCENE=ours SELECTION=official
+# METHOD=none OBSERVATION=image GENERATION=hub_cpgen_deminf. Not uploaded yet (2026-12-01): the repository name is fixed here so
+# that the upload and every later download use the same one.
+name: hub_cpgen_deminf
+hub:
+  repo_id: Mayfull/CPGen-deminf
+  filename: ${task.name}/n1000_seed0.hdf5
+  made_with: {generator: cpgen, scene: ours, selection: official, method: none, observation: image}

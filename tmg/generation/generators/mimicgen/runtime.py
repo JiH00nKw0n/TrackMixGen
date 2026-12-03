@@ -30,7 +30,7 @@ from tmg.core.records import AttemptRecorder
 from tmg.generation.execution import TrajectoryExecution, WaypointView
 from tmg.generation.generators._shared import record_error_guard
 from tmg.generation.graft import Graft, Installed, install_grafts
-from tmg.generation.method.interfaces import Method, MixContext
+from tmg.generation.method.interfaces import AttemptPlan, Method, MixContext, check_plan_support
 from tmg.generation.simulators.robosuite import SCENE_META_ATTR
 
 EEF = "robot0"                      # MimicGen's robosuite tasks have one arm
@@ -39,12 +39,15 @@ _INSTALLED: Installed | None = None  # the grafts of this process (apply install
 
 class MimicGenRuntime:
     """The ``_tmg`` object the grafted MimicGen functions call (see the module docstring for the anchors)."""
+    provides_plan = True                               # fills MixContext.plan on the first subtask (attempt_plan)
+
     def __init__(self, method: Method, chunk_seed: int, records_dir: Path | None):
         """Args:
             method: configured method.
             chunk_seed: seed of the chunk (kept for the entrypoint's call signature).
             records_dir: records folder, or None to record nothing.
         """
+        check_plan_support(method, provides_plan=self.provides_plan, runtime="the MimicGen runtime")
         self.method = method
         self.rec = AttemptRecorder()
         self.rec.configure(records_dir)
@@ -52,6 +55,8 @@ class MimicGenRuntime:
         self.exec = TrajectoryExecution(method, self.rec)
         self._last_mix = None
         self._traj = None
+        self._replaced: dict[int, int] = {}
+        self._replaced_from: dict[int, dict] = {}
 
     # generate() -----------------------------------------------------------------------------------
     def begin_attempt(self, env):
@@ -64,6 +69,8 @@ class MimicGenRuntime:
         self._last_mix = None
         self._traj = None
         self._carried = None
+        self._replaced: dict[int, int] = {}                # subtask -> source a mixer replayed instead of the generator's pick
+        self._replaced_from: dict[int, dict] = {}          # subtask -> that source's record fields, when it differs from the pick
 
     def scene_extra(self, local_vars: dict, infos, all_inds, subtask_ind: int, object_name) -> dict:
         """What SkillMix needs of the current scene: the reference object's pose the segment is moved to and,
@@ -82,6 +89,30 @@ class MimicGenRuntime:
                                                np.array(info.object_poses[carried][int(all_inds[i, subtask_ind][0])]))
                                        for i, info in enumerate(infos)]
         return extra
+
+    @staticmethod
+    def attempt_plan(generator, local_vars: dict) -> AttemptPlan:
+        """The whole attempt as ``generate`` will build it from each source, for a mixer that decides once per attempt
+        (``wants_plan``): per subtask the reference object's pose now and in every source, and the first and last pose of
+        every source's segment, cut at this attempt's (randomized) subtask boundaries ``all_subtask_inds``. The segment
+        ``generate`` replays is the source's target poses, preceded by its end-effector pose at the segment start only on
+        the first subtask (or on every subtask with ``transform_first_robot_pose``); so a later segment starts at its
+        first target pose, and the interpolation into it runs from the previous segment's last target pose."""
+        all_inds = np.asarray(local_vars["all_subtask_inds"])
+        infos = generator.src_dataset_infos
+        cur = local_vars["cur_datagen_info"]
+        leading_eef_pose = bool(local_vars.get("transform_first_robot_pose", False))
+        current_objects, src_objects, starts, ends = [], [], [], []
+        for k, spec in enumerate(generator.task_spec):
+            name = spec["object_ref"]
+            bounds = [(int(all_inds[i, k][0]), int(all_inds[i, k][1])) for i in range(len(infos))]
+            current_objects.append(None if name is None else np.array(cur.object_poses[name]))
+            src_objects.append([None if name is None else np.array(info.object_poses[name][a]) for info, (a, _b) in zip(infos, bounds)])
+            first = "eef_pose" if (k == 0 or leading_eef_pose) else "target_pose"
+            starts.append([np.array(getattr(info, first)[a]) for info, (a, _b) in zip(infos, bounds)])
+            ends.append([np.array(info.target_pose[b - 1]) for info, (_a, b) in zip(infos, bounds)])
+        return AttemptPlan(current_eef_pose=np.array(cur.eef_pose), current_object_poses=current_objects,
+                           src_object_poses=src_objects, segment_starts=starts, segment_ends=ends)
 
     def mix_segment(self, generator, local_vars: dict):
         """Grafted after the source segment is extracted: return the (possibly mixed) first eef pose array,
@@ -110,8 +141,16 @@ class MimicGenRuntime:
             primary_eef_start=np.array(eef[0]), primary_targets=np.array(targets), primary_gripper=np.array(grippers),
             src_object_poses=object_poses, src_segments=segments, num_sources=len(infos),
             has_reference_object=object_name is not None, rng=np.random.default_rng(0), extra=extra)
+        if subtask_ind == 0 and getattr(self.method.mixer, "wants_plan", False):
+            context.plan = self.attempt_plan(generator, local_vars)
         mixed = self.method.mixer.mix(context)
         self._last_mix = mixed.record
+        if mixed.source is not None:
+            self._replaced[subtask_ind] = int(mixed.source)
+            if int(mixed.source) != context.primary:
+                start, end = (int(v) for v in all_inds[int(mixed.source), subtask_ind])
+                self._replaced_from[subtask_ind] = {"src_demo_ind": int(mixed.source), "src_subtask_start": start,
+                                                    "src_subtask_end": end, "src_obj_pose": object_poses[int(mixed.source)]}
         if not mixed.record.get("mixed"):
             return eef, targets, grippers
         new_eef = np.concatenate([np.asarray(mixed.eef_start)[None], np.asarray(eef)[1:]], axis=0)
@@ -119,7 +158,9 @@ class MimicGenRuntime:
 
     def record_subtask(self, local_vars: dict):
         """Grafted after the transformed segment is built: record the subtask's source, poses, junction and
-        stitch settings (plus the mix record), and the initial object poses on subtask 0.
+        stitch settings (plus the mix record), and the initial object poses on subtask 0. ``src_demo_ind``,
+        ``src_subtask_start``, ``src_subtask_end`` and ``src_obj_pose`` describe the source the subtask was replayed from:
+        the generator's pick, or the source a mixer replaced it by (then ``selected_src_demo_ind`` holds the pick).
         """
         subtask_ind = int(local_vars["subtask_ind"])
         info = local_vars["cur_datagen_info"]
@@ -142,6 +183,11 @@ class MimicGenRuntime:
             objects=info.object_poses,
             eef_pose=np.array(info.eef_pose),
         )
+        replaced = self._replaced_from.get(subtask_ind)
+        if replaced is not None:
+            # a mixer replayed another whole source (MinInter): the subtask's source fields describe that source, and the
+            # generator's own pick is kept beside them
+            meta.update(replaced, selected_src_demo_ind=meta["src_demo_ind"])
         if self._last_mix is not None:
             meta["mix"] = self._last_mix
         self.rec.add_subtask(**meta)
@@ -156,7 +202,17 @@ class MimicGenRuntime:
             results["actions"] = labels
         self.rec.add_extra(labels=self.method.labels)
         with record_error_guard(self.records_dir, self.rec):
-            self.rec.flush(success=bool(results["success"]), src_demo_inds=results["src_demo_inds"])
+            self.rec.flush(success=bool(results["success"]), src_demo_inds=self.replayed_sources(results["src_demo_inds"]))
+
+    def replayed_sources(self, selected) -> list[int]:
+        """The source every subtask was replayed from: the generator's picks ``selected``, with those a mixer replaced
+        by another whole source (``MixedSegment.source``). When they differ the generator's picks are kept in the attempt
+        record as ``selected_src_demo_inds``."""
+        selected = [int(i) for i in selected]
+        replayed = [self._replaced.get(k, j) for k, j in enumerate(selected)]
+        if replayed != selected:
+            self.rec.add_extra(selected_src_demo_inds=selected)
+        return replayed
 
     # execute() ------------------------------------------------------------------------------------
     @staticmethod

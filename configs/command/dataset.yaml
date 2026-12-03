@@ -12,12 +12,14 @@ defaults:
   - /method: none
   - /generation: pool_robosuite_image
   - /observation: image
+  - /curation: none
   - _self_
 
 pool: ${paths.pools}/${generator.name}/${task.name}/${scene.name}/${selection.name}/${method.name}/${generation.name}
-output: ${paths.datasets}/${generator.name}/${task.name}/${scene.name}/${selection.name}/${method.name}/${generation.name}/${observation.name}/n${size}_seed${seed}.hdf5
+output: ${paths.datasets}/${generator.name}/${task.name}/${scene.name}/${selection.name}/${method.name}/${generation.name}/${observation.name}/n${size}_seed${seed}${curation.tag}.hdf5
 command: dataset
 overrides: []
-size: 1000                        # successful demonstrations to select, uniformly without replacement
+size: 1000                        # successful demonstrations to select: uniformly without replacement, or by the
+                                  # scores of `curation` (deminf | demo_score; configs/experiment/curation)
 seed: 0                           # selection seed
 overwrite: false                  # rebuild an existing file

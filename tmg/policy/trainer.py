@@ -39,7 +39,8 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from tmg.config import dump_yaml, resolved
+from tmg.config import dump_yaml, load_plain, resolved
+from tmg.core.features import ACTION
 from tmg.core.io_json import append_jsonl, read_jsonl, write_json
 from tmg.core.layout import (  # noqa: F401  re-exported: server, tests and scripts import the names from here
     CHECKPOINT_JSON,
@@ -52,10 +53,11 @@ from tmg.core.layout import (  # noqa: F401  re-exported: server, tests and scri
     TRAINING_STATE,
     VALIDATION_JSONL,
     checkpoint_dir,
+    sidecar,
 )
 from tmg.core.provenance import write_provenance
 from tmg.core.seeding import seed_all
-from tmg.core.features import ACTION
+from tmg.data.curation import check_same_settings, settings
 from tmg.data.loader import FrameDataset, TrajectoryStore, collate, compute_stats
 from tmg.policy import rotation
 from tmg.policy.ema import EMA
@@ -192,11 +194,23 @@ class TrainSetup:
     action_rotation: str = rotation.AXIS_ANGLE             # rotation encoding of the actions (tmg.policy.rotation)
 
 
+def dataset_curation(dataset: Path) -> dict:
+    """The curation settings the dataset file was built with (``tmg.data.curation.settings`` of the ``curation`` block
+    in the file's ``resolved_config.yaml`` sidecar; ``{"name": "none"}`` for a file without one). Written to the run
+    folder's config as ``dataset.curation``; a resumed run whose dataset was rebuilt with other settings is refused."""
+    config = sidecar(dataset, RESOLVED_CONFIG)
+    return settings(load_plain(config).get("curation") if config.exists() else None)
+
+
 def _setup(cfg) -> TrainSetup:
     """Steps 1, 2 and the preparation of 3 to 6: run folder, seeds, dataset, policy, ``PolicyIO``, optimizer, EMA, resume."""
     plain = resolved(cfg)
     run_dir = Path(plain["output"])
     run_dir.mkdir(parents=True, exist_ok=True)
+    plain["dataset"]["curation"] = dataset_curation(Path(plain["dataset"]["path"]))
+    if (run_dir / RESOLVED_CONFIG).exists():      # a resumed run: the dataset must still be the one it started on
+        check_same_settings((load_plain(run_dir / RESOLVED_CONFIG).get("dataset") or {}).get("curation"),
+                            plain["dataset"]["curation"], f"run folder {run_dir}")
     dump_yaml(plain, run_dir / RESOLVED_CONFIG)
     write_provenance(run_dir, extra={"command": "train", "output": str(run_dir)})
     training, policy_cfg = plain["training"], plain["policy"]

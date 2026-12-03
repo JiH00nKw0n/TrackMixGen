@@ -18,6 +18,9 @@ shard: null                       # [k, n]: play the scenes with index % n == k 
 training_seed: 0                  # enters the per-episode policy seed
 append_validation: null           # run folder whose validation.jsonl gets the val-split row
 output: null                      # null = <run folder>/eval/<split>_h<horizon>/<checkpoint name> (derived from the checkpoint path)
+rollouts:                         # per-step records of the played episodes (tmg/core/rollouts.py), read by curation=demo_score
+  record: false                   # true: write <output>/rollouts/episode_<scene>.npz (robosuite generators)
+  state_groups: [robot_state, object_state]   # task keys whose observation keys are stored per step
 command: eval
 overrides: []
 robot: Panda

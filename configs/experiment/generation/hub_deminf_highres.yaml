@@ -1,0 +1,15 @@
+defaults:
+  - hub_deminf
+  - _self_
+# The DemInf baseline datasets of MimicGen with the camera images rendered again at 224x224 from the stored simulator
+# states (`tmg rerender`: same demonstrations, states, robot state and actions; EGL), one <task>.hdf5 per task like the
+# 84x84 repository (hub_deminf). Use with GENERATOR=mimicgen SCENE=ours SELECTION=official METHOD=none
+# OBSERVATION=image_highres GENERATION=hub_deminf_highres; datasets and runs live under .../hub_deminf_highres/image_highres/.
+# `make rerender` with these values writes the file into that dataset path from the local `rerender_of` dataset, the curated
+# file of the union (`tag`: the curation tag in its file name, n<size>_seed<seed><tag>.hdf5)
+# (the machine that makes and uploads it); `make dataset` fetches the published copy where the file is missing.
+name: hub_deminf_highres
+rerender_of: {generation: union_topup, observation: image, tag: _deminf_c1500}   # the dataset whose states these images were rendered from
+hub:
+  repo_id: Mayfull/Mimicgen-deminf-highresolution
+  made_with: {generator: mimicgen, scene: ours, selection: official, method: none, observation: image_highres}

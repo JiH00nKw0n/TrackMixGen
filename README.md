@@ -17,7 +17,8 @@ config and writes one output folder with the resolved config and a provenance re
 This document is written to the rules of ASD-STE100 (Simplified Technical English). Four documents describe the
 repository: this file (structure and how to run), `tmg/README.md` (the package, folder by folder and module by
 module), `configs/README.md` (the configuration layers and groups) and `docs/GENERATORS.md` (how each official
-generator is grafted. Korean). `docs/MIXUP_EXPLORATION.md` is the plan for exploring the mixing design (Korean).
+generator is grafted. Korean). `docs/MIXUP_EXPLORATION.md` is the plan for exploring the mixing design (Korean). `docs/BASELINES.md` describes the baselines from
+prior work (MinInter as `method=mininter`; DemInf and Demo-SCORE as `curation=deminf|demo_score` of the dataset step).
 
 ## 1. Code structure
 

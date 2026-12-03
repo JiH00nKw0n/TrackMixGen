@@ -1,0 +1,29 @@
+# Card of Mayfull/Mimicgen-deminf and Mayfull/Mimicgen-deminf-highresolution (python -m tmg.data.publish --card).
+# The README of the repository is rendered from this file; it describes the baseline method and the source data only.
+title: MimicGen datasets curated with DemInf
+summary: >-
+  Demonstration datasets for the MimicGen manipulation tasks, curated with the DemInf baseline. One file per task,
+  1,000 demonstrations each, kept from 1,500 candidates, in the robomimic-style hdf5 layout (`data/demo_<i>` with
+  `obs`, `actions`, `states` and the scene XML `model_file` of every demonstration). Every demonstration names the
+  candidate it is (`union_demo`) and where that candidate came from (`part`, `part_demo`).
+method: >-
+  DemInf scores a demonstration by the mutual information between its states and its actions.
+  Two beta-VAEs embed the low-dimensional states and the actions of the candidates, a k-nearest-neighbour (KSG)
+  estimator scores every step, and a demonstration's score is the mean over its steps. No policy is trained. The 1,000
+  candidates with the highest scores are kept. The hyperparameters are those of the method's released robomimic state
+  pipeline; the implementation is in PyTorch.
+source: >-
+  1,500 candidates per task: the 1,000 demonstrations of Mayfull/Mimicgen-official and 500 further successful
+  demonstrations generated with MimicGen under the same settings and other random seeds. The candidates are MimicGen
+  demonstrations as released (MimicGen's own source selection).
+images:
+  84: >-
+    Camera images are 84x84, rendered with NVIDIA EGL during generation.
+  224: >-
+    Camera images are 224x224. They were rendered again with NVIDIA EGL from the stored simulator states and scene XML
+    of the 84x84 files in Mayfull/Mimicgen-deminf, after checking on every demonstration that the stored 84x84 frames
+    are reproduced. Demonstrations, states, robot state and actions are those of the 84x84 files.
+frontmatter:
+  task_categories: [robotics]
+  tags: [mimicgen, robosuite, imitation-learning, data-curation]
+forbidden_words: [softmax, sparsemax, skillmix]

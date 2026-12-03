@@ -1,0 +1,32 @@
+# DemInf baseline (Hejna et al., RSS 2025; jhejna/demonstration-information): keep the candidates whose states and actions
+# share the most mutual information (tmg/data/curation/deminf.py). No policy rollouts. Values of the official robomimic
+# state pipeline (configs/quality/vae_robomimic_state.py, the ksg estimator of scripts/quality/quality_estimators.py).
+name: deminf
+enabled: true
+type: deminf
+candidates: ???                     # successes drawn uniformly from the pool as the candidate set (required, dataset seed);
+                                    # must exceed the dataset size, e.g. candidates=1500 size=1000
+state_groups: [robot_state, object_state]   # task keys whose observation keys form the state columns
+keep: {rule: top}                   # the `size` highest scores (DemInf has no threshold of its own)
+tag: _${.name}_c${.candidates}      # appended to the dataset file name and the run's policy folder
+device: auto                        # auto: cuda when available, else cpu
+threads: 8                          # CPU threads torch may use (null: torch's default, every core of the machine)
+normalization:                      # per column: gaussian | bounds | none (the official `structure`: the gripper opening of the
+                                    # state is not normalized, the gripper command of the action is scaled by its bounds)
+  state: {default: gaussian, keys: {robot0_gripper_qpos: none}}
+  action: {default: gaussian, columns: [{index: -1, mode: bounds}]}
+vae:
+  hidden: [512, 512]
+  state_z_dim: 12
+  action_z_dim: 6
+  beta: 0.05
+  lr: 1.0e-4
+  steps: 50000
+  batch_size: 256
+ksg:
+  ks: [5, 6, 7]
+  batch_size: 1024
+  passes: 4                         # passes over the steps (official: repeat 4)
+  discard_fraction: 0.0             # share of the steps left out of each pass (official robomimic config: cache=True sets 0)
+  drop_remainder: true              # a last batch shorter than batch_size is not scored (the estimate depends on the batch size)
+  clip_percentiles: [1, 99]         # step scores are clipped to these percentiles, then standardized (official estimate_quality)

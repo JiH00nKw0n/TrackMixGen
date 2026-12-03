@@ -265,6 +265,43 @@ def test_env_renderer_restores_states_in_the_evaluation_environment(tmp_path, mo
     assert first["agentview"][0, 1, 2] == 5 and second["agentview"][0, 1, 2] == 6 and first["robot0_eye_in_hand"][0, 0, 0] == 1
 
 
+class FakeSim:
+    """robosuite ``MjSim`` stand-in over a flat state [time, qpos (2), qvel (2)]: the pose sensor reads ``xpos``, which only
+    ``forward`` updates from the positions."""
+
+    def __init__(self, wrapped: bool):
+        self.raw_model = type("Model", (), {"opt": type("Opt", (), {"timestep": 0.002})()})()
+        self.raw_data = type("Data", (), {"qpos": np.zeros(2), "qvel": np.zeros(2)})()
+        self.model = type("ModelWrapper", (), {"_model": self.raw_model})() if wrapped else self.raw_model
+        self.data = type("DataWrapper", (), {"_data": self.raw_data})() if wrapped else self.raw_data
+        self.xpos = np.zeros(2)
+
+    def set_state_from_flattened(self, state):
+        self.raw_data.qpos[:], self.raw_data.qvel[:] = state[1:3], state[3:5]
+
+    def forward(self):
+        self.xpos = self.raw_data.qpos.copy()
+
+
+@pytest.mark.parametrize("wrapped", [True, False])
+def test_the_observation_after_a_step_is_the_pose_one_timestep_before_the_state(monkeypatch, wrapped):
+    import sys
+    import types
+
+    def integrate(model, qpos, qvel, dt):
+        assert model.opt.timestep == 0.002
+        qpos += qvel * dt                                         # in place, as mujoco.mj_integratePos
+
+    monkeypatch.setitem(sys.modules, "mujoco", types.SimpleNamespace(mj_integratePos=integrate))
+    sim = FakeSim(wrapped)
+    env = types.SimpleNamespace(env=types.SimpleNamespace(sim=sim), get_observation=lambda: {"pose": sim.xpos.copy()})
+    restorer = object.__new__(rr.EnvStateRestorer)
+    restorer.env = env
+    obs = restorer.observe_after_step(np.array([0.0, 1.0, 2.0, 0.5, -1.0]))
+    assert np.allclose(obs["pose"], [1.0 - 0.002 * 0.5, 2.0 + 0.002 * 1.0])
+    assert np.allclose(sim.raw_data.qvel, [0.5, -1.0])            # the velocities are those of the state
+
+
 def test_rerender_command_names_the_high_resolution_dataset_and_its_source(tmp_path, monkeypatch):
     monkeypatch.setenv("TMG_DATA_ROOT", str(tmp_path))
     plain = resolved(compose("rerender", ["task=stack_three"]))

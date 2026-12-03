@@ -255,6 +255,8 @@ def test_runtime_captures_and_resizes_frames_from_any_observation_group(tmp_path
     from tmg.generation.generators.isaaclab.runtime import IsaacLabLayout
 
     class Method:
+        name = "none"
+        mixer = None
         labels = "executed"
         follower_factory = None
 

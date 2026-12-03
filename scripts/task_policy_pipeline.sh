@@ -11,6 +11,9 @@
 # FETCH_HUB (1: `make dataset` before training, for a GENERATION with a `hub` block: downloads the published file when it
 # is missing; run in the train image, since a download needs no simulator), EVALUATE (0: stop after the checkpoint
 # selection, e.g. where the simulator of the rollouts is on another machine).
+# A curated dataset (docs/BASELINES.md): CURATION (none | deminf | demo_score), CANDIDATES (curation.candidates) and
+# CURATION_TAG, the `tag` of that curation config as it stands in the dataset file name and the run folder
+# (e.g. CURATION=deminf CANDIDATES=1400 CURATION_TAG=_deminf_c1400). The dataset itself is built before, with `make dataset`.
 set -uo pipefail
 TASK=$1; PORT0=$2
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
@@ -18,11 +21,16 @@ CLUSTER=${CLUSTER:-a100}; GPU=${GPU:-1}; METHOD=${METHOD:-none}; GENERATION=${GE
 OBSERVATION=${OBSERVATION:-low_dim}; POLICY=${POLICY:-bc_rnn}; SEED=${SEED:-1}; SCENE=${SCENE:-ours}; SELECTION=${SELECTION:-official}
 VAL_PARALLEL=${VAL_PARALLEL:-5}; TEST_SHARDS=${TEST_SHARDS:-6}; GENERATOR=${GENERATOR:-mimicgen}; SIZE=${SIZE:-1000}
 IMAGE=${IMAGE:-$(make -s -C "$REPO" print-image GENERATOR="$GENERATOR")}   # the generator config's image unless given
+CURATION=${CURATION:-none}; CANDIDATES=${CANDIDATES:-}; CURATION_TAG=${CURATION_TAG:-}; CURATION_OVERRIDES=""
+if [ "$CURATION" != none ]; then
+  [ -n "$CANDIDATES" ] && [ -n "$CURATION_TAG" ] || { echo "CURATION=$CURATION needs CANDIDATES and CURATION_TAG"; exit 1; }
+  CURATION_OVERRIDES="curation.candidates=$CANDIDATES"
+elif [ -n "$CURATION_TAG" ]; then echo "CURATION_TAG=$CURATION_TAG without CURATION"; exit 1; fi
 export SINGULARITYENV_CUDA_VISIBLE_DEVICES=$GPU CUDA_VISIBLE_DEVICES=$GPU
 DATA_ROOT=$(make -s -C "$REPO" print-data-root CLUSTER="$CLUSTER")
 RUNTIME_DATA_ROOT=$(make -s -C "$REPO" print-runtime-data-root CLUSTER="$CLUSTER")
-RUN=$DATA_ROOT/runs/$GENERATOR/$TASK/$SCENE/$SELECTION/$METHOD/${GENERATION##*/}/$OBSERVATION/$POLICY/seed$SEED
-DATASET_C=$RUNTIME_DATA_ROOT/datasets/$GENERATOR/$TASK/$SCENE/$SELECTION/$METHOD/${GENERATION##*/}/$OBSERVATION/n${SIZE}_seed0.hdf5
+RUN=$DATA_ROOT/runs/$GENERATOR/$TASK/$SCENE/$SELECTION/$METHOD/${GENERATION##*/}/$OBSERVATION/$POLICY$CURATION_TAG/seed$SEED
+DATASET_C=$RUNTIME_DATA_ROOT/datasets/$GENERATOR/$TASK/$SCENE/$SELECTION/$METHOD/${GENERATION##*/}/$OBSERVATION/n${SIZE}_seed0$CURATION_TAG.hdf5
 export GENERATOR IMAGE
 # CP-Gen evaluates in the generation environment rebuilt from its dataset's env_args (robosuite 1.5); the Isaac Lab
 # generators build their environment from the task id and need nothing from the dataset
@@ -39,7 +47,7 @@ policy_key() {  # policy_key <yaml> <top-level block> [key]: under <block>, the 
 SELECT_RULE=$(policy_key "$REPO/configs/experiment/training/default.yaml" by_policy selection)
 TEST_LIMIT=$(policy_key "$REPO/configs/experiment/evaluation/default.yaml" test_scenes_by_policy)
 [ -n "$TEST_LIMIT" ] && export EXTRA="max_scenes=$TEST_LIMIT ${EXTRA:-}"
-C="GENERATOR=$GENERATOR TASK=$TASK SCENE=$SCENE SELECTION=$SELECTION METHOD=$METHOD GENERATION=$GENERATION OBSERVATION=$OBSERVATION POLICY=$POLICY SEED=$SEED CLUSTER=$CLUSTER OVERRIDES=dataset.size=$SIZE"
+C="GENERATOR=$GENERATOR TASK=$TASK SCENE=$SCENE SELECTION=$SELECTION METHOD=$METHOD GENERATION=$GENERATION OBSERVATION=$OBSERVATION POLICY=$POLICY SEED=$SEED CLUSTER=$CLUSTER CURATION=$CURATION"
 log() { echo "[$TASK $(date +%H:%M:%S)] $*"; }
 validated() { [ -f "$RUN/validation.jsonl" ] && grep -q "/$1\"" "$RUN/validation.jsonl"; }
 port_busy() { python3 -c "import socket,sys; s=socket.socket(); s.settimeout(1); sys.exit(0 if s.connect_ex(('127.0.0.1', int(sys.argv[1])))==0 else 1)" "$1"; }
@@ -51,8 +59,8 @@ make -s -C "$REPO" dataset GENERATOR=$GENERATOR IMAGE=train TASK=$TASK SCENE=$SC
 fi
 log "train -> $RUN"
 if [ "${SKIP_TRAIN:-0}" = 1 ]; then log "train skipped (SKIP_TRAIN=1)"; else
-make -s -C "$REPO" train GENERATOR=$GENERATOR TASK=$TASK SCENE=$SCENE SELECTION=$SELECTION METHOD=$METHOD GENERATION=$GENERATION OBSERVATION=$OBSERVATION POLICY=$POLICY SEED=$SEED CLUSTER=$CLUSTER \
-  OVERRIDES="dataset.size=$SIZE ${TRAIN_OVERRIDES:-}" || { log "TRAIN FAILED"; exit 1; }
+make -s -C "$REPO" train GENERATOR=$GENERATOR TASK=$TASK SCENE=$SCENE SELECTION=$SELECTION METHOD=$METHOD GENERATION=$GENERATION OBSERVATION=$OBSERVATION POLICY=$POLICY SEED=$SEED CLUSTER=$CLUSTER CURATION=$CURATION \
+  OVERRIDES="dataset.size=$SIZE $CURATION_OVERRIDES ${TRAIN_OVERRIDES:-}" || { log "TRAIN FAILED"; exit 1; }
 fi
 # two passes: the second validates again the checkpoints whose first validation failed (an evaluation with an error
 # writes no row), so one lost server or crashed simulator does not stop the run at the check below (2026-11-02)
@@ -78,7 +86,7 @@ done
 for d in "$RUN"/checkpoints/[0-9]*/; do d=${d%/}; [ -f "$d/checkpoint.json" ] && ! validated "$(basename "$d")" && { log "checkpoint $(basename "$d") has no validation row"; exit 1; }; done
 fi
 log "select checkpoint"
-make -s -C "$REPO" select-checkpoint $C || { log "SELECT FAILED"; exit 1; }
+make -s -C "$REPO" select-checkpoint $C OVERRIDES="dataset.size=$SIZE $CURATION_OVERRIDES" || { log "SELECT FAILED"; exit 1; }
 SEL=$(python3 -c "import json,sys; print(json.load(open(sys.argv[1]))['checkpoint'])" "$RUN/SELECTED.json")
 SEL_HOST="${SEL/#$RUNTIME_DATA_ROOT/$DATA_ROOT}"
 [ "${EVALUATE:-1}" = 0 ] && { log "selected $(basename "$SEL_HOST"); not evaluated (EVALUATE=0)"; log "done"; exit 0; }
@@ -97,7 +105,7 @@ folders = sorted(list((run / "eval").glob("test_h*/" + sel.name + "/eval_summary
                  + list((run / "eval").glob("test/" + sel.name + "/eval_summary.json")), key=lambda p: p.stat().st_mtime)
 summary = json.load(open(folders[-1]))
 b = summary["by_split"].get("test") or summary["all"]
-print(f"RESULT {run.parts[-8]} {sel.name} horizon {summary.get('horizon')}: test success {b['n_success']}/{b['n']} = {b['success_rate']:.3f} "
+print(f"RESULT {run.parts[-8]} {run.parts[-2]} {sel.name} horizon {summary.get('horizon')}: test success {b['n_success']}/{b['n']} = {b['success_rate']:.3f} "
       f"(95% CI {b['ci_low']:.3f}-{b['ci_high']:.3f})")
 PY
 log "done"

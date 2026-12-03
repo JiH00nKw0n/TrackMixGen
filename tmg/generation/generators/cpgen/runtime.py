@@ -70,7 +70,7 @@ from tmg.generation.execution import SegmentTable
 from tmg.generation.generators._shared import record_error_guard
 from tmg.generation.generators.cpgen import mixing
 from tmg.generation.graft import Graft, Installed, install_grafts
-from tmg.generation.method.interfaces import Method
+from tmg.generation.method.interfaces import Method, check_plan_support
 from tmg.generation.method.skillmix import SkillMixer
 from tmg.generation.seeds import source_pick_rng
 from tmg.generation.simulators.robosuite import SCENE_META_ATTR
@@ -159,6 +159,8 @@ class CPGenRuntime:
 
     def __init__(self, method: Method, chunk_seed: int, records_dir: Path | None, all_sources: bool = False,
                  per_subtask: bool = False, resolve_after_bridge: bool = False):
+        # CP-Gen plans the motion between constraints, so it has no attempt plan of interpolated segments
+        check_plan_support(method, provides_plan=False, runtime="the CP-Gen runtime")
         if method.mixer is not None and not all_sources:
             raise ValueError(f"method {method.name!r}: source mixing needs every source loaded: use selection=ours")
         if method.mixer is not None and not isinstance(method.mixer, SkillMixer):

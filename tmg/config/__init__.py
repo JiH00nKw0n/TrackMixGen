@@ -116,6 +116,11 @@ def resolved(cfg: DictConfig) -> dict:
     return OmegaConf.to_container(cfg, resolve=True)
 
 
+def load_plain(path: Path) -> dict:
+    """A YAML file written by ``dump_yaml`` (a ``resolved_config.yaml``) as a plain dict."""
+    return OmegaConf.to_container(OmegaConf.load(Path(path)), resolve=True)
+
+
 def dump_yaml(cfg: DictConfig | dict, path: Path) -> Path:
     """Write a config (or plain dict) as YAML with every interpolation resolved.
 

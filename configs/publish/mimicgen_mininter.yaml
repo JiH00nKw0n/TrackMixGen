@@ -1,0 +1,28 @@
+# Card of Mayfull/Mimicgen-mininter and Mayfull/Mimicgen-mininter-highresolution (python -m tmg.data.publish --card).
+# The README of the repository is rendered from this file; it describes the baseline method and the source data only.
+title: MimicGen datasets generated with MinInter
+summary: >-
+  Demonstration datasets for the MimicGen manipulation tasks, generated with the MinInter baseline. One file per task,
+  1,000 successful demonstrations each, in the robomimic-style hdf5 layout (`data/demo_<i>` with `obs`, `actions`,
+  `states` and the scene XML `model_file` of every demonstration).
+method: >-
+  MinInter changes which human source demonstration MimicGen replays. For every generation attempt, each source
+  demonstration is adapted to the sampled scene and the interpolation that MimicGen would insert between the replayed
+  segments is summed; the source with the smallest sum is used for all subtasks of the attempt. A tie goes to the
+  lowest source index. Everything else is MimicGen as released.
+source: >-
+  A generation pool of its own per task, made with MimicGen (commit 72bd767, robosuite 1.4.1) from the human source
+  demonstrations of each task, with the object placement ranges, action noise and interpolation settings of
+  Mayfull/Mimicgen-official. The 1,000 demonstrations of a file are a uniform draw without replacement from the
+  successful attempts of that pool.
+images:
+  84: >-
+    Camera images are 84x84, rendered with NVIDIA EGL during generation.
+  224: >-
+    Camera images are 224x224. They were rendered again with NVIDIA EGL from the stored simulator states and scene XML
+    of the 84x84 files in Mayfull/Mimicgen-mininter, after checking on every demonstration that the stored 84x84 frames
+    are reproduced. Demonstrations, states, robot state and actions are those of the 84x84 files.
+frontmatter:
+  task_categories: [robotics]
+  tags: [mimicgen, robosuite, imitation-learning, data-generation]
+forbidden_words: [softmax, sparsemax, skillmix]
