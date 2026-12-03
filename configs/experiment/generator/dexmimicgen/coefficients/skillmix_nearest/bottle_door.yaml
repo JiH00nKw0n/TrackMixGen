@@ -1,0 +1,178 @@
+# SkillMix rule of dexmimicgen bottle_door (tmg fit_coefficients). Per subtask k, with phi_j = (|dx|, |dy|, rotation,
+# inhand_position, inhand_rotation) of source j against the current scene (in-hand terms 0 for k = 0):
+#   P(task succeeds | reached k, weights w) = sigmoid(c0 + sum_j w_j s_j + d H(w)),  s_j = a[j] + g . phi_j
+#   weights: softmax(s / d) over the sources compatible with the selected one when d > 0, the best one when d <= 0
+# Units: {'dx': 'm', 'dy': 'm', 'rotation': 'rad', 'inhand_position': 'm', 'inhand_rotation': 'rad', 'inhand_mismatch': '0 or 1'}.
+# inhand_mismatch: 1 when exactly one of the two hands (now, source j) holds the carried object; the in-hand terms
+# are 0 then, and when neither holds it. held_rule: the distances within which a hand counts as holding it.
+# Subtask keys <eef>/<k>: subtask k of that end effector (the subtasks of every arm are numbered from 0).
+generator: dexmimicgen
+task: bottle_door
+rule: softmax
+basis: 'Fit (tmg fit_coefficients) on the randmix pools [''/data/pools/dexmimicgen/bottle_door/ours/ours/skillmix_nearest_randmix/pool_randmix'']
+  (2000 attempts) and the unmix pools [''/data/pools/dexmimicgen/bottle_door/ours/ours/none/pool_unmix''] (2000 attempts);
+  rows of subtask k: the attempts that reached it, label = the attempt''s task success.'
+num_sources: 5
+features:
+- dx
+- dy
+- rotation
+- inhand_position
+- inhand_rotation
+- inhand_mismatch
+units:
+  dx: m
+  dy: m
+  rotation: rad
+  inhand_position: m
+  inhand_rotation: rad
+  inhand_mismatch: 0 or 1
+subtasks:
+  left/0:
+    a:
+    - -0.001039830364980714
+    - -0.41825713170355705
+    - -0.6245179103641912
+    - -0.21560585343684943
+    - 0.3368763754734486
+    g:
+      dx: 35.50529696432998
+      dy: 14.911851795359397
+      rotation: 399.3426713198151
+      inhand_position: 0.0
+      inhand_rotation: 0.0
+      inhand_mismatch: 0.0
+    d: -0.13832760610664904
+    c0: -0.8972857167529749
+    penalty: 100.0
+    rows:
+      randmix: 2000
+      unmix: 2000
+    successes: 2163
+    cv_log_loss_gain_percent:
+      all_rows: 1.7
+      randmix_rows: -0.5
+  left/1:
+    a:
+    - -0.20289959345847822
+    - -0.1957964313635091
+    - -0.2475463709846088
+    - -0.24548102830148796
+    - 0.5979401487918616
+    g:
+      dx: 0.0
+      dy: 0.0
+      rotation: 0.0
+      inhand_position: 0.0
+      inhand_rotation: 0.0
+      inhand_mismatch: 0.0
+    d: -0.10933711451122238
+    c0: 0.24783471744240806
+    penalty: 100.0
+    rows:
+      randmix: 2000
+      unmix: 2000
+    successes: 2163
+    cv_log_loss_gain_percent:
+      all_rows: 1.8
+      randmix_rows: -0.6
+  right/0:
+    a:
+    - -0.33280582026290445
+    - -0.609740698585343
+    - -0.5044180742052413
+    - -0.3169908328736879
+    - 0.7717646621550646
+    g:
+      dx: 5.18523000804107
+      dy: -19.381982170592455
+      rotation: 1027.795751475819
+      inhand_position: 0.0
+      inhand_rotation: 0.0
+      inhand_mismatch: 0.0
+    d: 0.20833070187054947
+    c0: -0.6945214910432256
+    penalty: 10.0
+    rows:
+      randmix: 2000
+      unmix: 2000
+    successes: 2163
+    cv_log_loss_gain_percent:
+      all_rows: 2.8
+      randmix_rows: 1.3
+  right/1:
+    a:
+    - 0.11266497492829135
+    - 1.1010460984446138
+    - -0.02397575247624409
+    - -0.20141141006511476
+    - -0.2746608174022191
+    g:
+      dx: 0.0
+      dy: 0.0
+      rotation: 0.0
+      inhand_position: -126.76317483866525
+      inhand_rotation: 0.24216347979168587
+      inhand_mismatch: -11.438188427661935
+    d: -0.22308765649043535
+    c0: 3.0855180698900044
+    penalty: 0.1
+    rows:
+      randmix: 2000
+      unmix: 2000
+    successes: 2163
+    cv_log_loss_gain_percent:
+      all_rows: 39.2
+      randmix_rows: 37.0
+  right/2:
+    a:
+    - -0.17645532021579674
+    - -0.34947346976516497
+    - -0.13646307416255954
+    - -0.12098275475328767
+    - 0.35530391811856127
+    g:
+      dx: 0.0
+      dy: 0.0
+      rotation: 0.0
+      inhand_position: 0.0
+      inhand_rotation: 0.0
+      inhand_mismatch: 0.0
+    d: -0.01040588831697903
+    c0: 0.17902521728931572
+    penalty: 100.0
+    rows:
+      randmix: 2000
+      unmix: 2000
+    successes: 2163
+    cv_log_loss_gain_percent:
+      all_rows: 1.1
+      randmix_rows: -0.7
+  right/3:
+    a:
+    - -0.1299331348495871
+    - -0.2814628342425555
+    - -0.19960023151838976
+    - -0.22650852177697411
+    - 0.32847861999589334
+    g:
+      dx: 0.0
+      dy: 0.0
+      rotation: 0.0
+      inhand_position: 0.0
+      inhand_rotation: 0.0
+      inhand_mismatch: 0.0
+    d: -0.01936845362999402
+    c0: 0.20785022518730334
+    penalty: 100.0
+    rows:
+      randmix: 2000
+      unmix: 2000
+    successes: 2163
+    cv_log_loss_gain_percent:
+      all_rows: 1.1
+      randmix_rows: -0.8
+held_rule:
+  version: 1
+  rigid_m: 0.2
+  nodes_m: 0.1

@@ -1,0 +1,7 @@
+defaults:
+  - pool_robosuite_image
+  - _self_
+# 2026-11-19 (A100): pool_robosuite_image under another name for the 2x-budget BC-RNN runs, so their runs get folders of
+# their own. Those runs trained on the pool_robosuite_image datasets: the A100 made this generation's dataset folder a
+# link to pool_robosuite_image's; no pool was generated under this name. Everything else is pool_robosuite_image's.
+name: pool_robosuite_image_2x

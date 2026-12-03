@@ -1,0 +1,7 @@
+defaults:
+  - pool_robosuite_image
+  - _self_
+# 2026-11-17 (A100): pool_robosuite_image under its own folder for the CP-Gen SkillMix pools made with the task-success
+# label of the fit and the re-solve after the bridge (generator resolve_after_bridge), so they never continue a folder
+# of pools made before. Everything else is pool_robosuite_image's.
+name: pool_robosuite_image_tasklabel

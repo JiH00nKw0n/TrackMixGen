@@ -143,26 +143,39 @@ def test_committed_rule_files_load_and_give_weights():
     assert all(b.d > 0 for t in COMMITTED["mimicgen"] for b in load_rule(f"mimicgen/{t}").subtasks.values())
 
 
-def test_every_committed_rule_file_loads_unchanged_with_single_arm_keys():
-    """Every file under configs/experiment/generator/*/coefficients/ is read as before: integer keys, the features the file
-    lists (the five of FEATURES when it lists none; a generator with a hold test adds inhand_mismatch), and a one-armed
-    generator (ids k, whatever its records call the arm) finds its blocks while a two-armed one never does."""
+def test_every_committed_rule_file_loads_unchanged_with_its_arm_keys():
+    """Every file under configs/experiment/generator/*/coefficients/ (the selection folders and sparsemax/ included) is read
+    as written: the features the file lists (the five of FEATURES when it lists none; a generator with a hold test adds
+    inhand_mismatch) and its keys. A file of a one-armed generator has integer keys, which that generator finds (ids k,
+    whatever its records call the arm) and a two-armed one never does; a file of a two-armed generator (DexMimicGen's
+    GR1) has <eef>/<k> keys, which only that generator finds."""
     root = Path(__file__).resolve().parents[2] / "configs" / "experiment" / "generator"
-    files = sorted(root.glob("*/coefficients/*.yaml"))
+    files = sorted(p for p in root.glob("*/coefficients/**/*.yaml") if "derived" not in p.parts)
     assert len(files) >= sum(len(t) for t in COMMITTED.values())
+    per_arm_files = 0
     for path in files:
         data = yaml.safe_load(path.read_text())
         rule = load_rule(str(path))
-        assert sorted(key.key for key in rule.subtasks) == sorted(int(k) for k in data["subtasks"])
+        assert rule.features == tuple(data.get("features") or FEATURES)
+        two_armed = any("/" in str(k) for k in data["subtasks"])
+        per_arm_files += two_armed
+        assert rule.per_arm == two_armed
         for k, block in data["subtasks"].items():
-            b = rule.block(Arms().subtask(int(k)))
-            assert b is rule.block(Arms(("robot0",)).subtask(int(k), "robot0"))      # a single-arm generator (SoftMimicGen)
-            with pytest.raises(KeyError, match="more than one end effector"):
-                rule.block(Arms(("left", "right")).subtask(int(k), "right"))       # never for a two-armed generator
+            key = SubtaskId.parse(k)
+            if two_armed:
+                eefs = sorted({SubtaskId.parse(x).eef for x in data["subtasks"]})
+                b = rule.block(Arms(tuple(eefs) if len(eefs) > 1 else ("left", "right")).subtask(key.k, key.eef))
+                with pytest.raises(KeyError, match="per-arm blocks"):
+                    rule.block(Arms().subtask(key.k))                              # never for a one-armed generator
+            else:
+                b = rule.block(Arms().subtask(int(k)))
+                assert b is rule.block(Arms(("robot0",)).subtask(int(k), "robot0"))      # a single-arm generator (SoftMimicGen)
+                with pytest.raises(KeyError, match="more than one end effector"):
+                    rule.block(Arms(("left", "right")).subtask(int(k), "right"))       # never for a two-armed generator
             assert b.a.tolist() == [float(block["a"][j]) for j in range(rule.num_sources)] and b.d == float(block["d"])
             assert b.g.tolist() == [float(block["g"][f]) for f in rule.features]
-        assert rule.features == tuple(data.get("features") or FEATURES)
-        assert rule.describe()["subtasks"] == sorted(int(k) for k in data["subtasks"])
+        assert sorted(map(str, rule.describe()["subtasks"])) == sorted(map(str, data["subtasks"]))
+    assert per_arm_files >= 3                                       # the DexMimicGen files
 
 
 def scene(n=2, k=0, eef=None, current=None, sources=None, **more):
