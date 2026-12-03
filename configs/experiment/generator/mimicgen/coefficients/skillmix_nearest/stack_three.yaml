@@ -1,0 +1,137 @@
+# SkillMix rule of mimicgen stack_three (tmg fit_coefficients). Per subtask k, with phi_j = (|dx|, |dy|, rotation,
+# inhand_position, inhand_rotation) of source j against the current scene (in-hand terms 0 for k = 0):
+#   P(task succeeds | reached k, weights w) = sigmoid(c0 + sum_j w_j s_j + d H(w)),  s_j = a[j] + g . phi_j
+#   weights: softmax(s / d) over the sources compatible with the selected one when d > 0, the best one when d <= 0
+# Units: {'dx': 'm', 'dy': 'm', 'rotation': 'rad', 'inhand_position': 'm', 'inhand_rotation': 'rad'}.
+generator: mimicgen
+task: stack_three
+rule: softmax
+basis: 'Fit (tmg fit_coefficients) on the randmix pools [''/data/pools/mimicgen/stack_three/ours/nearest/skillmix_nearest_randmix/pool_randmix'']
+  (2000 attempts) and the unmix pools [''/data/pools/mimicgen/stack_three/ours/nearest/none/pool_unmix''] (2000 attempts);
+  rows of subtask k: the attempts that reached it, label = the attempt''s task success.'
+num_sources: 10
+features:
+- dx
+- dy
+- rotation
+- inhand_position
+- inhand_rotation
+units:
+  dx: m
+  dy: m
+  rotation: rad
+  inhand_position: m
+  inhand_rotation: rad
+subtasks:
+  0:
+    a:
+    - -0.12484644380222241
+    - 0.19530763869774917
+    - -0.004807416032028422
+    - -0.03747805713476266
+    - -0.13990020825556307
+    - 0.07702554956316603
+    - -0.0750276459287865
+    - 0.08172824157180049
+    - -0.04898202921796749
+    - 0.020390086754238576
+    g:
+      dx: -2.792007490772521
+      dy: -0.9895760559403654
+      rotation: 0.07437830872793602
+      inhand_position: 0.0
+      inhand_rotation: 0.0
+    d: 0.0975841153323201
+    c0: 0.1494736191815299
+    penalty: 100.0
+    rows:
+      randmix: 2000
+      unmix: 2000
+    successes: 1601
+    cv_log_loss_gain_percent:
+      all_rows: 1.7
+      randmix_rows: 1.7
+  1:
+    a:
+    - -0.2872285894532774
+    - 0.20848432971761305
+    - -0.35635204923039593
+    - -0.10520907441795699
+    - -0.3861740188784328
+    - -0.02768148966735899
+    - -0.203677746874753
+    - 0.3755395958361829
+    - 0.3762688714000425
+    - 0.050267667757671025
+    g:
+      dx: -4.260882751566435
+      dy: -3.51351145944893
+      rotation: -0.3859624593182589
+      inhand_position: -84.00523215611265
+      inhand_rotation: -0.028438762544802463
+    d: 0.1270908396051244
+    c0: 1.791426433030682
+    penalty: 1.0
+    rows:
+      randmix: 1917
+      unmix: 1898
+    successes: 1601
+    cv_log_loss_gain_percent:
+      all_rows: 8.3
+      randmix_rows: 8.4
+  2:
+    a:
+    - -0.22290970966840074
+    - 0.054863010320945434
+    - -0.286385692504508
+    - 0.17275825008857368
+    - 0.0031836832904443987
+    - 0.050073851504808135
+    - -0.047801502978621895
+    - 0.0481608584487847
+    - 0.07210010451099857
+    - 0.20456349390109055
+    g:
+      dx: -2.36772539158142
+      dy: -1.9146951539279866
+      rotation: -0.07805791274339426
+      inhand_position: -2.6970299176262147
+      inhand_rotation: -0.03592306134870532
+    d: 0.23226688923558028
+    c0: 1.0317989797356797
+    penalty: 100.0
+    rows:
+      randmix: 1503
+      unmix: 1507
+    successes: 1601
+    cv_log_loss_gain_percent:
+      all_rows: 2.3
+      randmix_rows: 2.1
+  3:
+    a:
+    - 0.34731086346343387
+    - 0.5508094947627725
+    - -0.4004653058294828
+    - 0.5094805102197351
+    - -1.033873218009355
+    - -0.3036822450746024
+    - -0.9663604435897187
+    - 0.35195042618552813
+    - 0.06667553446924565
+    - 0.35256067630922916
+    g:
+      dx: -2.4984850600441617
+      dy: -2.476209223921989
+      rotation: -3.2541801050923693
+      inhand_position: -110.06880314699283
+      inhand_rotation: -0.04754203434354719
+    d: 0.09894836712590815
+    c0: 5.35238827632724
+    penalty: 1.0
+    rows:
+      randmix: 1165
+      unmix: 1153
+    successes: 1601
+    cv_log_loss_gain_percent:
+      all_rows: 42.0
+      randmix_rows: 43.0

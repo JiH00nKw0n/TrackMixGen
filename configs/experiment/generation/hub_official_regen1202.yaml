@@ -1,0 +1,18 @@
+defaults:
+  - hub
+  - _self_
+# The MimicGen official datasets as regenerated on 2026-12-02 (MimicGen's own source selection, no mixing; 1,000 demos per
+# task, image observations), fetched as <task>.hdf5 from the private repository Mayfull/Mimicgen-official (needs HF_TOKEN).
+# The regenerated file replaces the file of the same name in that repository, so this generation has a name of its own:
+# its datasets and runs are filed under hub_official_regen1202 and never touch those of earlier generations of the same
+# data (pool_robosuite_image, hub_baseline). Pin the commit of the regenerated file when fetching, because the default
+# branch of the repository changes when a file is replaced:
+#   make dataset ... GENERATION=hub_official_regen1202 OVERRIDES="generation.hub.revision=<commit sha>"
+# The revision is only read by `tmg dataset` (it downloads when the dataset file is missing) and is written to the
+# dataset's sidecar; train, validate and evaluate read the downloaded file and need no revision. Use with
+# GENERATOR=mimicgen SCENE=ours SELECTION=official METHOD=none OBSERVATION=image GENERATION=hub_official_regen1202.
+name: hub_official_regen1202
+hub:
+  repo_id: Mayfull/Mimicgen-official
+  revision: null                       # set at run time: generation.hub.revision=<commit sha>; null = the default branch
+  made_with: {generator: mimicgen, scene: ours, selection: official, method: none, observation: image}
