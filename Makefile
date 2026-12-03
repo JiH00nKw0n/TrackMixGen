@@ -60,6 +60,8 @@ WRITABLE_COPIES =
 host_part  = $(word 1,$(subst :, ,$(1)))
 image_part = $(word 2,$(subst :, ,$(1)))
 comma  := ,
+empty  :=
+space  := $(empty) $(empty)
 
 # -- Isaac Lab images (SoftMimicGen, DexMimicGen): Isaac Sim simulates and renders on the GPU in generation, resets and
 # evaluation. Kit needs Vulkan; the NVIDIA runtime with NVIDIA_DRIVER_CAPABILITIES=all mounts the driver's Vulkan ICD
@@ -257,11 +259,11 @@ select-checkpoint:  ## choose the checkpoint of the run (TASK, SCENE, METHOD, GE
 
 validate:  ## evaluate checkpoint CKPT of run RUN on the validation scenes: policy server (train image) + rollouts (simulator image)
 	$(GPU_CHOICE_CHECK)
-	RUN=$(RUN) CKPT=$(CKPT) TASK=$(TASK) SCENE=$(SCENE) OBSERVATION=$(OBSERVATION) CLUSTER=$(CLUSTER) SPLIT=val $(REPO)/scripts/evaluate_checkpoint.sh
+	RUN=$(RUN) CKPT=$(CKPT) TASK=$(TASK) SCENE=$(SCENE) OBSERVATION=$(OBSERVATION) CLUSTER=$(CLUSTER) SPLIT=val HF_HOME_DIR=$(HF_SERVE_DIR) $(REPO)/scripts/evaluate_checkpoint.sh
 
 evaluate:  ## evaluate checkpoint CKPT on the test scenes (SPLIT=test)
 	$(GPU_CHOICE_CHECK)
-	RUN=$(RUN) CKPT=$(CKPT) TASK=$(TASK) SCENE=$(SCENE) OBSERVATION=$(OBSERVATION) CLUSTER=$(CLUSTER) SPLIT=$(SPLIT) $(REPO)/scripts/evaluate_checkpoint.sh
+	RUN=$(RUN) CKPT=$(CKPT) TASK=$(TASK) SCENE=$(SCENE) OBSERVATION=$(OBSERVATION) CLUSTER=$(CLUSTER) SPLIT=$(SPLIT) HF_HOME_DIR=$(HF_SERVE_DIR) $(REPO)/scripts/evaluate_checkpoint.sh
 
 eval:  ## play the fixed scenes against a running policy server (OBSERVATION as trained; OVERRIDES: checkpoint=... split=val|test ...)
 	$(GPU_CHOICE_CHECK)
@@ -269,16 +271,32 @@ eval:  ## play the fixed scenes against a running policy server (OBSERVATION as 
 
 PORT        ?= 8765
 SERVER_NAME ?= tmg-serve-$(PORT)
-serve-detached:  ## start the policy server for CKPT (container path) in the background (docker: named container; singularity: setsid+nohup; refuses a busy port)
+# HF_HOME_DIR (optional): a host Hugging Face cache that already holds what loading a checkpoint downloads (π0 and π0.5:
+# the gated google/paligemma-3b-pt-224 tokenizer of LeRobot's tokenizer_processor). Set, the policy server reads it
+# offline: docker and singularity mount it read-only at /hf with HF_HOME=/hf, HF_HUB_OFFLINE=1 and TRANSFORMERS_OFFLINE=1;
+# the native runtime gets the same variables with HF_HOME=HF_HOME_DIR. No token is passed to the server. Unset: unchanged.
+HF_HOME_DIR ?=
+HF_SERVE_DIR := $(strip $(HF_HOME_DIR))
+HF_OFFLINE_ENV = HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1
+SERVE_HF_DOCKER = $(if $(HF_SERVE_DIR),-v $(HF_SERVE_DIR):/hf:ro -e HF_HOME=/hf $(foreach v,$(HF_OFFLINE_ENV),-e $(v)),)
+SERVE_HF_SING_BIND = $(if $(HF_SERVE_DIR),-B $(HF_SERVE_DIR):/hf:ro,)
+SERVE_HF_SING_HOME = $(if $(HF_SERVE_DIR),/hf$(comma)$(subst $(space),$(comma),$(HF_OFFLINE_ENV)),/data/.cache/huggingface)
+SERVE_HF_NATIVE = $(if $(HF_SERVE_DIR),HF_HOME=$(HF_SERVE_DIR) $(HF_OFFLINE_ENV),)
+# the policy server of singularity: SINGULARITY_TRAIN with the cache above
+SINGULARITY_SERVE = singularity exec --nv --cleanenv --no-home --writable-tmpfs --pwd /opt/tmg -B $(DATA_ROOT):/data -B $(REPO):/opt/tmg -B $(CONTAINER_TMP):/tmp \
+              $(SERVE_HF_SING_BIND) --env TMG_DATA_ROOT=/data,HOME=/tmp,HF_HOME=$(SERVE_HF_SING_HOME) $(TRAIN_SIF) tmg
+HF_HOME_CHECK = $(if $(HF_SERVE_DIR),@test -d "$(HF_SERVE_DIR)" || { echo "$@: HF_HOME_DIR=$(HF_SERVE_DIR) is not a folder"; exit 1; },@true)
+serve-detached:  ## start the policy server for CKPT (container path) in the background (docker: named container; singularity: setsid+nohup; refuses a busy port); HF_HOME_DIR: a read-only offline Hugging Face cache
+	$(HF_HOME_CHECK)
 ifeq ($(RUNTIME),singularity)
 	@python3 -c "import socket,sys; s=socket.socket(); s.settimeout(1); sys.exit(1 if s.connect_ex(('127.0.0.1', $(PORT)))==0 else 0)" \
 	  || { echo "serve-detached: port $(PORT) is already in use (a server is still running there)"; exit 1; }
-	$(PREP); setsid nohup $(SINGULARITY_TRAIN) serve checkpoint=$(CKPT) server.port=$(PORT) > $(DATA_ROOT)/$(SERVER_NAME).log 2>&1 & echo $$! > $(DATA_ROOT)/$(SERVER_NAME).pid
+	$(PREP); setsid nohup $(SINGULARITY_SERVE) serve checkpoint=$(CKPT) server.port=$(PORT) > $(DATA_ROOT)/$(SERVER_NAME).log 2>&1 & echo $$! > $(DATA_ROOT)/$(SERVER_NAME).pid
 else ifeq ($(RUNTIME),native)
-	$(NATIVE) serve-start --data-root "$(DATA_ROOT)" --name "$(SERVER_NAME)" --port $(PORT) --checkpoint "$(CKPT)"
+	$(if $(SERVE_HF_NATIVE),env $(SERVE_HF_NATIVE) ,)$(NATIVE) serve-start --data-root "$(DATA_ROOT)" --name "$(SERVER_NAME)" --port $(PORT) --checkpoint "$(CKPT)"
 else
 	docker run -d --rm --name $(SERVER_NAME) --gpus all --shm-size 16g --network host $(DOCKER_GPU_PICK) -v $(DATA_ROOT):/data -v $(REPO):/opt/tmg \
-	  -e TMG_DATA_ROOT=/data -e HOME=/tmp --user $(shell id -u):$(shell id -g) tmg/$(TRAIN_IMAGE):$(TAG) serve checkpoint=$(CKPT) server.port=$(PORT) >/dev/null
+	  -e TMG_DATA_ROOT=/data -e HOME=/tmp $(SERVE_HF_DOCKER) --user $(shell id -u):$(shell id -g) tmg/$(TRAIN_IMAGE):$(TAG) serve checkpoint=$(CKPT) server.port=$(PORT) >/dev/null
 endif
 
 serve-stop:  ## stop the background policy server SERVER_NAME (singularity: its session's process group (the pid file names the setsid leader), plus any server left on PORT)

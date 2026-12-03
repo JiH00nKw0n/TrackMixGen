@@ -10,7 +10,8 @@
 # TRAIN_OVERRIDES (extra `tmg train` overrides), EXTRA (extra `tmg eval` overrides, e.g. max_scenes=6),
 # FETCH_HUB (1: `make dataset` before training, for a GENERATION with a `hub` block: downloads the published file when it
 # is missing; run in the train image, since a download needs no simulator), EVALUATE (0: stop after the checkpoint
-# selection, e.g. where the simulator of the rollouts is on another machine).
+# selection, e.g. where the simulator of the rollouts is on another machine), HF_HOME_DIR (a host Hugging Face cache the
+# policy servers read offline and read-only, e.g. the PaliGemma tokenizer of π0.5 where the server has no token; Makefile).
 # A curated dataset (docs/BASELINES.md): CURATION (none | deminf | demo_score), CANDIDATES (curation.candidates) and
 # CURATION_TAG, the `tag` of that curation config as it stands in the dataset file name and the run folder
 # (e.g. CURATION=deminf CANDIDATES=1400 CURATION_TAG=_deminf_c1400). The dataset itself is built before, with `make dataset`.
@@ -77,7 +78,7 @@ for d in "$RUN"/checkpoints/[0-9]*/; do
   port=$((PORT0 + i)); i=$((i + 1))
   while port_busy "$port"; do log "port $port is busy, skipping it"; port=$((port + 1)); i=$((i + 1)); done
   [ "$i" -le 20 ] || { log "more than 20 checkpoints or busy ports; the port block of 40 is too small"; exit 1; }
-  make -s -C "$REPO" validate RUN="$RUN" CKPT="$d" GENERATOR=$GENERATOR TASK=$TASK SCENE=$SCENE OBSERVATION=$OBSERVATION CLUSTER=$CLUSTER PORT=$port \
+  make -s -C "$REPO" validate RUN="$RUN" CKPT="$d" GENERATOR=$GENERATOR TASK=$TASK SCENE=$SCENE OBSERVATION=$OBSERVATION CLUSTER=$CLUSTER HF_HOME_DIR="${HF_HOME_DIR:-}" PORT=$port \
     > "$RUN/validate_$(basename "$d").log" 2>&1 || log "VALIDATE $(basename "$d") FAILED (see $RUN/validate_$(basename "$d").log)" &
   sleep 20      # stagger server start-ups
 done
@@ -94,9 +95,9 @@ SEL_HOST="${SEL/#$RUNTIME_DATA_ROOT/$DATA_ROOT}"
 tport=$((PORT0 + 20))
 while :; do ok=1; for p in $(seq "$tport" $((tport + TEST_SHARDS - 1))); do port_busy "$p" && { ok=0; break; }; done; [ "$ok" = 1 ] && break; tport=$((tport + 1)); done
 log "evaluate $(basename "$SEL_HOST") on the test scenes${TEST_LIMIT:+ (first $TEST_LIMIT)} ($TEST_SHARDS shards, ports $tport..$((tport + TEST_SHARDS - 1)))"
-make -s -C "$REPO" evaluate RUN="$RUN" CKPT="$SEL_HOST" GENERATOR=$GENERATOR TASK=$TASK SCENE=$SCENE OBSERVATION=$OBSERVATION CLUSTER=$CLUSTER SPLIT=test \
+make -s -C "$REPO" evaluate RUN="$RUN" CKPT="$SEL_HOST" GENERATOR=$GENERATOR TASK=$TASK SCENE=$SCENE OBSERVATION=$OBSERVATION CLUSTER=$CLUSTER HF_HOME_DIR="${HF_HOME_DIR:-}" SPLIT=test \
   PORT=$tport SHARDS=$TEST_SHARDS || { log "evaluate failed once, retrying the scenes without a result"; \
-  make -s -C "$REPO" evaluate RUN="$RUN" CKPT="$SEL_HOST" GENERATOR=$GENERATOR TASK=$TASK SCENE=$SCENE OBSERVATION=$OBSERVATION CLUSTER=$CLUSTER SPLIT=test \
+  make -s -C "$REPO" evaluate RUN="$RUN" CKPT="$SEL_HOST" GENERATOR=$GENERATOR TASK=$TASK SCENE=$SCENE OBSERVATION=$OBSERVATION CLUSTER=$CLUSTER HF_HOME_DIR="${HF_HOME_DIR:-}" SPLIT=test \
   PORT=$tport SHARDS=$TEST_SHARDS; } || { log "EVALUATE FAILED"; exit 1; }
 python3 - "$RUN" "$SEL_HOST" <<'PY'
 import json, sys, pathlib

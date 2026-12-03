@@ -7,13 +7,14 @@
 #   GENERATOR (mimicgen), IMAGE (simulator image of the rollouts: robosuite, or cpgen for CP-Gen data)
 #   PORT   first server port (default 8765); SHARDS (default 1): play the scenes in SHARDS parallel shards, each with
 #          its own server on PORT, PORT+1, ... (the servers keep per-episode state, so one server serves one shard)
+#   HF_HOME_DIR (optional) a host Hugging Face cache the servers read offline, mounted read-only (Makefile serve-detached)
 # The validation split appends a row to RUN/validation.jsonl (what `tmg select_checkpoint` reads).
 set -euo pipefail
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 : "${RUN:?RUN=<run folder> is required}"
 : "${TASK:?TASK=<generator/task> is required}"
 SCENE=${SCENE:-ours}; OBSERVATION=${OBSERVATION:-image}; CLUSTER=${CLUSTER:-local}; SPLIT=${SPLIT:-val}; GENERATOR=${GENERATOR:-mimicgen}
-PORT=${PORT:-8765}; SHARDS=${SHARDS:-1}; EXTRA=${EXTRA:-}; IMAGE=${IMAGE:-robosuite}
+PORT=${PORT:-8765}; SHARDS=${SHARDS:-1}; EXTRA=${EXTRA:-}; IMAGE=${IMAGE:-robosuite}; HF_HOME_DIR=${HF_HOME_DIR:-}
 CKPT=${CKPT:-$(for d in "$RUN"/checkpoints/[0-9]*/; do [ -f "$d/checkpoint.json" ] && echo "${d%/}"; done | sort | tail -1)}
 DATA_ROOT=$(make -s -C "$REPO" print-data-root CLUSTER="$CLUSTER")
 RUNTIME_DATA_ROOT=$(make -s -C "$REPO" print-runtime-data-root CLUSTER="$CLUSTER")
@@ -27,7 +28,7 @@ stop_servers() { for p in $STARTED_PORTS; do make -s -C "$REPO" serve-stop SERVE
 trap stop_servers EXIT
 echo "[evaluate] $SHARDS server(s) for $CKPT on port(s) $(echo $PORTS | tr '\n' ' ')"
 for p in $PORTS; do
-  make -s -C "$REPO" serve-detached CLUSTER="$CLUSTER" CKPT="$CKPT_C" PORT="$p" SERVER_NAME="tmg-serve-$p"
+  make -s -C "$REPO" serve-detached CLUSTER="$CLUSTER" CKPT="$CKPT_C" PORT="$p" SERVER_NAME="tmg-serve-$p" HF_HOME_DIR="$HF_HOME_DIR"
   STARTED_PORTS="$STARTED_PORTS $p"
 done
 for p in $PORTS; do
