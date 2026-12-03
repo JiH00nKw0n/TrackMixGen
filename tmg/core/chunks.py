@@ -8,6 +8,7 @@ when ``DONE.json`` exists at the pool root.
 from __future__ import annotations
 
 import shutil
+from collections.abc import Mapping
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
@@ -20,6 +21,9 @@ POOL_DONE = "DONE.json"
 POOL_PLAN = "plan.json"
 RESOLVED_CONFIG = "resolved_config.yaml"
 LOGS_DIR = "logs"
+# keys of the generation config that say how much of a pool is run and how the runner behaves, not how an attempt is
+# generated: two pools that differ only here (a pool and the fill pool of its missing successes) hold the same kind of data
+PLAN_KEYS = ("name", "attempts", "chunk", "seed_offset", "shard", "on_config_change", "chunk_retries")
 
 
 @dataclass(frozen=True)
@@ -65,6 +69,19 @@ def plan_chunks(attempts: int, chunk: int, seed_offset: int) -> list[Chunk]:
         remaining -= n
         index += 1
     return out
+
+
+def plan_of(generation: Mapping) -> list[Chunk]:
+    """The chunk plan of a generation config (``attempts``, ``chunk``, ``seed_offset``; ``plan_chunks``).
+
+    Raises:
+        ValueError: one of them is not set (a generation config that leaves it to the command line, e.g. a fill pool).
+    """
+    unset = [k for k in ("attempts", "chunk", "seed_offset") if generation.get(k) is None]
+    if unset:
+        raise ValueError(f"generation {generation.get('name')!r} leaves {unset} to the command line: pass "
+                         + " ".join(f"generation.{k}=..." for k in unset))
+    return plan_chunks(int(generation["attempts"]), int(generation["chunk"]), int(generation["seed_offset"]))
 
 
 def chunk_is_done(folder: Path) -> bool:

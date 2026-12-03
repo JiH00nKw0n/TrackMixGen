@@ -209,6 +209,15 @@ class SyntheticDataGenerator(ABC):
     def chunk_result(self, spec: ChunkSpec) -> dict | None:
         """Summary of a finished chunk (attempts, successes, ...) or None when it did not finish."""
 
+    def summarize_chunk(self, spec: ChunkSpec) -> dict:
+        """The chunk result of the attempts a chunk's records hold, whatever the chunk's plan: what ``tmg close_chunks``
+        writes into ``CHUNK_DONE.json`` of a chunk it closes on what it held. By default the attempt and success counts;
+        an adapter adds what its own :meth:`chunk_result` reports of a finished chunk."""
+        from tmg.core.records import read_attempts
+
+        records = read_attempts(Path(spec.records_dir))
+        return {"attempts": len(records), "successes": sum(1 for r in records if r.get("success"))}
+
     @abstractmethod
     def demo_layout(self) -> dict:
         """How ``tmg dataset`` reads this generator's chunk outputs (the ``tmg.data.dataset.DemoLayout`` fields)."""

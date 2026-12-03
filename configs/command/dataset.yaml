@@ -33,3 +33,12 @@ overwrite: false                  # rebuild an existing file
 # what was replaced by what is written to <stem>.REPLACEMENTS.json and into the DATASET.json.
 exclude_first_frame_jump: {threshold: null, ratio: null}
 refill_from: []
+# The pools the successes are drawn from: generation names of finished pools next to this one, this pool's own among them
+# (e.g. select_from=[pool_isaac_twosize_devapi,pool_isaac_twosize_devapi_fill]: a pool closed early with `tmg close_chunks`
+# and the fill pool of its missing successes); [] draws from this pool alone. The pools must share every setting but their
+# chunk plan (generation name, attempts, chunk, seed_offset), and each chosen demo records its pool.
+select_from: []
+# Every success of the source and refill pools is fingerprinted by its first simulator state and its first `first_actions`
+# actions (tmg/data/duplicates.py): exact duplicates (overlapping chunk seeds) fail the build, groups equal after rounding to
+# `near_decimals` decimals are reported in the DATASET.json. first_actions=null turns the check off.
+duplicate_check: {first_actions: 5, near_decimals: 3}

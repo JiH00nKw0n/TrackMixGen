@@ -1,0 +1,25 @@
+# @package _global_
+# tmg close_chunks: close the unfinished chunks of a stopped pool on the demonstrations they hold (tmg/generation/close_chunks.py),
+# so that a rerun never deletes them and a fill pool adds the missing successes. Pass the same choices and OVERRIDES the pool
+# was generated with: a chunk whose chunk_spec.json is not the chunk this configuration makes is refused.
+#   tmg close_chunks generator=dexmimicgen task=bottle_door selection=official generation=pool_isaac_twosize_devapi reason="server outage 12-03"
+# Each closed chunk keeps its originals as <name>.before_close and gets CHUNK_DONE.json with closed_early; when every chunk of
+# the plan has finished, the pool's DONE.json is written. Exits 1 when a chunk was refused (still written, another
+# configuration, unreadable).
+defaults:
+  - /paths: local
+  - /cluster: local
+  - /generator: mimicgen
+  - /task: ???
+  - /scene: ours
+  - /selection: official
+  - /method: none
+  - /generation: pool_robosuite_image
+  - _self_
+
+pool: ${paths.pools}/${generator.name}/${task.name}/${scene.name}/${selection.name}/${method.name}/${generation.name}
+command: close_chunks
+overrides: []
+reason: ???                       # why the chunks are closed early (written into every closed chunk's closed_early)
+chunks: null                      # chunk folder names to close (e.g. [seed30001]); null: every unfinished chunk of the plan
+min_idle_minutes: 10              # refuse a chunk with a file changed this recently (it may still be written)

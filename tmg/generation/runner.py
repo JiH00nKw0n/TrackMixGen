@@ -24,7 +24,7 @@ from tmg.core.chunks import (
     chunk_is_done,
     clear_partial_chunk,
     plan_as_dict,
-    plan_chunks,
+    plan_of,
     read_json,
     write_json,
 )
@@ -57,20 +57,25 @@ def _free_gib(path: Path) -> float:
 
 
 # chunk inspection -----------------------------------------------------------------------------------
+def spec_differences(folder: Path, spec: ChunkSpec) -> list[str]:
+    """Why the chunk in ``folder`` (its ``chunk_spec.json``) is not the chunk ``spec`` describes; empty when the identities
+    (``ChunkSpec.identity``) are equal."""
+    old_path = folder / CHUNK_SPEC
+    if not old_path.exists():
+        return [f"chunk has no {CHUNK_SPEC}"]
+    old, new = ChunkSpec(**read_json(old_path)).identity(), spec.identity()
+    diffs = [k for k in new if old.get(k) != new[k]]
+    return [f"chunk was made under another configuration: {diffs}"] if diffs else []
+
+
 def _chunk_state(folder: Path, spec: ChunkSpec) -> tuple[str, list[str]]:
     """absent | partial | done | changed, with reasons."""
     if not folder.exists():
         return "absent", []
     if not chunk_is_done(folder):
         return "partial", []
-    old_path = folder / CHUNK_SPEC
-    if not old_path.exists():
-        return "changed", [f"finished chunk has no {CHUNK_SPEC}"]
-    old, new = ChunkSpec(**read_json(old_path)).identity(), spec.identity()
-    if old != new:
-        diffs = [k for k in new if old.get(k) != new[k]]
-        return "changed", [f"finished chunk was made under another configuration: {diffs}"]
-    return "done", []
+    reasons = spec_differences(folder, spec)
+    return ("changed", [f"finished {r}" for r in reasons]) if reasons else ("done", [])
 
 
 def _relocate_spec(spec: ChunkSpec, scratch: Path, folder: Path) -> ChunkSpec:
@@ -96,9 +101,10 @@ def _replace_prefix(value, old: str, new: str):
     return value
 
 
-def _spec_of_finished_chunk(generator, chunk: Chunk, folder: Path) -> ChunkSpec:
-    """The spec the current configuration would give ``chunk``, built in a scratch folder so that the finished
-    chunk's files are not touched, with its paths pointing at ``folder`` for the identity comparison."""
+def spec_in_place_of(generator, chunk: Chunk, folder: Path) -> ChunkSpec:
+    """The spec the current configuration would give ``chunk``, built in a scratch folder so that the chunk's files are
+    not touched (a finished chunk, or one ``tmg close_chunks`` closes), with its paths pointing at ``folder`` for the
+    identity comparison."""
     with tempfile.TemporaryDirectory() as tmp:
         scratch = Path(tmp) / chunk.name
         return _relocate_spec(generator.prepare_chunk(chunk, scratch), scratch, folder)
@@ -120,7 +126,7 @@ def _inspect_chunks(generator, chunks: list[Chunk], output: Path, own: set[int] 
     for chunk in chunks:
         folder = chunk.folder(output)
         if chunk_is_done(folder):
-            spec = _spec_of_finished_chunk(generator, chunk, folder)
+            spec = spec_in_place_of(generator, chunk, folder)
         elif own is not None and chunk.index not in own:
             states[chunk.index] = "partial" if folder.exists() else "absent"
             continue
@@ -231,7 +237,7 @@ def _run_pending(generator, pending: list[Chunk], output: Path, env: Mapping[str
 
 
 # summary --------------------------------------------------------------------------------------------
-def _summarize(plain: Mapping, generator, chunks: list[Chunk], output: Path) -> dict:
+def summarize_pool(plain: Mapping, generator, chunks: list[Chunk], output: Path) -> dict:
     """Collect every chunk's ``CHUNK_DONE.json`` into the pool summary, write ``DONE.json`` and print one line."""
     generation = plain["generation"]
     done_results = [read_json(c.folder(output) / CHUNK_DONE) for c in chunks]
@@ -243,6 +249,9 @@ def _summarize(plain: Mapping, generator, chunks: list[Chunk], output: Path) -> 
         "chunks": done_results, "plan": plan_as_dict(chunks), "finished": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
     }
     summary["success_rate"] = summary["successes"] / max(summary["attempts"], 1)
+    closed = [r["chunk"] for r in done_results if r.get("closed_early")]
+    if closed:                  # chunks ``tmg close_chunks`` closed on what they held: the pool has fewer successes than planned
+        summary["closed_early"] = closed
     write_json(output / POOL_DONE, summary)
     print(f"[tmg] pool complete: {summary['successes']}/{summary['attempts']} successes "
           f"({100 * summary['success_rate']:.1f}%) -> {output}", flush=True)
@@ -278,7 +287,7 @@ def run_pool(cfg) -> dict:
     generator = make_generator(plain)
     output = Path(str(plain["output"])).expanduser()
     cluster = dict(plain["cluster"])
-    chunks = plan_chunks(int(generation["attempts"]), int(generation["chunk"]), int(generation["seed_offset"]))
+    chunks = plan_of(generation)
     # generation.shard [i, n]: this runner runs the chunks whose index is i modulo n, so n runners (e.g. one container per
     # GPU) share one pool; the runner that finds every chunk done writes DONE.json
     shard = generation.get("shard")
@@ -336,4 +345,4 @@ def run_pool(cfg) -> dict:
             print(f"[tmg] pool shard {shard[0]}/{shard[1]} done; {len(waiting)} chunk(s) of other shards still running, "
                   f"DONE.json is written by the last runner", flush=True)
             return {"partial": True, "shard": list(shard), "waiting": waiting}
-    return _summarize(plain, generator, chunks, output)
+    return summarize_pool(plain, generator, chunks, output)

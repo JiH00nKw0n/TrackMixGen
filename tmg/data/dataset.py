@@ -36,8 +36,13 @@ Output layout (``<output>``, robomimic-compatible plus our extras)::
                                                          must have T entries
     mask/train                  (N,)   bytes            every demo key (one split; validation is by rollout)
 
-Selection is uniform without replacement among all successes of the pool (``seed``) unless a ``curation`` is chosen:
-a curator then scores ``curation.candidates`` uniformly drawn successes and the dataset keeps ``size`` of them by score
+Selection is uniform without replacement among all successes of the pool (``seed``), or of every pool that
+``select_from`` names (generation names of pools next to this one, the pool's own among them: a pool stopped early and the
+fill pool that generated its missing successes); every chosen demo then records the pool it came from (``attrs.pool``,
+the sidecar's ``chosen``). The source pools must have been generated under the same settings apart from their chunk plan
+(``source_settings_differences``), and no two of their demonstrations, refill pools included, may start from the same
+state with the same first actions (``tmg.data.duplicates``). With a ``curation`` a curator instead scores
+``curation.candidates`` uniformly drawn successes of those pools and the dataset keeps ``size`` of them by score
 (``tmg.data.curation``; the sidecar's ``curation_record`` block lists every candidate's score). The generator may then
 replace the files the chosen demos are read from (``prepare_selection``: CP-Gen's noisy-state replay renders new
 images and states; actions and records stay those of the chunk). The sidecar
@@ -61,7 +66,7 @@ import h5py
 import numpy as np
 
 from tmg.config import dump_yaml, load_plain, resolved
-from tmg.core.chunks import CHUNKS_DIR, POOL_DONE, chunk_is_done, read_json, write_json
+from tmg.core.chunks import CHUNKS_DIR, PLAN_KEYS, POOL_DONE, chunk_is_done, read_json, write_json
 from tmg.core.layout import DATASET_SIDECAR, RESOLVED_CONFIG, dataset_name, dataset_names, indexed_keys, part_file, sidecar
 from tmg.core.provenance import write_provenance
 from tmg.core.records import (
@@ -126,6 +131,14 @@ class DemoLayout:
         if set(self.per_step_groups) - set(self.replay_groups):
             raise ValueError(f"demo_layout(): per_step_groups {self.per_step_groups} must be among replay_groups {self.replay_groups}")
 
+    def step_record_formats(self) -> tuple[str, ...]:
+        """The per-attempt record files besides the attempt npz that the dataset reads, every array of which holds one
+        entry per step: the labels (``labels_from_records``), the camera frames (``images_from_records``) and the frames
+        of every further image size (``sized_images``)."""
+        formats = [LABELS_FORMAT] if self.labels_from_records else []
+        formats += [IMAGES_FORMAT] if self.images_from_records else []
+        return tuple(formats + [sized_images_format(size) for size in self.sized_images])
+
     @classmethod
     def from_mapping(cls, m: dict) -> DemoLayout:
         """From an adapter's ``demo_layout()`` dict. Keys this class does not know are reported on stdout and ignored:
@@ -138,6 +151,12 @@ class DemoLayout:
 
 
 MIMICGEN_LAYOUT = DemoLayout(demo_glob="*/demo.hdf5", image_key="{cam}_image", replay_attrs=("model_file",))
+
+
+def generator_layout(generator) -> DemoLayout:
+    """The ``DemoLayout`` of a generator adapter's pools: its ``demo_layout()`` with the further image sizes the generation
+    recorded (``generator.extra_image_sizes()``: the generation's choice, not the generator's static layout)."""
+    return replace(DemoLayout.from_mapping(generator.demo_layout()), sized_images=generator.extra_image_sizes())
 
 
 class Candidate(TypedDict):
@@ -167,36 +186,49 @@ def successes_of_chunk(chunk: Path) -> list[dict]:
     return [r for r in read_attempts(chunk / RECORDS_DIR) if r.get("success")]
 
 
+def chunk_candidates(chunk: Path, layout: DemoLayout = MIMICGEN_LAYOUT, invalid: dict | None = None) -> list[Candidate]:
+    """Every success of one chunk as ``{chunk, demo_file, demo_key, attempt, n_steps, src_demo_inds}``, the k-th demo of the
+    demonstration file paired with the k-th successful attempt record. A successful attempt whose record says ``invalid``
+    (an Isaac Lab attempt of a mixing method with a subtask whose scene could not be read, so it was not mixed as the method
+    says) keeps its place in the demo order and is left out; its reason is counted in ``invalid``.
+
+    Raises:
+        DatasetError: the chunk's demonstration count or step counts disagree with its attempt records.
+    """
+    out = []
+    records = successes_of_chunk(chunk)
+    demo_file = chunk_demo_file(chunk, layout)
+    if not records:
+        return out
+    if demo_file is None:
+        raise DatasetError(f"{chunk.name}: {len(records)} successful attempts but no demonstration file ({layout.demo_glob})")
+    with h5py.File(demo_file, "r") as f:
+        keys = indexed_keys(f["data"].keys())
+        if len(keys) != len(records):
+            raise DatasetError(f"{chunk.name}: {demo_file.name} has {len(keys)} demos, records list {len(records)} successes")
+        for key, rec in zip(keys, records):
+            if rec.get("invalid"):          # exported by the generator, but not a demonstration of the pool's method
+                if invalid is not None:
+                    invalid[str(rec["invalid"])] = invalid.get(str(rec["invalid"]), 0) + 1
+                continue
+            n = int(f["data"][key][layout.actions_key].shape[0])
+            if n != int(rec["n_steps"]):
+                raise DatasetError(f"{chunk.name}/{key}: {n} steps in {demo_file.name}, {rec['n_steps']} in the records "
+                                   f"(attempt {rec['attempt']})")
+            out.append({"chunk": chunk.name, "demo_file": str(demo_file), "demo_key": key,
+                        "attempt": int(rec["attempt"]), "n_steps": n, "src_demo_inds": rec.get("src_demo_inds")})
+    return out
+
+
 def candidates(pool: Path, layout: DemoLayout = MIMICGEN_LAYOUT) -> list[Candidate]:
-    """Every success of the pool as ``{chunk, demo_key, attempt, n_steps}``; demo order checked against the records. A
-    successful attempt whose record says ``invalid`` (an Isaac Lab attempt of a mixing method with a subtask whose scene
-    could not be read, so it was not mixed as the method says) keeps its place in the demo order and is left out.
+    """Every success of the pool's finished chunks (``chunk_candidates``), in chunk and attempt order.
 
     Raises:
         DatasetError: a chunk's demonstration count or step counts disagree with its attempt records.
     """
     out, invalid = [], {}
-    for chunk in sorted(p for p in (pool / CHUNKS_DIR).glob("seed*") if chunk_is_done(p)):
-        records = successes_of_chunk(chunk)
-        demo_file = chunk_demo_file(chunk, layout)
-        if not records:
-            continue
-        if demo_file is None:
-            raise DatasetError(f"{chunk.name}: {len(records)} successful attempts but no demonstration file ({layout.demo_glob})")
-        with h5py.File(demo_file, "r") as f:
-            keys = indexed_keys(f["data"].keys())
-            if len(keys) != len(records):
-                raise DatasetError(f"{chunk.name}: {demo_file.name} has {len(keys)} demos, records list {len(records)} successes")
-            for key, rec in zip(keys, records):
-                if rec.get("invalid"):          # exported by the generator, but not a demonstration of the pool's method
-                    invalid[str(rec["invalid"])] = invalid.get(str(rec["invalid"]), 0) + 1
-                    continue
-                n = int(f["data"][key][layout.actions_key].shape[0])
-                if n != int(rec["n_steps"]):
-                    raise DatasetError(f"{chunk.name}/{key}: {n} steps in {demo_file.name}, {rec['n_steps']} in the records "
-                                       f"(attempt {rec['attempt']})")
-                out.append({"chunk": chunk.name, "demo_file": str(demo_file), "demo_key": key,
-                            "attempt": int(rec["attempt"]), "n_steps": n, "src_demo_inds": rec.get("src_demo_inds")})
+    for chunk in sorted(p for p in (Path(pool) / CHUNKS_DIR).glob("seed*") if chunk_is_done(p)):
+        out += chunk_candidates(chunk, layout, invalid)
     for reason, count in invalid.items():
         print(f"[tmg] WARNING {count} successful attempts of {pool} are marked invalid ({reason}) and left out of the dataset",
               flush=True)
@@ -206,7 +238,7 @@ def candidates(pool: Path, layout: DemoLayout = MIMICGEN_LAYOUT) -> list[Candida
 def select(cands: list[Candidate], size: int, seed: int) -> list[Candidate]:
     """``size`` candidates drawn uniformly without replacement with ``np.random.default_rng(seed)``."""
     if len(cands) < size:
-        raise DatasetError(f"pool has {len(cands)} successes, dataset needs {size}")
+        raise DatasetError(f"the source pools have {len(cands)} successes, dataset needs {size}")
     rng = np.random.default_rng(int(seed))
     idx = np.sort(rng.choice(len(cands), size=size, replace=False))
     return [cands[i] for i in idx]
@@ -335,9 +367,14 @@ def _subtask_of_step(z) -> np.ndarray:
     return out
 
 
+def candidate_pool(pool: Path, c: Candidate) -> Path:
+    """The pool a candidate came from: the one it names (``pool_candidates``), else ``pool``."""
+    return Path(c.get("pool") or pool)
+
+
 def candidate_records_dir(pool: Path, c: Candidate) -> Path:
-    """``<pool>/chunks/<chunk>/records`` of a candidate; a candidate of another pool (``refill_candidates``) names its own."""
-    return Path(c.get("pool") or pool) / CHUNKS_DIR / c["chunk"] / RECORDS_DIR
+    """``<pool>/chunks/<chunk>/records`` of a candidate; a candidate of another pool (``pool_candidates``) names its own."""
+    return candidate_pool(pool, c) / CHUNKS_DIR / c["chunk"] / RECORDS_DIR
 
 
 @dataclass(frozen=True)
@@ -391,8 +428,9 @@ def first_frame_differences(pool: Path, c: Candidate, cameras: list[str], layout
         return out
 
 
-def refill_candidates(pools: list[Path], layout: DemoLayout) -> list[Candidate]:
-    """The successes of further finished pools, in pool, chunk and attempt order, each naming its pool (``pool``).
+def pool_candidates(pools: list[Path], layout: DemoLayout, role: str) -> list[Candidate]:
+    """The successes of finished pools, in pool, chunk and attempt order, each naming its pool (``pool``). ``role`` names
+    the pools in the error (``source``: the pools a dataset selects from; ``refill``: those that replace demonstrations).
 
     Raises:
         DatasetError: a pool is not finished.
@@ -400,9 +438,44 @@ def refill_candidates(pools: list[Path], layout: DemoLayout) -> list[Candidate]:
     out = []
     for pool in pools:
         if not (Path(pool) / POOL_DONE).exists():
-            raise DatasetError(f"refill pool {pool} is not finished (no {POOL_DONE})")
+            raise DatasetError(f"{role} pool {pool} is not finished (no {POOL_DONE})")
         out += [{**c, "pool": str(pool)} for c in candidates(Path(pool), layout)]
     return out
+
+
+CONDITION_GROUPS = ("generator", "task", "scene", "selection", "method", "generation")
+
+
+def _differences(a, b, prefix: str = "") -> list[str]:
+    """Dotted keys whose values differ between two nested dicts (a key on one side only counts)."""
+    if isinstance(a, dict) and isinstance(b, dict):
+        out = []
+        for key in sorted(set(a) | set(b), key=str):
+            out += _differences(a.get(key), b.get(key), f"{prefix}.{key}" if prefix else str(key))
+        return out
+    return [] if a == b else [prefix]
+
+
+def source_settings_differences(pools: list[Path]) -> list[str]:
+    """How the pools' generation settings differ, ``[]`` when they are the same: every condition group of the resolved
+    config each pool's runner wrote (``resolved_config.yaml``) is compared with the first pool's, the generation group
+    without its chunk plan and run controls (``PLAN_KEYS``). A pool stopped early and the fill pool that adds its missing
+    successes differ only there; anything else (another scene, protocol, reset render or rule file) would mix two kinds
+    of demonstrations in one dataset.
+    """
+    from omegaconf import OmegaConf
+
+    def settings(pool: Path) -> dict:
+        path = Path(pool) / RESOLVED_CONFIG
+        if not path.exists():
+            raise DatasetError(f"source pool {pool} has no {RESOLVED_CONFIG}: its settings cannot be compared")
+        plain = OmegaConf.to_container(OmegaConf.load(path), resolve=True)
+        groups = {g: plain.get(g) for g in CONDITION_GROUPS}
+        groups["generation"] = {k: v for k, v in (groups["generation"] or {}).items() if k not in PLAN_KEYS}
+        return groups
+
+    first = settings(pools[0])
+    return [f"{Path(pool).name}: {key}" for pool in pools[1:] for key in _differences(first, settings(pool))]
 
 
 def replace_first_frame_jumps(chosen: list[Candidate], refill: list[Candidate], rule: FirstFrameJump, differences) -> tuple[list, dict]:
@@ -547,7 +620,7 @@ def _action_triplet(c: Candidate, demo, z, layout: DemoLayout, label: str | None
     return actions, a_exec, a_label
 
 
-def _leaf_lengths(group, prefix: str = "") -> dict:
+def leaf_lengths(group, prefix: str = "") -> dict:
     """``{path: first-axis length}`` of every dataset under an hdf5 group."""
     out = {}
     for key, item in group.items():
@@ -555,7 +628,7 @@ def _leaf_lengths(group, prefix: str = "") -> dict:
         if isinstance(item, h5py.Dataset):
             out[path] = int(item.shape[0]) if item.ndim else 0
         else:
-            out.update(_leaf_lengths(item, path))
+            out.update(leaf_lengths(item, path))
     return out
 
 
@@ -573,7 +646,7 @@ def _copy_replay(c: Candidate, demo, g, layout: DemoLayout, missing: dict) -> No
             missing[f"group {name!r}"] = missing.get(f"group {name!r}", 0) + 1
             continue
         if name in layout.per_step_groups:
-            wrong = {path: n for path, n in _leaf_lengths(demo[name]).items() if n != int(c["n_steps"])}
+            wrong = {path: n for path, n in leaf_lengths(demo[name]).items() if n != int(c["n_steps"])}
             if wrong:
                 path, n = next(iter(wrong.items()))
                 raise DatasetError(f"{c['chunk']}/{c['demo_key']}: replay group {name!r} has {len(wrong)} per-step datasets "
@@ -593,7 +666,8 @@ def write_dataset(path: Path, chosen: list[Candidate], *, pool: Path, observatio
     Args:
         path: destination file.
         chosen: selected candidates (``select``).
-        pool: the pool folder (records are read from ``<pool>/chunks/<chunk>/records``).
+        pool: the pool folder (records are read from ``<pool>/chunks/<chunk>/records``; a candidate that names its own
+            pool is read from there and records it in ``attrs.pool``).
         observation: the observation config (``cameras``, ``robot_state``, ``object_state``).
         meta: values for ``data.attrs`` besides ``env_args``/``total``.
         layout: where the generator keeps images, actions, states and labels.
@@ -643,7 +717,7 @@ def write_dataset(path: Path, chosen: list[Candidate], *, pool: Path, observatio
                 g.create_dataset("src_demo_inds", data=np.asarray(c["src_demo_inds"] if c["src_demo_inds"] is not None
                                                                   else demo["src_demo_inds"], dtype=np.int64))
                 g.attrs["chunk"], g.attrs["attempt"] = c["chunk"], int(c["attempt"])
-                g.attrs["num_samples"], g.attrs["pool"] = int(c["n_steps"]), str(pool)
+                g.attrs["num_samples"], g.attrs["pool"] = int(c["n_steps"]), str(candidate_pool(pool, c))
                 # e.g. the demo's scene XML (MimicGen and CP-Gen: model_file): fixtures placed at reset (Square's peg, the
                 # Cleanup tasks' drawer) live only in the XML, not in `states`, so without it a demo cannot be replayed or
                 # re-rendered faithfully (2026-11-27: the 11-23 Stack Three re-render drew 94 demos with the default
@@ -693,12 +767,25 @@ def build_dataset(cfg) -> dict:
         return fetch_hub_dataset(plain, output)
     if not (pool / POOL_DONE).exists():
         raise DatasetError(f"pool {pool} is not finished (no {POOL_DONE}); finished chunks would be used only partially")
+    from tmg.data.duplicates import DuplicateCheck
     from tmg.generation.generators import make_generator
 
     generator = make_generator(plain)
-    # the further image sizes this pool recorded are the generation's choice, not the generator's static layout
-    layout = replace(DemoLayout.from_mapping(generator.demo_layout()), sized_images=generator.extra_image_sizes())
-    cands = candidates(pool, layout)
+    layout = generator_layout(generator)
+    sources = source_pools(pool, plain.get("select_from"))
+    refill_pools = [pool.parent / str(name) for name in (plain.get("refill_from") or [])]
+    if set(sources) & set(refill_pools):
+        raise DatasetError(f"a pool is both a source and a refill pool: {sorted(str(p) for p in set(sources) & set(refill_pools))}")
+    if len(sources) > 1:
+        differences = source_settings_differences(sources)
+        if differences:
+            raise DatasetError("the source pools were generated under different settings:\n  " + "\n  ".join(differences))
+    cands = pool_candidates(sources, layout, "source") if plain.get("select_from") else candidates(pool, layout)
+    refill = pool_candidates(refill_pools, layout, "refill")
+    duplicates = None
+    check = DuplicateCheck.from_mapping(plain.get("duplicate_check"))
+    if check is not None:                # every success of every source and refill pool, not only the chosen ones
+        duplicates = check.run(pool, cands + refill, layout)
     # demonstrations whose first frame does not show their first scene, replaced by successes of further pools of the
     # same settings (decided on the frames as the pool stores them, so every observation gets the same demonstrations)
     rule = FirstFrameJump.from_mapping(plain.get("exclude_first_frame_jump"))
@@ -711,8 +798,7 @@ def build_dataset(cfg) -> dict:
         cameras = [str(c) for c in (plain["task"].get("cameras") or [])]
         if not cameras:
             raise DatasetError("exclude_first_frame_jump needs the task's cameras in the pool")
-        refill_pools = [pool.parent / str(name) for name in (plain.get("refill_from") or [])]
-        chosen, jump_manifest = replace_first_frame_jumps(chosen, refill_candidates(refill_pools, layout), rule,
+        chosen, jump_manifest = replace_first_frame_jumps(chosen, refill, rule,
                                                           lambda c: first_frame_differences(pool, c, cameras, layout))
         jump_manifest["refill_pools"] = [str(p) for p in refill_pools]
         print(f"[tmg] first-frame jumps: {len(jump_manifest['replaced'])} of {jump_manifest['checked']} demonstrations replaced "
@@ -724,6 +810,12 @@ def build_dataset(cfg) -> dict:
     summary = {"path": str(output), "pool": str(pool), "candidates": len(cands), **stats, **meta,
                "chosen": [{k: c[k] for k in ("pool", "chunk", "demo_key", "attempt", "n_steps") if k in c} for c in chosen],
                "pool_done": read_json(pool / POOL_DONE)}
+    if plain.get("select_from"):
+        summary["source_pools"] = {str(p): {"candidates": sum(1 for c in cands if c["pool"] == str(p)),
+                                            "chosen": sum(1 for c in chosen if c.get("pool") == str(p)),
+                                            "pool_done": read_json(p / POOL_DONE)} for p in sources}
+    if duplicates is not None:
+        summary["duplicates"] = duplicates
     if prepared is not None:
         summary["prepared"] = prepared
     if curated is not None:
@@ -802,6 +894,23 @@ def build_union_dataset(plain: dict, output: Path, observer_of=None) -> dict:
     print(f"[tmg] dataset {output}: {summary['demos']} demos, {summary['steps']} steps, images {summary['image_shape']} "
           f"from the union of {[(p['name'], p['demos']) for p in summary['union']]}", flush=True)
     return summary
+
+
+def source_pools(pool: Path, select_from) -> list[Path]:
+    """The pools a dataset selects from: ``pool`` alone, or the pools ``select_from`` names (generation names of pools next
+    to ``pool``), which must include ``pool`` itself, since the dataset is filed under its generation.
+
+    Raises:
+        DatasetError: ``select_from`` leaves out the dataset's own pool or names a pool twice.
+    """
+    if not select_from:
+        return [pool]
+    names = [str(name) for name in select_from]
+    if len(set(names)) != len(names):
+        raise DatasetError(f"select_from names a pool twice: {names}")
+    if pool.name not in names:
+        raise DatasetError(f"select_from {names} leaves out {pool.name}, the generation the dataset is filed under")
+    return [pool.parent / name for name in names]
 
 
 def count_demos(path: Path) -> int:

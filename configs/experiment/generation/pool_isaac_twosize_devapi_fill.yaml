@@ -1,0 +1,14 @@
+defaults:
+  - pool_isaac_twosize_devapi
+  - _self_
+# The missing successes of a `pool_isaac_twosize_devapi` pool whose chunks were closed early (`tmg close_chunks`): every
+# setting of that pool, in a folder of its own, with chunk seeds 32001... (the full pool has 30001-30004, its top-up 31001).
+# How many successes and how many chunk processes is the caller's, on the command line:
+#   generation.attempts=<missing successes> generation.chunk=<attempts per chunk process>
+# The dataset then draws from both pools: `select_from=[pool_isaac_twosize_devapi,pool_isaac_twosize_devapi_fill]`.
+# The make command must carry the OVERRIDES the full pool was made with (the dataset step refuses pools whose resolved
+# configs differ apart from their chunk plan).
+name: pool_isaac_twosize_devapi_fill
+attempts: null                    # required on the command line (null replaces the inherited 1000; ??? would not)
+chunk: null
+seed_offset: 32000

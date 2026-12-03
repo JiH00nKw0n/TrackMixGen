@@ -208,7 +208,7 @@ TRAIN_RUN = $(DOCKER_TRAIN)
 endif
 CONTAINER_RUN_HOSTNET = true
 
-.PHONY: help build sif sources generate verify-baseline fit-coefficients coefficients dataset rerender resets train validate evaluate eval serve-detached serve-stop serve-ready print-data-root check-scene check-pool show shell test test-local lint
+.PHONY: help build sif sources generate close-chunks verify-baseline fit-coefficients coefficients dataset rerender resets train validate evaluate eval serve-detached serve-stop serve-ready print-data-root check-scene check-pool show shell test test-local lint
 
 help:  ## this help
 	@awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' $(firstword $(MAKEFILE_LIST))
@@ -308,6 +308,9 @@ print-runtime-data-root:
 check-scene:  ## reset the (TASK, SCENE) environment many times and report placement problems (OVERRIDES: resets=...)
 	$(GPU_CHOICE_CHECK)
 	$(PREP) && $(CONTAINER_RUN) check_scene generator=$(GENERATOR) task=$(TASK) scene=$(SCENE) $(OVERRIDES)
+
+close-chunks:  ## close the unfinished chunks of a stopped pool (TASK, SCENE, SELECTION, METHOD, GENERATION, OVERRIDES as the pool was made, plus reason="..."): keep their intact demos, mark them finished, write DONE.json when every chunk has finished
+	$(PREP) && $(CONTAINER_RUN) close_chunks $(GEN_ARGS)
 
 check-pool:  ## read the finished pool (TASK, SCENE, METHOD, GENERATION) as `make dataset` would: records, record versions, camera frames (OVERRIDES: sample=... require_record_version=... reference_config=...)
 	$(PREP) && $(CONTAINER_RUN) check_pool $(GEN_ARGS) observation=$(OBSERVATION)
