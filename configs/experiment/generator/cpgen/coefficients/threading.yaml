@@ -7,9 +7,9 @@
 generator: cpgen
 task: threading
 rule: softmax
-basis: 'Fit (tmg fit_coefficients) on the randmix pools [''/data/pools/cpgen/threading/ours/ours/skillmix_randmix/pool_randmix_cw2'']
-  (2000 attempts) and the unmix pools [''/data/pools/cpgen/threading/ours/ours/none/pool_ctrl_cw2''] (2000 attempts); rows
-  of subtask k: the attempts that reached it, label = the attempt''s task success.'
+basis: 'Fit (tmg fit_coefficients) on the randmix pool and the unmix pool (2000 attempts each) generated on the Isaac server
+  on 2026-11-26 from the Threading sources with corrected constraint windows (calibration pools fitted to those sources);
+  rows of subtask k: the attempts that reached it, label = the attempt''s task success.'
 num_sources: 10
 features:
 - dx
