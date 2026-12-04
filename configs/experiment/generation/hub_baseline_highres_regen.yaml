@@ -1,17 +1,25 @@
 defaults:
-  - hub_baseline_highres
+  - hub_baseline
   - _self_
-# The 224x224 MimicGen official (baseline) datasets of the regenerated files, pinned per task to the commit of
-# Mayfull/Mimicgen-official-highresolution that added each one: Square regenerated on 2026-11-29, Stack Three on
-# 2026-12-02. They are the official datasets paired with method skillmix_nearest (generation hub_highres_nearest).
-# The regenerated files replaced files of the same name in that repository, so this generation has a name of its own:
-# a dataset already downloaded under hub_baseline_highres (perhaps the earlier file) is never taken for it. A task without
-# a pinned commit is refused by `tmg dataset` (`hub.revisions`). Use with GENERATOR=mimicgen SCENE=ours
-# SELECTION=official METHOD=none OBSERVATION=image_highres GENERATION=hub_baseline_highres_regen.
+# The 224x224 MimicGen official (baseline) datasets of the regenerated files, each pinned to the commit of
+# Mayfull/Mimicgen-official-highresolution that added it (`hub.revisions`, checked with the Hub's file history on
+# 2026-12-04): Square regenerated on 2026-11-29; Stack Three, Coffee, Threading and Three Piece Assembly on 2026-12-02,
+# where they replaced the files of hub_baseline_highres in place. They are the official datasets paired with method
+# skillmix_nearest (generation hub_highres_nearest). The generation has a name of its own, so a dataset downloaded under
+# hub_baseline_highres (the earlier file) is never taken for it. Hammer Cleanup and Mug Cleanup were never regenerated
+# and are refused here, as is any task without a pinned commit (`tmg dataset`). The settings are those of
+# hub_baseline_highres apart from the revisions: that file is not inherited, because its revisions would be merged in.
+# Use with GENERATOR=mimicgen SCENE=ours SELECTION=official METHOD=none OBSERVATION=image_highres
+# GENERATION=hub_baseline_highres_regen.
 name: hub_baseline_highres_regen
 rerender_of: null                      # fetched only; the files were rendered from the regenerated 84x84 files elsewhere
 hub:
+  repo_id: Mayfull/Mimicgen-official-highresolution
+  made_with: {generator: mimicgen, scene: ours, selection: official, method: none, observation: image_highres}
   revision: null
-  revisions:                           # task -> commit of the repository (tmg dataset downloads at that commit)
-    square: 1d89766b8b75efe15367a782ecef6eb7505967f9         # square: regenerated (2026-11-29), 224x224 EGL
-    stack_three: 5a06872607a9632f0b74e5960ecb09b937d22e51    # stack_three: re-render of the regenerated file (2026-12-02)
+  revisions:                           # task -> commit of the repository (lfs sha256 of the file, first 8 characters)
+    square: 1d89766b8b75efe15367a782ecef6eb7505967f9                  # 2026-11-29, c9471d44
+    stack_three: 5a06872607a9632f0b74e5960ecb09b937d22e51             # 2026-12-02 13:39 UTC, 7d3c9d4d
+    coffee: 16388191de943608ce6d69cbc2d1ec2b2ddcfa27                  # 2026-12-02 14:55 UTC, 44f80634
+    threading: b22a1f4f09182ad88bc00fdda4e262316eba6161               # 2026-12-02 16:10 UTC, 7dadacb5
+    three_piece_assembly: 80be4286b2f028a81cad39175e8098bd20340ced    # 2026-12-02 17:47 UTC, ef5f6bff

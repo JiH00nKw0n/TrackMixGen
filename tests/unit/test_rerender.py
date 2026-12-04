@@ -400,35 +400,59 @@ def test_the_skillmix_nearest_highres_datasets_are_fetched_under_the_nearest_sel
         ds.fetch_hub_dataset(low, tmp_path / "x.hdf5", download=lambda **kw: pytest.fail("downloaded"))
 
 
-@pytest.mark.parametrize("task,commit", [("square", "1d89766b8b75efe15367a782ecef6eb7505967f9"),
-                                         ("stack_three", "5a06872607a9632f0b74e5960ecb09b937d22e51")])
-def test_the_regenerated_official_highres_files_are_fetched_at_their_pinned_commits(tmp_path, monkeypatch, task, commit):
-    """hub_baseline_highres_regen: Mayfull/Mimicgen-official-highresolution at the commit that added each task's
-    regenerated file (Square 2026-11-29, Stack Three 2026-12-02), in a folder of its own."""
+# the commits of Mayfull/Mimicgen-official-highresolution per task (Hub file history, 2026-12-04): the first file of each
+# task, and the regenerated file that replaced five of them in place
+ORIGINAL = {"coffee": "cad864f63e8f4b44f1d7cda62a8ebb9e55041fb4", "stack_three": "8fe77b22377a7b305fe41021b9032bd9d837a5d1",
+            "threading": "85bc8ab81e5f2ffb174ecbc9e543aebda4c0f528",
+            "three_piece_assembly": "edd33bd923751da40504b6e1df9fbf56e421db70",
+            "square": "1d89766b8b75efe15367a782ecef6eb7505967f9", "hammer_cleanup": "3e159420f51da0f278326bf1799e81b689d5560d",
+            "mug_cleanup": "3bb653e6af9f5762d7a0ba039d04d11c2876eb1b"}
+REGENERATED = {"square": "1d89766b8b75efe15367a782ecef6eb7505967f9", "stack_three": "5a06872607a9632f0b74e5960ecb09b937d22e51",
+               "coffee": "16388191de943608ce6d69cbc2d1ec2b2ddcfa27", "threading": "b22a1f4f09182ad88bc00fdda4e262316eba6161",
+               "three_piece_assembly": "80be4286b2f028a81cad39175e8098bd20340ced"}
+
+
+@pytest.mark.parametrize("generation,pins", [("hub_baseline_highres", ORIGINAL), ("hub_baseline_highres_regen", REGENERATED)])
+def test_the_official_highres_files_are_fetched_at_their_pinned_commits(tmp_path, monkeypatch, generation, pins):
+    """hub_baseline_highres fetches the first file of every task (the runs before the regeneration stay reproducible),
+    hub_baseline_highres_regen the regenerated file of each regenerated task, in a folder of its own; the same task
+    resolves to different commits where its file was replaced."""
     from tmg.data import dataset as ds
 
     monkeypatch.setenv("TMG_DATA_ROOT", str(tmp_path))
-    base = ["scene=ours", "selection=official", "method=none", "observation=image_highres", "generation=hub_baseline_highres_regen"]
-    plain = resolved(compose("dataset", [f"task={task}", *base]))
-    assert plain["output"].endswith(
-        f"/datasets/mimicgen/{task}/ours/official/none/hub_baseline_highres_regen/image_highres/n1000_seed0.hdf5")
-    published, calls = _published(tmp_path), []
-    summary = ds.fetch_hub_dataset(plain, Path(plain["output"]), download=lambda **kw: calls.append(kw) or str(published))
-    assert calls == [{"repo_id": "Mayfull/Mimicgen-official-highresolution", "filename": f"{task}.hdf5",
-                      "repo_type": "dataset", "revision": commit}]
-    assert summary["hub"]["revision"] == commit
+    published = _published(tmp_path)
+    for task, commit in pins.items():
+        base = ["scene=ours", "selection=official", "method=none", "observation=image_highres", f"generation={generation}"]
+        plain = resolved(compose("dataset", [f"task={task}", *base]))
+        assert dict(plain["generation"]["hub"]["revisions"]) == pins
+        assert plain["output"].endswith(f"/datasets/mimicgen/{task}/ours/official/none/{generation}/image_highres/n1000_seed0.hdf5")
+        calls = []
+        summary = ds.fetch_hub_dataset(plain, tmp_path / task / "out.hdf5", download=lambda **kw: calls.append(kw) or str(published))
+        assert calls == [{"repo_id": "Mayfull/Mimicgen-official-highresolution", "filename": f"{task}.hdf5",
+                          "repo_type": "dataset", "revision": commit}]
+        assert summary["hub"]["revision"] == commit
     # a revision on the command line as well is ambiguous and refused
-    both = resolved(compose("dataset", [f"task={task}", *base, "generation.hub.revision=main"]))
+    both = resolved(compose("dataset", ["task=square", "scene=ours", "selection=official", "method=none",
+                                        "observation=image_highres", f"generation={generation}", "generation.hub.revision=main"]))
     with pytest.raises(ds.DatasetError, match="both set"):
         ds.fetch_hub_dataset(both, tmp_path / "x.hdf5", download=lambda **kw: pytest.fail("downloaded"))
 
 
-def test_a_task_without_a_pinned_regenerated_file_is_refused(tmp_path, monkeypatch):
+def test_the_replaced_tasks_differ_between_the_two_generations():
+    assert {t for t in REGENERATED if REGENERATED[t] != ORIGINAL[t]} == {"stack_three", "coffee", "threading", "three_piece_assembly"}
+    assert set(ORIGINAL) - set(REGENERATED) == {"hammer_cleanup", "mug_cleanup"}            # never regenerated
+
+
+@pytest.mark.parametrize("generation,task", [("hub_baseline_highres_regen", "hammer_cleanup"),
+                                             ("hub_baseline_highres_regen", "mug_cleanup"),
+                                             ("hub_baseline_highres", "pick_place")])
+def test_a_task_without_a_pinned_commit_is_refused(tmp_path, monkeypatch, generation, task):
     from tmg.data import dataset as ds
 
     monkeypatch.setenv("TMG_DATA_ROOT", str(tmp_path))
-    plain = resolved(compose("dataset", ["task=coffee", "scene=ours", "selection=official", "method=none",
-                                         "observation=image_highres", "generation=hub_baseline_highres_regen"]))
-    with pytest.raises(ds.DatasetError, match="pins no commit for task 'coffee'"):
+    plain = resolved(compose("dataset", ["task=square", "scene=ours", "selection=official", "method=none",
+                                         "observation=image_highres", f"generation={generation}"]))
+    plain["task"]["name"] = task                    # a task the generator may not have: the pin table alone decides
+    with pytest.raises(ds.DatasetError, match=f"pins no commit for task '{task}'"):
         ds.fetch_hub_dataset(plain, tmp_path / "x.hdf5", download=lambda **kw: pytest.fail("downloaded"))
-    assert ds.hub_revision({"repo_id": "r", "revision": "abc"}, "coffee") == "abc"      # a repository without revisions
+    assert ds.hub_revision({"repo_id": "r", "revision": "abc"}, task) == "abc"            # a repository without revisions

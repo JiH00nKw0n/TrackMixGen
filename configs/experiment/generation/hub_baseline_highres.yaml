@@ -8,8 +8,22 @@ defaults:
 # .../hub_baseline_highres/image_highres/. Evaluate with EGL, the renderer of these images.
 # `make rerender` with these values writes the file into that dataset path from the local `rerender_of` dataset (the
 # machine that makes and uploads it); `make dataset` fetches the published copy where the file is missing.
+# Pinned per task (`hub.revisions`, checked with the Hub's file history on 2026-12-04): five files of the repository were
+# later REPLACED in place by regenerated ones (generation hub_baseline_highres_regen), so this generation fetches the
+# first file of each task, the one the runs made before 2026-12-02 trained on (π0.5 seeds 202601 and 202602). Square,
+# Hammer Cleanup and Mug Cleanup were uploaded once (Square already as the file regenerated on 2026-11-29).
+# `tmg dataset` refuses a task without a pinned commit.
 name: hub_baseline_highres
 rerender_of: {generation: hub_baseline, observation: image}   # the dataset whose states these images were rendered from
 hub:
   repo_id: Mayfull/Mimicgen-official-highresolution
   made_with: {generator: mimicgen, scene: ours, selection: official, method: none, observation: image_highres}
+  revision: null
+  revisions:                           # task -> commit of the repository (lfs sha256 of the file, first 8 characters)
+    coffee: cad864f63e8f4b44f1d7cda62a8ebb9e55041fb4                  # 2026-11-28, cbe37a4e (replaced 2026-12-02)
+    stack_three: 8fe77b22377a7b305fe41021b9032bd9d837a5d1             # 2026-11-28, 9819b42a (replaced 2026-12-02)
+    threading: 85bc8ab81e5f2ffb174ecbc9e543aebda4c0f528               # 2026-11-28, c5bf9b96 (replaced 2026-12-02)
+    three_piece_assembly: edd33bd923751da40504b6e1df9fbf56e421db70    # 2026-11-28, 8e902ae6 (replaced 2026-12-02)
+    square: 1d89766b8b75efe15367a782ecef6eb7505967f9                  # 2026-11-29, c9471d44 (the only version)
+    hammer_cleanup: 3e159420f51da0f278326bf1799e81b689d5560d          # 2026-11-29, 9414e5bc (the only version)
+    mug_cleanup: 3bb653e6af9f5762d7a0ba039d04d11c2876eb1b             # 2026-11-29, 31181590 (the only version)
