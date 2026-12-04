@@ -160,9 +160,12 @@ def test_cpgen_randmix_decisions_are_unchanged():
 
 
 @pytest.mark.parametrize("single_source", ["best", "sample"])
-def test_cpgen_softmax_decisions_with_the_committed_threading_rule_are_unchanged(single_source):
-    num_sources = yaml.safe_load((Path(__file__).parents[2] / "configs/experiment/generator/cpgen/coefficients/threading.yaml").read_text())["num_sources"]
-    check(f"cpgen_softmax_{single_source}", cpgen_decisions(softmax("cpgen/threading", single_source), int(num_sources), 30004))
+def test_cpgen_softmax_decisions_with_the_pinned_threading_rule_are_unchanged(single_source):
+    # the Threading rule the pins were written with (fixtures/cpgen_threading_rule_of_the_pins.yaml, the committed rule
+    # until 2026-12-04), so a refit of the committed rule file does not change what this pins: the mixer's behaviour
+    rule = Path(__file__).parent / "fixtures" / "cpgen_threading_rule_of_the_pins.yaml"
+    num_sources = yaml.safe_load(rule.read_text())["num_sources"]
+    check(f"cpgen_softmax_{single_source}", cpgen_decisions(softmax(str(rule), single_source), int(num_sources), 30004))
 
 
 # the fit ---------------------------------------------------------------------------------------------------------------

@@ -10,9 +10,9 @@
 generator: cpgen
 task: threading
 rule: softmax
-basis: 'Fit (tmg fit_coefficients) on the randmix pools [''/data/pools/cpgen/threading/ours/ours/skillmix_randmix/pool_randmix_wt'']
-  (2000 attempts) and the unmix pools [''/data/scratch_calib/ctrl_records/threading''] (2000 attempts); rows of subtask k:
-  the attempts that reached it, label = the attempt''s task success.'
+basis: 'Fit (tmg fit_coefficients) on the randmix pools [''/data/pools/cpgen/threading/ours/ours/skillmix_randmix/pool_randmix_cw2'']
+  (2000 attempts) and the unmix pools [''/data/pools/cpgen/threading/ours/ours/none/pool_ctrl_cw2''] (2000 attempts); rows
+  of subtask k: the attempts that reached it, label = the attempt''s task success.'
 num_sources: 10
 features:
 - dx
@@ -29,64 +29,64 @@ units:
 subtasks:
   0:
     a:
-    - 0.20590111853887932
-    - 0.1596715620634476
-    - 0.024307425382505365
-    - 0.18430715854469615
-    - -0.017658393654292778
-    - 0.044225776405241855
-    - 0.015433163741532937
-    - -0.1605866596336093
-    - -0.5720286849986996
-    - 0.08537507191192704
+    - 0.3526689532854469
+    - 0.5794038642156902
+    - 0.4136815193266977
+    - 0.5122798321832991
+    - -1.2362336479163527
+    - 0.26247816311929795
+    - -0.10631751209331965
+    - 0.16054895526502877
+    - -0.26539020919499745
+    - -1.4388891729960436
     g:
-      dx: -0.5242030820661472
-      dy: 1.9873763517562144
-      rotation: -0.044757948212880136
+      dx: 0.7534659976121881
+      dy: -4.023881221761248
+      rotation: 0.06813619723889051
       inhand_position: 0.0
       inhand_rotation: 0.0
     d: 1000.0
-    c0: -0.33693687257722216
+    c0: -2.55928724097961
     penalty: 10.0
     rows:
       randmix: 2000
-      unmix: 1859
-    successes: 1117
+      unmix: 1694
+    successes: 199
     cv_log_loss_gain_percent:
-      all_rows: 7.5
-      randmix_rows: 8.9
+      all_rows: 6.0
+      randmix_rows: 14.5
   1:
     a:
-    - 1.3595418835841897
-    - 5.027933896446494
-    - -33.826554433294476
-    - 4.305526662281856
-    - 5.565787381969865
-    - 5.057777364073142
-    - 4.653092425116589
-    - 3.875944551830897
-    - 4.706598773132242
-    - 3.555298477865465
+    - 5.433494017856083
+    - -12.53286340931321
+    - -23.68685334945322
+    - 5.814540195779429
+    - 6.296216648305917
+    - 7.921113855095324
+    - -3.225048946145294
+    - 3.9799014708550433
+    - 4.800512002244282
+    - 1.993687503073866
     g:
-      dx: -5.334609273943619
-      dy: 4.871362328739758
-      rotation: -0.4526822752880843
-      inhand_position: -16.156168533357853
-      inhand_rotation: 0.599224062602402
+      dx: -3.086302970294971
+      dy: 3.271656368513177
+      rotation: -0.05643822548952738
+      inhand_position: 38.699389197424345
+      inhand_rotation: -1.3349355437337591
     d: 1000.0
-    c0: -3.6618506356242495
+    c0: -7.374666304566423
     penalty: 0.1
     rows:
-      randmix: 1976
-      unmix: 1842
-    successes: 1117
+      randmix: 1837
+      unmix: 1338
+    successes: 199
     cv_log_loss_gain_percent:
-      all_rows: 34.5
-      randmix_rows: 42.9
+      all_rows: 38.3
+      randmix_rows: 52.3
 derived:
   condition: uniform
   from: experiment/generator/cpgen/coefficients/threading.yaml
-  from_sha256: 48fef977f25ffd47a8b13d746c965f5fdc75b5f49f2ca4d2cd4fa6c303fc25a3
+  from_sha256: bc4903b48fef465304af909ef0bda43f3b42e4ddd1eb0882fdb870996b32ddda
   transforms:
   - type: set_d
     subtasks: all
