@@ -12,6 +12,10 @@ export TMG_HOME="${TMG_HOME:?set TMG_HOME to the work folder of this server, ops
 B="$TMG_HOME"; N=$B/TrackMixGen_rerender_86ac635; D=$B/tmg_data/datasets/mimicgen; ST=$B/tmg_data/hub_stage/nearest_hr
 LOG=$ST/status.txt; GPU=6; WORKERS=${WORKERS:-12}; REPO=Mayfull/Mimicgen-skillmix_nearest-highresolution
 mkdir -p $ST; say() { echo "$(date -Is) $*" >> $LOG; }
+# the secret scanner of the TrackMixGen checkout this script runs from (ops/common/secret_scan.py, ops/README.md)
+OPS_COMMON="$(cd "$(dirname "$0")/../../common" 2>/dev/null && pwd)"
+[ -f "$OPS_COMMON/secret_scan.py" ] || { echo "secret scanner not found next to this script (ops/common/secret_scan.py); run it from a TrackMixGen checkout" >&2; exit 1; }
+export OPS_COMMON
 say "start pid $$ (GPU $GPU, workers $WORKERS, code $(cd $N && git rev-parse --short HEAD))"
 declare -A SIZE=([square]=2139272150 [stack_three]=3962939778)
 for t in square stack_three; do
@@ -29,7 +33,7 @@ for t in square stack_three; do
   HF_HOME=$ST/hf_home HF_HUB_DISABLE_IMPLICIT_TOKEN=1 HF_TOKEN_PATH=$ST/no_token HF_XET_CHUNK_CACHE_SIZE_BYTES=0 HF_HUB_DISABLE_PROGRESS_BARS=1 \
   $B/envs/train/bin/python -I - $REPO $t $out $sha <<'PY' >> $ST/upload_$t.log 2>&1 || { say "$t: UPLOAD FAILED or not verified (upload_$t.log); not retried"; exit 1; }
 import os, sys
-sys.path.insert(0, os.path.join(os.environ["TMG_HOME"], "setup"))
+sys.path.insert(0, os.environ["OPS_COMMON"])
 from secret_scan import scan
 from huggingface_hub import HfApi
 repo, task, path, sha = sys.argv[1:5]

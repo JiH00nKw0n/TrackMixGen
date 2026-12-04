@@ -15,14 +15,18 @@ second commit adds UPLOAD_COMPLETE.json to the path (the sign for a reader that 
 an error ends the command with exit 1. Login (user 2026-12-02): the Mayfull token, read from $B/.env by path inside this
 process and never printed; the default login file of this account belongs to another person and is not used.
 Targets (user 2026-12-03, private storage nearly full): hub_targets.json next to this file maps a requested repository to the
-one actually written, with its visibility; a public target is written only after setup/secret_scan.py finds no secret in
+one actually written, with its visibility; a public target is written only after ops/common/secret_scan.py finds no secret in
 any file of the upload (otherwise nothing is uploaded, exit 1). HUB_UPLOADED.json records the repository written."""
 import hashlib, json, os, sys, time
 from pathlib import Path
 
 from huggingface_hub import HfApi
 
-sys.path.insert(0, os.path.join(os.environ["TMG_HOME"], "setup"))
+# the secret scanner of the TrackMixGen checkout this script runs from (ops/common/secret_scan.py, ops/README.md)
+SCANNER = Path(__file__).resolve().parents[2] / "common" / "secret_scan.py"
+if not SCANNER.is_file():
+    sys.exit(f"secret scanner not found: {SCANNER}; run this script from its place in a TrackMixGen checkout (ops/README.md)")
+sys.path.insert(0, str(SCANNER.parent))
 from secret_scan import scan  # noqa: E402
 
 ENV_FILE = os.path.join(os.environ["TMG_HOME"], ".env")

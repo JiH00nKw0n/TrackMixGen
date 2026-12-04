@@ -20,6 +20,13 @@ Variables. No script holds a server path or a user name. Set them in the environ
 - `LW_API_ENDPOINT` (Isaac `dev_lane.sh` only): LightWheel's dev endpoint.
 - The user name of the process checks is `$(id -un)`.
 
+Running from a checkout. A script runs from its place in a TrackMixGen checkout on the server (for example
+`$TMG_HOME/TrackMixGen/ops/kakao/softdex_1202/hub.py`), not from a loose copy: the uploaders import the secret scanner
+of that same checkout by their own location (`../../common/secret_scan.py`: `softdex_1202/hub.py`,
+`hf_ckpt_upload/hf_ckpt_mover.py`, `hub_stage/nearest_rerender.sh`) and stop with a message when it is not there, so
+an upload never runs without the scan. Files a script keeps next to itself (`softdex_1202/hub_targets.json`) are
+placed there on the server; they are not in the repository.
+
 Tokens. The Hugging Face token is read from `$TMG_HOME/.env` inside the Python process (or by `huggingface_hub` from
 `HF_TOKEN_PATH`) and never printed. `common/secret_scan.py` checks every file before an upload to a public repository, and
 `tests/unit/test_ops.py` runs it over this folder.

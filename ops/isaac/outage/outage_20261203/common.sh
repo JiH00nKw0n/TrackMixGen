@@ -1,5 +1,6 @@
 export TMG_HOME="${TMG_HOME:?set TMG_HOME to the work folder of this server, ops/README.md}"
 # Isaac outage 2026-12-03 (server move ~13:00 KST = 04:00 UTC). Shared paths. Sourced by the other scripts.
+ME=$(id -un)                 # our processes are the ones of this user (the status grep below)
 W="$TMG_HOME"; H=$W/rebuild_1130; D=$W/tmg_data; U=$H/hf_upload; O=$H/outage_20261203
 SUP=$H/steps/superseded; mkdir -p $O $SUP
 log() { echo "$(date -Is) outage: $*" >> $H/status.txt; echo "$(date -Is) $*" >> $O/outage.log; }

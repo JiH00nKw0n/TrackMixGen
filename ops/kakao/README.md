@@ -8,7 +8,7 @@
 | `pi05_softdex/pi05sd_lane.sh` | A lane of the π0.5 Soft/Dex queue (trained here, evaluated on Isaac), with the same claim rule. |
 | `pi05_softdex/pi05sd_upload.sh` | Uploads each finished π0.5 Soft/Dex run once (`softdex_1202/hub.py`), every 15 minutes. |
 | `pi05_softdex/pi05sd_verify_delete.py` | After an upload: checks every file against the Hub, then removes the local checkpoints and logs the deletion. |
-| `hf_ckpt_upload/hf_ckpt_mover.py` | Moves finished π0.5 MimicGen checkpoints to the private checkpoint repository, verifies them file by file, then frees the disk. |
+| `hf_ckpt_upload/hf_ckpt_mover.py` | Moves finished π0.5 checkpoints (MimicGen, CP-Gen under `cpgen/`) to the checkpoint repository, verifies them file by file, then frees the disk. Path `<task>/<kind>/seed<seed>`, the kind from `KINDS` per (generator, selection, method, generation): `baseline` (hub_baseline_highres; CP-Gen hub_rerender_baseline), `official_regen` (hub_baseline_highres_regen), `skillmix` (hub_highres; CP-Gen hub_rerender), `skillmix_nearest` (hub_highres_nearest; CP-Gen skillmix_nearest on hub_rerender); anything else `<selection>-<method>-<generation>`. |
 | `softdex_1202/queue.sh <policy> <gpu> <checkout> <jobs file>` | Trains the Soft/Dex policies of one policy class on one GPU and hands each run to the Hub; queues on two nodes share `state/`. |
 | `softdex_1202/hub.py` | Hub transfers of the Soft/Dex work (upload, listed, fetch); a public target is written only after the secret scan. |
 | `softdex_1202/softdex_prune.py` | Removes the training-state files of finished Soft/Dex runs, every 10 minutes, one log line per deletion. |

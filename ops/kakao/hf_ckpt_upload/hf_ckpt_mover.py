@@ -13,18 +13,42 @@ A failed run gets a .failed marker and is never tried again. The HF token is rea
   python hf_ckpt_mover.py             # pass every 15 minutes
 """
 import argparse, datetime, glob, hashlib, json, logging, os, shutil, subprocess, sys, time
-sys.path.insert(0, os.path.join(os.environ["TMG_HOME"], "setup"))
+from pathlib import Path
+
+# the secret scanner of the TrackMixGen checkout this script runs from (ops/common/secret_scan.py, ops/README.md)
+SCANNER = Path(__file__).resolve().parents[2] / "common" / "secret_scan.py"
+if not SCANNER.is_file():
+    sys.exit(f"secret scanner not found: {SCANNER}; run this script from its place in a TrackMixGen checkout (ops/README.md)")
+sys.path.insert(0, str(SCANNER.parent))
 from secret_scan import scan  # noqa: E402
 
 B = os.environ["TMG_HOME"]
 RUNS_ROOT = f"{B}/tmg_data/runs"
-# 2026-12-03 (CP-Gen, merged from hf_ckpt_mover_v2.py): generator -> (repo path prefix, generation of the standard baseline
-# and skillmix runs: configs/experiment/generator/<g>.yaml hub_highres_baseline / hub_highres_ours). MimicGen keeps its paths
-# <task>/<kind>/seed<seed>; CP-Gen goes under cpgen/ and its state keys under cpgen__.
-GENERATORS = {"mimicgen": ("", {"baseline": "hub_baseline_highres", "skillmix": "hub_highres"}),
-              "cpgen": ("cpgen/", {"baseline": "hub_rerender_baseline", "skillmix": "hub_rerender"})}
+# Repository paths: <prefix><task>/<kind>/seed<seed> (state keys <prefix with / as __><task>__<kind>__seed<seed>__<step>).
+# MimicGen has no prefix, CP-Gen goes under cpgen/. The kind of a run is the named kind of its (selection, method,
+# generation) in KINDS, one name per dataset, so runs on different data never share a path: the official files of the
+# first upload (baseline) and their regenerated replacements (official_regen, pinned per task in the generation configs),
+# SkillMix (skillmix) and SkillMix with nearest candidates (skillmix_nearest). Any other combination gets
+# <selection>-<method>-<generation> (hyphens, so it never equals a named kind).
+GENERATORS = {"mimicgen": "", "cpgen": "cpgen/"}
+KINDS = {
+    ("mimicgen", "official", "none", "hub_baseline_highres"): "baseline",
+    ("mimicgen", "official", "none", "hub_baseline_highres_regen"): "official_regen",
+    ("mimicgen", "ours", "skillmix", "hub_highres"): "skillmix",
+    ("mimicgen", "nearest", "skillmix_nearest", "hub_highres_nearest"): "skillmix_nearest",
+    ("cpgen", "official", "none", "hub_rerender_baseline"): "baseline",
+    ("cpgen", "ours", "skillmix", "hub_rerender"): "skillmix",
+    ("cpgen", "ours", "skillmix_nearest", "hub_rerender"): "skillmix_nearest",
+}
+
+
+def kind_of(generator, selection, method, generation):
+    """The path kind of a run (KINDS, else <selection>-<method>-<generation>)."""
+    return KINDS.get((generator, selection, method, generation), f"{selection}-{method}-{generation}")
+
+
 REPO = "Mayfull/pi05-mimicgen-ckpts-public"  # 2026-12-03 (user): private storage nearly full; new uploads go to this PUBLIC
-                                             # repo after setup/secret_scan.py finds no secret (earlier uploads stay private)
+                                             # repo after ops/common/secret_scan.py finds no secret (earlier uploads stay private)
 LOGDIR = f"{B}/logs/hf_ckpt_upload"
 STATE = f"{LOGDIR}/state"
 DELETIONS = f"{B}/logs/DELETIONS_20261202_vla_ckpts_to_hf.log"
@@ -34,7 +58,6 @@ UNREACHABLE_OK = {2}  # 2026-12-02: ssh to node 2 from node 1 fails (rc 255); al
 HF_HOME = f"{LOGDIR}/hf_home"  # small HF/xet metadata dir; xet chunk cache disabled; nothing is staged or copied
 SETTLE_S = 1800
 MIN_TEST_SCENES = 300
-KINDS = {("official", "none"): "baseline", ("ours", "skillmix"): "skillmix"}
 META_FILES = ["train_result.json", "provenance.json"]  # plus resolved_config*
 
 log = logging.getLogger("hfmove")
@@ -48,12 +71,8 @@ def run_info(run):
     # RUNS_ROOT/<generator>/<task>/ours/<selection>/<method>/<generation>/image_highres/pi05/seed<seed>
     rel = os.path.relpath(run, RUNS_ROOT).split(os.sep)
     generator, task, _scene, sel, meth, gen, _obs, _pol, seeddir = rel
-    prefix, standard = GENERATORS[generator]
-    kind = KINDS.get((sel, meth), f"{sel}-{meth}")
-    if standard.get(kind) != gen:
-        kind = f"{kind}-{gen}"
-    return dict(generator=generator, prefix=prefix, task=task, selection=sel, method=meth, generation=gen,
-                seed=seeddir[len("seed"):], kind=kind)
+    return dict(generator=generator, prefix=GENERATORS[generator], kind=kind_of(generator, sel, meth, gen), task=task,
+                selection=sel, method=meth, generation=gen, seed=seeddir[len("seed"):])
 
 
 def test_scenes(summary):
