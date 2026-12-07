@@ -150,6 +150,8 @@ def test_joint_position_contact_and_after_checks(monkeypatch):
         record.step()
     # closed at step 0 does not count (before drawer_open); moving at step 4 does not count; at rest at step 5
     assert record.first_on() == {"drawer_open": 1, "touch": 2, "in_drawer": 3, "drawer_closed": 5}
+    env.sim = FakeSim()                                           # a scene restored with its model: a new simulation
+    data = env.sim.data
     record.begin()                                                # a new episode forgets that the drawer was opened
     data.qpos[0], data.qvel[0], data.contacts = 0.0, 0.0, [(3, 0)]   # the finger touches the drawer, not the mug
     record.step()

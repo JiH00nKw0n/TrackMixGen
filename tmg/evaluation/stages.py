@@ -70,29 +70,32 @@ class ObjectLifted:
 
 class JointPosition:
     """``name`` is on while the position of ``joint`` is at most ``at_most`` (or at least ``at_least``), and, with
-    ``max_speed``, the joint's speed is below it."""
+    ``max_speed``, the joint's speed is below it. The simulation is the environment's current one: restoring a scene
+    with its model (``reset_to`` with ``model``, CP-Gen) builds a new one, so the joint's addresses are looked up again at
+    every episode start."""
 
     def __init__(self, interface, *, name: str, joint: str, at_most: float | None = None, at_least: float | None = None,
                  max_speed: float | None = None):
         if (at_most is None) == (at_least is None):
             raise ValueError(f"stage check {name!r}: give exactly one of at_most and at_least")
-        model = interface.env.sim.model
-        try:
-            model.joint_name2id(joint)
-        except Exception as exc:  # the binding raises its own error type for an unknown name
-            raise ValueError(f"stage check {name!r}: {joint!r} is not a joint of the simulation") from exc
-        self.sim, self.name = interface.env.sim, str(name)
-        self.qpos, self.qvel = model.get_joint_qpos_addr(joint), model.get_joint_qvel_addr(joint)
+        self.interface, self.name, self.joint = interface, str(name), str(joint)
         self.at_most, self.at_least, self.max_speed = at_most, at_least, max_speed
+        self.begin()                                                 # checks the joint name now
 
     def begin(self) -> None:
-        """Nothing to remember at the episode start."""
+        model = self.interface.env.sim.model
+        try:
+            model.joint_name2id(self.joint)
+        except Exception as exc:  # the binding raises its own error type for an unknown name
+            raise ValueError(f"stage check {self.name!r}: {self.joint!r} is not a joint of the simulation") from exc
+        self.qpos, self.qvel = model.get_joint_qpos_addr(self.joint), model.get_joint_qvel_addr(self.joint)
 
     def read(self) -> dict:
-        q = float(self.sim.data.qpos[self.qpos])
+        data = self.interface.env.sim.data
+        q = float(data.qpos[self.qpos])
         on = q <= self.at_most if self.at_most is not None else q >= self.at_least
         if self.max_speed is not None:
-            on = on and abs(float(self.sim.data.qvel[self.qvel])) < self.max_speed
+            on = on and abs(float(data.qvel[self.qvel])) < self.max_speed
         return {self.name: bool(on)}
 
 
@@ -120,20 +123,21 @@ def _geom_ids(model, name: str, side: Mapping) -> frozenset:
 
 
 class Contact:
-    """``name`` is on while a geom of side ``a`` touches a geom of side ``b`` (``_geom_ids``)."""
+    """``name`` is on while a geom of side ``a`` touches a geom of side ``b`` (``_geom_ids``), in the environment's
+    current simulation (the geom ids are looked up again at every episode start, as in ``JointPosition``)."""
 
     def __init__(self, interface, *, name: str, a: Mapping, b: Mapping):
-        model = interface.env.sim.model
-        self.sim, self.name = interface.env.sim, str(name)
-        self.a, self.b = _geom_ids(model, name, a), _geom_ids(model, name, b)
-        if not self.a or not self.b:
-            raise ValueError(f"stage check {name!r}: a side has no geoms ({a}, {b})")
+        self.interface, self.name, self.sides = interface, str(name), (dict(a), dict(b))
+        self.begin()                                                 # checks the names now
 
     def begin(self) -> None:
-        """Nothing to remember at the episode start."""
+        model = self.interface.env.sim.model
+        self.a, self.b = (_geom_ids(model, self.name, side) for side in self.sides)
+        if not self.a or not self.b:
+            raise ValueError(f"stage check {self.name!r}: a side has no geoms {self.sides}")
 
     def read(self) -> dict:
-        data = self.sim.data
+        data = self.interface.env.sim.data
         for i in range(int(data.ncon)):
             g1, g2 = int(data.contact[i].geom1), int(data.contact[i].geom2)
             if (g1 in self.a and g2 in self.b) or (g1 in self.b and g2 in self.a):
