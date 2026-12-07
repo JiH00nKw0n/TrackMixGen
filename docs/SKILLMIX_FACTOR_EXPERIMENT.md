@@ -114,10 +114,10 @@ CLUSTER=a100 GPU=6 GENERATOR=mimicgen TASKS="threading coffee three_piece_assemb
   기록하는 것과 같은 호출)를 읽는다.
 - CP-Gen: 종료 신호가 없으므로 `configs/experiment/generator/cpgen/stages/<과제>.yaml`의 `stage_checks`에 적힌 검사를 쓴다.
   `object_lifted`는 물체가 에피소드 시작 높이보다 `height`(m) 넘게 올라가 있으면 켜진다. 물체 이름과 높이는 그 파일에 있다.
-  `joint_position`은 관절 위치가 `at_most` 이하(또는 `at_least` 이상)이고, `max_speed`가 있으면 관절 속도도 그보다 느릴 때 켜진다.
+  `joint_position`은 관절 위치가 `below` 미만(또는 `at_most` 이하, `at_least` 이상, `above` 초과)이고, `max_speed`가 있으면 관절 속도도 그보다 느릴 때 켜진다.
   `contact`는 `a`와 `b`(각각 `{geom: 이름}` 또는 `{body: 이름}`, body는 그 아래 body의 geom까지)가 닿아 있으면 켜진다. 어느 검사든
-  `after: <신호>`를 적으면 그 신호가 한 번 켜진 뒤부터만 켜진다(처음에 닫혀 있던 서랍을 연 뒤 다시 닫는 경우). Mug Cleanup의 검사는
-  CP-Gen의 하위작업 검사(`demo_aug/utils/constraint_segmentation.py`)를 따른다.
+  `after: <신호>`를 적으면 그 신호가 한 번 켜진 뒤부터만 켜진다(처음에 닫혀 있던 서랍을 연 뒤 다시 닫는 경우). Mug Cleanup의 서랍 검사는
+  과제의 MimicGen 정의(열림 -0.10 미만, 닫힘 -0.01 초과)를, 머그 검사는 CP-Gen의 하위작업 검사(`demo_aug/utils/constraint_segmentation.py`)를 따른다.
 
 예전 `episodes.jsonl`에는 `term_first`가 없다. 그런 줄은 도달 비율 계산에서 빠지고 나머지 요약은 전과 같다. `stage_checks`와
 `subtask_kinds`를 과제 설정이 아니라 `stages/` 파일에 둔 까닭은 과제 설정 전체가 끝난 청크의 식별값에 들어가기 때문이다. 과제 설정에 키를

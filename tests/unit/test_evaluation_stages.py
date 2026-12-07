@@ -156,7 +156,17 @@ def test_joint_position_contact_and_after_checks(monkeypatch):
     data.qpos[0], data.qvel[0], data.contacts = 0.0, 0.0, [(3, 0)]   # the finger touches the drawer, not the mug
     record.step()
     assert record.first_on() == {"drawer_open": -1, "touch": -1, "in_drawer": -1, "drawer_closed": -1}
-    bad = [({"type": "joint_position", "name": "x", "joint": "slide"}, "exactly one of at_most and at_least"),
+    strict = stages.build_stage_record({"env_prefix": "MugCleanup"}, env, [
+        {"type": "joint_position", "name": "lt", "joint": "slide", "below": -0.10},
+        {"type": "joint_position", "name": "le", "joint": "slide", "at_most": -0.10},
+        {"type": "joint_position", "name": "gt", "joint": "slide", "above": -0.01}])
+    strict.begin()
+    for q in (-0.10, -0.01, -0.11):
+        data.qpos[0] = q
+        strict.step()
+    assert strict.first_on() == {"lt": 2, "le": 0, "gt": -1}      # -0.10 is at most -0.10 but not below; -0.01 is not above
+    bad = [({"type": "joint_position", "name": "x", "joint": "slide"}, "exactly one of"),
+           ({"type": "joint_position", "name": "x", "joint": "slide", "below": 0, "above": 0}, "exactly one of"),
            ({"type": "joint_position", "name": "x", "joint": "hinge", "at_most": 0}, "not a joint"),
            ({"type": "contact", "name": "x", "a": {"geom": "lid"}, "b": {"body": "mug_main"}}, "not a geom"),
            ({"type": "contact", "name": "x", "a": {"body": "lid"}, "b": {"body": "mug_main"}}, "not a body"),

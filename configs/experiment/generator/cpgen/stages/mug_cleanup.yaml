@@ -4,22 +4,28 @@
 # per constraint (in the order of the task's constraints.json) before deriving a condition that chooses subtasks by kind.
 # stage_checks: the stage signals tmg eval records per episode (tmg/evaluation/stages.py; CP-Gen has no termination
 # signals), in the order of the task: open the drawer, grasp and lift the mug, put it in the drawer, close the drawer.
-# They follow the subtask checks of CP-Gen's MugCleanup (demo_aug/utils/constraint_segmentation.py):
-# - drawer_open: is_open_drawer_end, the drawer joint at -0.13 or further out;
+# The drawer signals are the task's own MimicGen definitions; the mug signals follow the subtask checks of CP-Gen's
+# MugCleanup (demo_aug/utils/constraint_segmentation.py):
+# - drawer_open: the drawer joint below -0.10, the joint term of MimicGen's MG_MugCleanup "open" signal (without its
+#   end-effector distance term). CP-Gen's is_open_drawer_end (-0.13 or further) was not reached by 10 of the first 30
+#   successful official demos replayed on 2026-12-08 (most open: -0.175 .. -0.097, median -0.147); it is kept as
+#   drawer_open_cpgen, a second signal, so an episode that opened past -0.10 but never to -0.13 can be counted;
 # - gripper_mug_contact: is_pick_up_mug_start, a gripper geom touches the mug;
 # - object_lifted: is_pick_up_mug_end (CP-Gen: the mug 4 cm above an assumed table height of 0.82 m; here 4 cm above the
 #   mug's own height at the episode start, 0.04 being also the lift threshold of robosuite's Lift task);
 # - mug_in_drawer: the mug touches the drawer bottom, the contact term of the task's success check (MimicGen
 #   MugCleanup._check_success). CP-Gen's is_place_mug_into_drawer_start counts a contact with any drawer body, which
 #   includes the outside of the drawer box;
-# - drawer_closed: is_close_drawer_end, the drawer joint at -0.005 or further in and slower than 0.01 m/s, counted only
-#   after drawer_open (the drawer starts closed).
+# - drawer_closed: the drawer joint above -0.01, the closed term of the success check, counted only after drawer_open
+#   (the drawer starts closed). CP-Gen's is_close_drawer_end (-0.005 or further in and slower than 0.01 m/s) missed many
+#   successful demos, whose drawer still moves when the success check turns on.
 # Names are those of the generation environment (robosuite 1.5, CP-Gen's MugCleanup): the drawer's slide joint
 # DrawerObject_goal_slidey, its bottom geom DrawerObject_drawer_bottom, the mug body cleanup_object_main and the gripper
 # body gripper0_right_right_gripper (with its fingers below it). Every name is checked when the record is built.
 stage_checks:
-  - {type: joint_position, name: drawer_open, joint: DrawerObject_goal_slidey, at_most: -0.13}
+  - {type: joint_position, name: drawer_open, joint: DrawerObject_goal_slidey, below: -0.10}
+  - {type: joint_position, name: drawer_open_cpgen, joint: DrawerObject_goal_slidey, at_most: -0.13}
   - {type: contact, name: gripper_mug_contact, a: {body: gripper0_right_right_gripper}, b: {body: cleanup_object_main}}
   - {type: object_lifted, name: object_lifted, object: object, height: 0.04}
   - {type: contact, name: mug_in_drawer, a: {body: cleanup_object_main}, b: {geom: DrawerObject_drawer_bottom}}
-  - {type: joint_position, name: drawer_closed, joint: DrawerObject_goal_slidey, at_least: -0.005, max_speed: 0.01, after: drawer_open}
+  - {type: joint_position, name: drawer_closed, joint: DrawerObject_goal_slidey, above: -0.01, after: drawer_open}

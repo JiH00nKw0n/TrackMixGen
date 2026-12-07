@@ -13,8 +13,9 @@ The signals of a task come from its configuration, read every step through Mimic
   generators without termination signals, CP-Gen): a list of checks, each ``{type, name, ...}``. ``type: object_lifted``
   with ``object`` (a name of the interface's object poses) and ``height`` (m) is on while the object is more than
   ``height`` above its height at the episode start. ``type: joint_position`` with ``joint`` (a joint name of the
-  simulation) and ``at_most`` or ``at_least`` (its position, m or rad) is on while the joint position is at most / at
-  least that value, and with ``max_speed`` also only while the joint moves slower than that. ``type: contact`` with ``a``
+  simulation) and one of ``below``, ``at_most``, ``at_least``, ``above`` (its position, m or rad) is on while the joint
+  position is below / at most / at least / above that value, and with ``max_speed`` also only while the joint moves
+  slower than that. ``type: contact`` with ``a``
   and ``b``, each ``{geom: <geom name>}`` or ``{body: <body name>}`` (the geoms of the body and of the bodies below it),
   is on while a geom of ``a`` touches a geom of ``b``.
 
@@ -27,6 +28,7 @@ A task with neither has no stage record (``build_stage_record`` returns None) an
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
+from typing import ClassVar
 
 import numpy as np
 
@@ -69,17 +71,20 @@ class ObjectLifted:
 
 
 class JointPosition:
-    """``name`` is on while the position of ``joint`` is at most ``at_most`` (or at least ``at_least``), and, with
-    ``max_speed``, the joint's speed is below it. The simulation is the environment's current one: restoring a scene
+    """``name`` is on while the position of ``joint`` is below ``below`` (or at most ``at_most``, at least ``at_least``,
+    above ``above``), and, with ``max_speed``, the joint's speed is below it. The simulation is the environment's current one: restoring a scene
     with its model (``reset_to`` with ``model``, CP-Gen) builds a new one, so the joint's addresses are looked up again at
     every episode start."""
 
-    def __init__(self, interface, *, name: str, joint: str, at_most: float | None = None, at_least: float | None = None,
-                 max_speed: float | None = None):
-        if (at_most is None) == (at_least is None):
-            raise ValueError(f"stage check {name!r}: give exactly one of at_most and at_least")
+    TESTS: ClassVar[dict[str, Callable]] = {"below": float.__lt__, "at_most": float.__le__, "at_least": float.__ge__,
+                                            "above": float.__gt__}
+
+    def __init__(self, interface, *, name: str, joint: str, max_speed: float | None = None, **bound: float):
+        if len(bound) != 1 or next(iter(bound)) not in self.TESTS:
+            raise ValueError(f"stage check {name!r}: give exactly one of {sorted(self.TESTS)}, not {sorted(bound)}")
         self.interface, self.name, self.joint = interface, str(name), str(joint)
-        self.at_most, self.at_least, self.max_speed = at_most, at_least, max_speed
+        (kind, value), = bound.items()
+        self.test, self.bound, self.max_speed = self.TESTS[kind], float(value), max_speed
         self.begin()                                                 # checks the joint name now
 
     def begin(self) -> None:
@@ -93,7 +98,7 @@ class JointPosition:
     def read(self) -> dict:
         data = self.interface.env.sim.data
         q = float(data.qpos[self.qpos])
-        on = q <= self.at_most if self.at_most is not None else q >= self.at_least
+        on = self.test(q, self.bound)
         if self.max_speed is not None:
             on = on and abs(float(data.qvel[self.qvel])) < self.max_speed
         return {self.name: bool(on)}
