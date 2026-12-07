@@ -12,7 +12,15 @@ The signals of a task come from its configuration, read every step through Mimic
 - ``stage_checks`` of the task's stages file (``configs/experiment/generator/<generator>/stages/<task>.yaml``, for
   generators without termination signals, CP-Gen): a list of checks, each ``{type, name, ...}``. ``type: object_lifted``
   with ``object`` (a name of the interface's object poses) and ``height`` (m) is on while the object is more than
-  ``height`` above its height at the episode start.
+  ``height`` above its height at the episode start. ``type: joint_position`` with ``joint`` (a joint name of the
+  simulation) and ``at_most`` or ``at_least`` (its position, m or rad) is on while the joint position is at most / at
+  least that value, and with ``max_speed`` also only while the joint moves slower than that. ``type: contact`` with ``a``
+  and ``b``, each ``{geom: <geom name>}`` or ``{body: <body name>}`` (the geoms of the body and of the bodies below it),
+  is on while a geom of ``a`` touches a geom of ``b``.
+
+  Any check may name ``after``, another signal of the record: the check is then on only from the step on which that
+  signal has been on (at this or an earlier step), for a state the episode starts in and should reach again later (a
+  drawer that starts closed and is closed again after it was opened).
 
 A task with neither has no stage record (``build_stage_record`` returns None) and its rows carry no ``term_first``.
 """
@@ -60,19 +68,96 @@ class ObjectLifted:
         return {self.name: self._z() - self._start > self.height}
 
 
-CHECKS: dict[str, Callable] = {"object_lifted": ObjectLifted}       # stage_checks[i].type -> signal source
+class JointPosition:
+    """``name`` is on while the position of ``joint`` is at most ``at_most`` (or at least ``at_least``), and, with
+    ``max_speed``, the joint's speed is below it."""
+
+    def __init__(self, interface, *, name: str, joint: str, at_most: float | None = None, at_least: float | None = None,
+                 max_speed: float | None = None):
+        if (at_most is None) == (at_least is None):
+            raise ValueError(f"stage check {name!r}: give exactly one of at_most and at_least")
+        model = interface.env.sim.model
+        try:
+            model.joint_name2id(joint)
+        except Exception as exc:  # the binding raises its own error type for an unknown name
+            raise ValueError(f"stage check {name!r}: {joint!r} is not a joint of the simulation") from exc
+        self.sim, self.name = interface.env.sim, str(name)
+        self.qpos, self.qvel = model.get_joint_qpos_addr(joint), model.get_joint_qvel_addr(joint)
+        self.at_most, self.at_least, self.max_speed = at_most, at_least, max_speed
+
+    def begin(self) -> None:
+        """Nothing to remember at the episode start."""
+
+    def read(self) -> dict:
+        q = float(self.sim.data.qpos[self.qpos])
+        on = q <= self.at_most if self.at_most is not None else q >= self.at_least
+        if self.max_speed is not None:
+            on = on and abs(float(self.sim.data.qvel[self.qvel])) < self.max_speed
+        return {self.name: bool(on)}
+
+
+def _geom_ids(model, name: str, side: Mapping) -> frozenset:
+    """The geom ids of one side of a ``contact`` check: ``{geom: name}`` or ``{body: name}`` (the body's subtree)."""
+    if set(side) == {"geom"}:
+        try:
+            return frozenset([int(model.geom_name2id(side["geom"]))])
+        except Exception as exc:
+            raise ValueError(f"stage check {name!r}: {side['geom']!r} is not a geom of the simulation") from exc
+    if set(side) == {"body"}:
+        try:
+            root = int(model.body_name2id(side["body"]))
+        except Exception as exc:
+            raise ValueError(f"stage check {name!r}: {side['body']!r} is not a body of the simulation") from exc
+        parents = np.asarray(model.body_parentid)
+
+        def below(body: int) -> bool:
+            while body != root and body != 0:
+                body = int(parents[body])
+            return body == root
+
+        return frozenset(g for g, body in enumerate(np.asarray(model.geom_bodyid)) if below(int(body)))
+    raise ValueError(f"stage check {name!r}: a contact side is {{geom: <name>}} or {{body: <name>}}, not {dict(side)}")
+
+
+class Contact:
+    """``name`` is on while a geom of side ``a`` touches a geom of side ``b`` (``_geom_ids``)."""
+
+    def __init__(self, interface, *, name: str, a: Mapping, b: Mapping):
+        model = interface.env.sim.model
+        self.sim, self.name = interface.env.sim, str(name)
+        self.a, self.b = _geom_ids(model, name, a), _geom_ids(model, name, b)
+        if not self.a or not self.b:
+            raise ValueError(f"stage check {name!r}: a side has no geoms ({a}, {b})")
+
+    def begin(self) -> None:
+        """Nothing to remember at the episode start."""
+
+    def read(self) -> dict:
+        data = self.sim.data
+        for i in range(int(data.ncon)):
+            g1, g2 = int(data.contact[i].geom1), int(data.contact[i].geom2)
+            if (g1 in self.a and g2 in self.b) or (g1 in self.b and g2 in self.a):
+                return {self.name: True}
+        return {self.name: False}
+
+
+CHECKS: dict[str, Callable] = {"object_lifted": ObjectLifted, "joint_position": JointPosition,
+                               "contact": Contact}       # stage_checks[i].type -> signal source
 
 
 class StageRecord:
     """The stage signals of one episode at a time: ``begin`` after the scene is restored, ``step`` after every
     environment step, ``first_on`` for the row."""
 
-    def __init__(self, sources: list):
+    def __init__(self, sources: list, after: Mapping[str, str] | None = None):
         self.sources = list(sources)
+        self.after = dict(after or {})            # signal -> the signal that must have been on first (``after``)
         self.log = SignalLog()
+        self.reached: set[str] = set()
 
     def begin(self) -> None:
         self.log = SignalLog()
+        self.reached = set()
         for source in self.sources:
             source.begin()
 
@@ -80,6 +165,11 @@ class StageRecord:
         signals = {}
         for source in self.sources:
             signals.update(source.read())
+        for name, first in self.after.items():
+            if first not in signals:
+                raise ValueError(f"stage check {name!r}: after {first!r}, which is not a signal of the record {sorted(signals)}")
+            signals[name] = signals[name] and (first in self.reached or signals[first])
+        self.reached.update(name for name, on in signals.items() if on)
         self.log.add(signals)
 
     def first_on(self) -> dict[str, int]:
@@ -87,8 +177,9 @@ class StageRecord:
 
 
 def build_check(interface, spec: Mapping):
-    """The signal source of one ``stage_checks`` entry."""
+    """The signal source of one ``stage_checks`` entry (without its ``after``, which ``StageRecord`` applies)."""
     options = dict(spec)
+    options.pop("after", None)
     kind = options.pop("type", None)
     if kind not in CHECKS:
         raise ValueError(f"stage_checks: unknown type {kind!r}; known: {sorted(CHECKS)}")
@@ -104,7 +195,8 @@ def build_stage_record(task: Mapping, env, checks: list | None = None) -> StageR
         return None
     interface = env_interface(interface_name(task), env)
     sources = [TermSignals(interface)] if with_terms else []
-    return StageRecord(sources + [build_check(interface, spec) for spec in checks])
+    after = {str(spec["name"]): str(spec["after"]) for spec in checks if spec.get("after") is not None}
+    return StageRecord(sources + [build_check(interface, spec) for spec in checks], after)
 
 
 def stage_record_of(generator: str, task: Mapping, env) -> StageRecord | None:

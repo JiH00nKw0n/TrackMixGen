@@ -2,6 +2,7 @@
 episode row and as reach rates in the summary. A fake MimicGen interface stands in for the simulator."""
 import json
 from pathlib import Path
+from typing import ClassVar
 
 import numpy as np
 import pytest
@@ -74,6 +75,99 @@ def test_stage_record_reads_term_signals_and_declared_checks(monkeypatch):
         stages.build_stage_record(task, env, [{"type": "object_inserted", "name": "x"}])
 
 
+class FakeSim:
+    """A drawer joint (qpos 0, qvel 0) and five bodies: world 0, drawer 1 with geom 0 (bottom), mug 2 with geoms 1, 2,
+    gripper 3 and its finger body 4 (geom 3)."""
+
+    class Model:
+        body_parentid = (0, 0, 0, 0, 3)
+        geom_bodyid = (1, 2, 2, 4)
+        names: ClassVar[dict] = {"body": {"world": 0, "drawer": 1, "mug_main": 2, "gripper": 3, "finger": 4},
+                                 "geom": {"drawer_bottom": 0, "mug_g0": 1, "mug_g1": 2, "finger_pad": 3}, "joint": {"slide": 0}}
+
+        def _id(self, kind, name):
+            if name not in self.names[kind]:
+                raise KeyError(name)
+            return self.names[kind][name]
+
+        def body_name2id(self, name):
+            return self._id("body", name)
+
+        def geom_name2id(self, name):
+            return self._id("geom", name)
+
+        def joint_name2id(self, name):
+            return self._id("joint", name)
+
+        def get_joint_qpos_addr(self, name):
+            return self._id("joint", name)
+
+        def get_joint_qvel_addr(self, name):
+            return self._id("joint", name)
+
+    class Data:
+        def __init__(self):
+            self.qpos, self.qvel, self.contacts = np.zeros(1), np.zeros(1), []
+
+        @property
+        def ncon(self):
+            return len(self.contacts)
+
+        @property
+        def contact(self):
+            return [type("C", (), {"geom1": a, "geom2": b})() for a, b in self.contacts]
+
+    def __init__(self):
+        self.model, self.data = self.Model(), self.Data()
+
+
+class SimInterface:
+    def __init__(self, env):
+        self.env = env
+
+    def get_object_poses(self):
+        return {"object": np.eye(4)}
+
+
+def test_joint_position_contact_and_after_checks(monkeypatch):
+    env = type("Env", (), {})()
+    env.sim = FakeSim()
+    monkeypatch.setattr(stages, "env_interface", lambda name, e: SimInterface(e))
+    checks = [{"type": "joint_position", "name": "drawer_open", "joint": "slide", "at_most": -0.13},
+              {"type": "contact", "name": "touch", "a": {"body": "gripper"}, "b": {"body": "mug_main"}},
+              {"type": "contact", "name": "in_drawer", "a": {"body": "mug_main"}, "b": {"geom": "drawer_bottom"}},
+              {"type": "joint_position", "name": "drawer_closed", "joint": "slide", "at_least": -0.005, "max_speed": 0.01,
+               "after": "drawer_open"}]
+    record = stages.build_stage_record({"env_prefix": "MugCleanup"}, env, checks)
+    data = env.sim.data
+    # (drawer position, drawer speed, contacts) per step: closed at the start, opened, the finger (geom 3, below the
+    # gripper body) touches the mug, the mug lands on the bottom, the drawer moves in and then rests closed
+    steps = [(0.0, 0.0, []), (-0.14, -0.2, []), (-0.15, 0.0, [(3, 1)]), (-0.15, 0.0, [(2, 0)]), (0.0, 0.3, [(0, 2)]),
+             (0.0, 0.0, [])]
+    record.begin()
+    for q, v, contacts in steps:
+        data.qpos[0], data.qvel[0], data.contacts = q, v, contacts
+        record.step()
+    # closed at step 0 does not count (before drawer_open); moving at step 4 does not count; at rest at step 5
+    assert record.first_on() == {"drawer_open": 1, "touch": 2, "in_drawer": 3, "drawer_closed": 5}
+    record.begin()                                                # a new episode forgets that the drawer was opened
+    data.qpos[0], data.qvel[0], data.contacts = 0.0, 0.0, [(3, 0)]   # the finger touches the drawer, not the mug
+    record.step()
+    assert record.first_on() == {"drawer_open": -1, "touch": -1, "in_drawer": -1, "drawer_closed": -1}
+    bad = [({"type": "joint_position", "name": "x", "joint": "slide"}, "exactly one of at_most and at_least"),
+           ({"type": "joint_position", "name": "x", "joint": "hinge", "at_most": 0}, "not a joint"),
+           ({"type": "contact", "name": "x", "a": {"geom": "lid"}, "b": {"body": "mug_main"}}, "not a geom"),
+           ({"type": "contact", "name": "x", "a": {"body": "lid"}, "b": {"body": "mug_main"}}, "not a body"),
+           ({"type": "contact", "name": "x", "a": {"site": "s"}, "b": {"body": "mug_main"}}, "a contact side is")]
+    for spec, message in bad:
+        with pytest.raises(ValueError, match=message):
+            stages.build_stage_record({"env_prefix": "MugCleanup"}, env, [spec])
+    late = stages.build_stage_record({"env_prefix": "MugCleanup"}, env, [{**checks[3], "after": "lid_open"}])
+    late.begin()
+    with pytest.raises(ValueError, match="not a signal of the record"):
+        late.step()
+
+
 def test_evaluate_writes_the_stage_record_and_the_reach_rates(eval_setup, monkeypatch):  # noqa: F811
     tmp_path, env, overrides = eval_setup
     # the grasp signal turns on after two steps on every scene; the fake environment succeeds after three on even scenes
@@ -143,8 +237,14 @@ def test_committed_stages_files_match_the_tasks_and_rule_files():
         assert set(declared) <= {"subtask_kinds", "stage_checks"}
         if "subtask_kinds" in declared:                            # one kind per subtask of the rule file
             assert len(declared["subtask_kinds"]) == len(rule["subtasks"]) and "grasp" in declared["subtask_kinds"]
-        for check in declared.get("stage_checks", []):
-            assert check["type"] in stages.CHECKS and check["object"] in task["reference_objects"] and check["height"] > 0
+        names = [check["name"] for check in declared.get("stage_checks", [])]
+        assert len(names) == len(set(names))
+        for i, check in enumerate(declared.get("stage_checks", [])):
+            assert check["type"] in stages.CHECKS
+            if check["type"] == "object_lifted":
+                assert check["object"] in task["reference_objects"] and check["height"] > 0
+            if "after" in check:                                   # a signal declared before it
+                assert check["after"] in names[:i]
         # a generator whose tasks have termination signals needs no checks; one without them declares its own
         assert bool(declared.get("stage_checks")) != bool(task.get("subtask_term_signals"))
     assert load_task_stages("mimicgen", "no_such_task") == {}
