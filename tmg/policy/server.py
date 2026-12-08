@@ -26,6 +26,7 @@ from tmg.config import resolved
 from tmg.core.features import ENV_STATE, STATE, TASK, camera_of, image_feature
 from tmg.core.layout import PRETRAINED_DIR
 from tmg.core.wire import MAX_MESSAGE, pack, unpack
+from tmg.policy import inference as inference_options
 from tmg.policy.io import load_io
 from tmg.policy import rotation
 from tmg.policy.lerobot_policies import load_policy, policy_name_of
@@ -34,11 +35,13 @@ from tmg.policy.lerobot_policies import load_policy, policy_name_of
 class PolicyRunner:
     """Holds the policy and answers the three request types."""
 
-    def __init__(self, checkpoint: Path, device: str):
+    def __init__(self, checkpoint: Path, device: str, inference: dict | None = None):
         self.checkpoint = Path(checkpoint)
         self.device = device
         self.policy = load_policy(self.checkpoint, device)
         self.policy.eval()
+        # serve.inference (tmg.policy.inference): how the checkpoint is run, not what it learned; {} = its own config
+        self.inference = inference_options.apply(self.policy, inference)
         cfg = self.policy.config
         self.policy_name = policy_name_of(cfg)
         self.io = load_io(self.checkpoint, self.policy_name, cfg, device)
@@ -57,7 +60,7 @@ class PolicyRunner:
         # a running server gives does not change; nothing in the repository reads the field
         return {"policy": self.policy.name, "checkpoint": str(self.checkpoint), "cameras": self.cameras,
                 "state_dim": self.state_dim, "env_state_dim": self.env_state_dim, "action_dim": self.action_dim,
-                "device": self.device}
+                "device": self.device, "inference": getattr(self, "inference", {})}
 
     def reset(self, seed: int | None = None, task: str | None = None) -> None:
         self.task = task
@@ -65,6 +68,7 @@ class PolicyRunner:
             torch.manual_seed(int(seed))
             np.random.seed(int(seed) % (2**32))
         self.policy.reset()
+        inference_options.on_reset(self.policy)
 
     @torch.no_grad()
     def act(self, obs: dict) -> np.ndarray:
@@ -119,5 +123,5 @@ def serve(cfg) -> None:
     checkpoint = Path(plain["checkpoint"])
     if not (checkpoint / PRETRAINED_DIR).exists():
         raise FileNotFoundError(f"{checkpoint} has no {PRETRAINED_DIR}/")
-    runner = PolicyRunner(checkpoint, str(plain.get("device", "cuda")))
+    runner = PolicyRunner(checkpoint, str(plain.get("device", "cuda")), plain.get("inference"))
     asyncio.run(serve_forever(runner, str(plain["server"]["host"]), int(plain["server"]["port"])))

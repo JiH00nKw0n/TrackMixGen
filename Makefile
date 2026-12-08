@@ -274,6 +274,10 @@ eval:  ## play the fixed scenes against a running policy server (OBSERVATION as 
 	$(PREP) && $(CONTAINER_RUN) eval generator=$(GENERATOR) task=$(TASK) scene=$(SCENE) observation=$(OBSERVATION) cluster=$(CLUSTER) $(OVERRIDES)
 
 PORT        ?= 8765
+# SERVE_OVERRIDES (optional): extra `tmg serve` overrides of every policy server started here, e.g. the inference options
+# serve.inference (tmg/policy/inference.py): SERVE_OVERRIDES="inference.n_action_steps=10 inference.noise=episode". Read from
+# the environment too, so scripts/evaluate_checkpoint.sh passes it to its servers. Unset: the servers are what they were.
+SERVE_OVERRIDES ?=
 SERVER_NAME ?= tmg-serve-$(PORT)
 # HF_HOME_DIR (optional): a host Hugging Face cache that already holds what loading a checkpoint downloads (π0 and π0.5:
 # the gated google/paligemma-3b-pt-224 tokenizer of LeRobot's tokenizer_processor). Set, the policy server reads it
@@ -295,17 +299,17 @@ serve-detached:  ## start the policy server for CKPT (container path) in the bac
 ifeq ($(RUNTIME),singularity)
 	@python3 -c "import socket,sys; s=socket.socket(); s.settimeout(1); sys.exit(1 if s.connect_ex(('127.0.0.1', $(PORT)))==0 else 0)" \
 	  || { echo "serve-detached: port $(PORT) is already in use (a server is still running there)"; exit 1; }
-	$(PREP); setsid nohup $(SINGULARITY_SERVE) serve checkpoint=$(CKPT) server.port=$(PORT) > $(DATA_ROOT)/$(SERVER_NAME).log 2>&1 & echo $$! > $(DATA_ROOT)/$(SERVER_NAME).pid
+	$(PREP); setsid nohup $(SINGULARITY_SERVE) serve checkpoint=$(CKPT) server.port=$(PORT) $(SERVE_OVERRIDES) > $(DATA_ROOT)/$(SERVER_NAME).log 2>&1 & echo $$! > $(DATA_ROOT)/$(SERVER_NAME).pid
 else ifeq ($(RUNTIME),native)
-	$(if $(SERVE_HF_NATIVE),env $(SERVE_HF_NATIVE) ,)$(NATIVE) serve-start --data-root "$(DATA_ROOT)" --name "$(SERVER_NAME)" --port $(PORT) --checkpoint "$(CKPT)"
+	$(if $(SERVE_HF_NATIVE),env $(SERVE_HF_NATIVE) ,)$(NATIVE) serve-start --data-root "$(DATA_ROOT)" --name "$(SERVER_NAME)" --port $(PORT) --checkpoint "$(CKPT)" $(foreach o,$(SERVE_OVERRIDES),--override $(o))
 else
 	docker run -d --rm --name $(SERVER_NAME) --gpus all --shm-size 16g --network host $(DOCKER_GPU_PICK) -v $(DATA_ROOT):/data -v $(REPO):/opt/tmg \
-	  -e TMG_DATA_ROOT=/data -e HOME=/tmp $(SERVE_HF_DOCKER) --user $(shell id -u):$(shell id -g) tmg/$(TRAIN_IMAGE):$(TAG) serve checkpoint=$(CKPT) server.port=$(PORT) >/dev/null
+	  -e TMG_DATA_ROOT=/data -e HOME=/tmp $(SERVE_HF_DOCKER) --user $(shell id -u):$(shell id -g) tmg/$(TRAIN_IMAGE):$(TAG) serve checkpoint=$(CKPT) server.port=$(PORT) $(SERVE_OVERRIDES) >/dev/null
 endif
 
 serve-stop:  ## stop the background policy server SERVER_NAME (singularity: its session's process group (the pid file names the setsid leader), plus any server left on PORT)
 ifeq ($(RUNTIME),singularity)
-	-kill -- -$$(cat $(DATA_ROOT)/$(SERVER_NAME).pid) 2>/dev/null; pkill -u $$(id -u) -f "serve checkpoint=.* server.port=$(PORT)$$" 2>/dev/null; rm -f $(DATA_ROOT)/$(SERVER_NAME).pid
+	-kill -- -$$(cat $(DATA_ROOT)/$(SERVER_NAME).pid) 2>/dev/null; pkill -u $$(id -u) -f "serve checkpoint=.* server.port=$(PORT)( |$$)" 2>/dev/null; rm -f $(DATA_ROOT)/$(SERVER_NAME).pid
 else ifeq ($(RUNTIME),native)
 	$(NATIVE) serve-stop --data-root "$(DATA_ROOT)" --name "$(SERVER_NAME)"
 else

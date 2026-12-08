@@ -11,5 +11,9 @@ device: cuda
 server:                           # a node of its own so `server.port=...` can be overridden on the command line
   host: ${evaluation.server.host}
   port: ${evaluation.server.port}
+inference:                        # how the checkpoint is run (tmg/policy/inference.py); null / fresh = the checkpoint's own config
+  n_action_steps: null            # actions executed per predicted chunk before the next prediction (at most the chunk length)
+  num_inference_steps: null       # flow-matching integration steps per prediction (π0, π0.5)
+  noise: fresh                    # fresh: new noise at every prediction | episode: one noise sample per episode
 command: serve
 overrides: []

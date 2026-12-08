@@ -115,7 +115,7 @@ def server(args):
             sock.bind(("127.0.0.1", args.port))  # refuse a port owned by another process
         python, env = runtime_environment("train", args.data_root)
         command = [str(python), "-m", "tmg", "serve", f"checkpoint={args.checkpoint}",
-                   "server.host=127.0.0.1", f"server.port={args.port}"]
+                   "server.host=127.0.0.1", f"server.port={args.port}", *args.override]
         with (folder / f"{args.name}.log").open("ab") as log:
             proc = subprocess.Popen(command, env=env, cwd=REPO, stdin=subprocess.DEVNULL,
                                     stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
@@ -134,6 +134,7 @@ def main():
     parser.add_argument("--name")
     parser.add_argument("--port", type=int)
     parser.add_argument("--checkpoint")
+    parser.add_argument("--override", action="append", default=[], help="extra tmg serve override (repeatable)")
     args, rest = parser.parse_known_args()
     if args.action.startswith("serve-"):
         server(args)
