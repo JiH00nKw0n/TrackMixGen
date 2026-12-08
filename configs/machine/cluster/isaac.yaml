@@ -11,4 +11,6 @@ hostname: gpusystem           # `hostname -s` of this machine: the Makefile appl
 # max_workers_by_simulator: {isaaclab: N}   # only to override a generator's default_max_workers (Isaac Lab: 3) on this machine
 threads_per_worker: 1
 min_free_disk_gib: 20
-render: egl                     # offscreen rendering of the robosuite images: EGL only (GPU, NVIDIA EGL; EGL device i = GPU i here)
+render: egl                     # offscreen rendering of the robosuite images: egl (GPU, NVIDIA EGL; EGL device i = GPU i here) |
+                                # mesa (CPU, the renderer of the pools made before 2026-11-22); a dataset and its evaluations
+                                # use the same renderer
