@@ -507,5 +507,5 @@ def test_a_curation_needs_its_candidate_count():
 
 def test_eval_records_rollouts_only_on_request():
     cfg = resolved(compose("eval", ["task=square", "checkpoint=/x/checkpoints/0001000"]))
-    assert cfg["rollouts"] == {"record": False, "state_groups": ["robot_state", "object_state"]}
+    assert cfg["rollouts"] == {"record": False, "state_groups": ["robot_state", "object_state"], "sim_states": False}
     assert resolved(compose("eval", ["task=square", "checkpoint=/x", "rollouts.record=true"]))["rollouts"]["record"] is True

@@ -14,6 +14,7 @@ checkpoint: ???                   # checkpoint folder (with pretrained_model/ an
 # `observation` must be the one the checkpoint was trained with (the server reports its inputs and eval checks them)
 split: val                        # val | test | all
 max_scenes: null                  # play only the first n scenes of the split (check runs)
+reset_indices: null               # list: play only these reset indices of the split (a chosen subset; every one must exist)
 shard: null                       # [k, n]: play the scenes with index % n == k (parallel shards; see rollout.py)
 training_seed: 0                  # enters the per-episode policy seed
 append_validation: null           # run folder whose validation.jsonl gets the val-split row
@@ -21,6 +22,7 @@ output: null                      # null = <run folder>/eval/<split>_h<horizon>/
 rollouts:                         # per-step records of the played episodes (tmg/core/rollouts.py), read by curation=demo_score
   record: false                   # true: write <output>/rollouts/episode_<scene>.npz (robosuite generators)
   state_groups: [robot_state, object_state]   # task keys whose observation keys are stored per step
+  sim_states: false               # true: also the simulator state (MuJoCo get_state, flattened) and the action of every step
 command: eval
 overrides: []
 robot: Panda

@@ -48,13 +48,24 @@ def episode_seed(eval_seed: int, training_seed: int, reset_index: int) -> int:
     return int(np.random.SeedSequence([eval_seed, training_seed, reset_index]).generate_state(1)[0])
 
 
-def select_scenes(scenes: list[Scene], *, limit=None, shard=None) -> list[Scene]:
-    """The scenes one ``tmg eval`` process plays: the first ``limit`` (check runs), then shard ``k`` of ``n``
-    (``shard=[k, n]``: the scenes whose reset index modulo n equals k). Shards of one checkpoint append to the
-    same ``episodes.jsonl`` (one line per episode); a final run without ``shard`` finds every scene done and
-    writes the summary."""
+def select_scenes(scenes: list[Scene], *, limit=None, shard=None, indices=None) -> list[Scene]:
+    """The scenes one ``tmg eval`` process plays: the first ``limit`` (check runs), then only the reset indices
+    ``indices`` (a chosen subset, ``reset_indices``), then shard ``k`` of ``n`` (``shard=[k, n]``: the scenes whose reset
+    index modulo n equals k). Shards of one checkpoint append to the same ``episodes.jsonl`` (one line per episode); a
+    final run without ``shard`` finds every scene done and writes the summary. The policy seed of an episode depends on
+    its reset index only (``episode_seed``), so a subset replays the same episodes as the full split.
+
+    Raises:
+        ValueError: ``indices`` names a reset index that is not among the scenes.
+    """
     if limit is not None:
         scenes = scenes[:int(limit)]
+    if indices is not None:
+        wanted = {int(i) for i in indices}
+        unknown = sorted(wanted - {int(s["index"]) for s in scenes})
+        if unknown:
+            raise ValueError(f"reset_indices {unknown[:10]} are not scenes of this split")
+        scenes = [s for s in scenes if int(s["index"]) in wanted]
     if shard is not None:
         k, n = (int(v) for v in shard)
         if not 0 <= k < n:

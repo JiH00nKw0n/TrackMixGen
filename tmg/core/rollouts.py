@@ -8,6 +8,9 @@ every step the policy acted on, in the key order of ``keys``, and whether the ep
     success  ()     bool        the task predicate at the end of the episode
     keys     (K,)   str         the observation keys, in concatenation order
     reset_index, checkpoint     which scene, which checkpoint
+    sim_states (T, S) float64   with ``rollouts.sim_states``: the simulator state at each of those steps (MuJoCo
+                                ``get_state`` flattened: time, qpos, qvel), from which object poses and joints are read
+    actions  (T, A) float32     with ``rollouts.sim_states``: the action the policy returned at each step
     split                       the scene's split in its scene file (val | test)
     resets                      the scene file the scene came from
     dataset                     the dataset the checkpoint was trained on (``dataset.path`` of its run), "" when unknown
@@ -76,17 +79,23 @@ TEST_SPLIT = "test"
 
 
 def write_rollout(folder: Path, *, reset_index: int, states: list, success: bool, keys: list[str], checkpoint: str,
-                  split: str = "", resets: str = "", dataset: str = "") -> Path:
+                  split: str = "", resets: str = "", dataset: str = "", sim_states: list | None = None,
+                  actions: list | None = None) -> Path:
     """Write one episode under the evaluation output ``folder`` (``.part`` then rename); returns the path. ``split``,
     ``resets`` and ``dataset`` are the scene's split, its scene file and the dataset the checkpoint was trained on."""
     path = episode_file(folder, reset_index)
     path.parent.mkdir(parents=True, exist_ok=True)
     part = path.with_name(path.name + ".part")
     rows = np.stack(states).astype(np.float32) if len(states) else np.zeros((0, 0), np.float32)
+    extra = {}
+    if sim_states is not None:
+        extra["sim_states"] = np.stack(sim_states).astype(np.float64) if len(sim_states) else np.zeros((0, 0))
+    if actions is not None:
+        extra["actions"] = np.stack(actions).astype(np.float32) if len(actions) else np.zeros((0, 0), np.float32)
     with open(part, "wb") as f:
         np.savez(f, states=rows, success=np.bool_(success), keys=np.array(list(keys)), reset_index=np.int64(reset_index),
                  checkpoint=np.array(str(checkpoint)), split=np.array(str(split)), resets=np.array(str(resets)),
-                 dataset=np.array(str(dataset)))
+                 dataset=np.array(str(dataset)), **extra)
     part.replace(path)
     return path
 

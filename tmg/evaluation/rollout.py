@@ -33,6 +33,8 @@ from __future__ import annotations
 import traceback
 from pathlib import Path
 
+import numpy as np
+
 from tmg.config import dump_yaml, load_plain, resolved
 from tmg.core.io_json import append_jsonl, read_jsonl, write_json
 from tmg.core.layout import (
@@ -108,9 +110,12 @@ def sync_controllers(env) -> None:
 
 
 def run_episode(env, policy: PolicyClient, reset: Scene, task: dict, observation: dict, *, horizon: int, seed: int,
-                state_log: list | None = None, state_keys: list[str] | None = None, stages: StageRecord | None = None) -> dict:
+                state_log: list | None = None, state_keys: list[str] | None = None, stages: StageRecord | None = None,
+                sim_log: list | None = None, action_log: list | None = None) -> dict:
     """Play one stored scene; returns ``{"success", "steps", "error"}``. With ``state_log`` (a list), the observation keys
-    ``state_keys`` of every observation the policy acts on are appended to it, one row per step (``rollouts.record``).
+    ``state_keys`` of every observation the policy acts on are appended to it, one row per step (``rollouts.record``);
+    with ``sim_log`` and ``action_log`` also the simulator state at that observation (MuJoCo ``get_state``, flattened:
+    time, qpos, qvel; read only) and the action the policy returned for it (``rollouts.sim_states``).
     With ``stages`` (the task's stage record, ``tmg.evaluation.stages``) the result also has ``term_first``: per stage
     signal the index of the first step after which it was on (-1 when never), as in the generation records."""
     try:
@@ -124,7 +129,11 @@ def run_episode(env, policy: PolicyClient, reset: Scene, task: dict, observation
         for steps in range(1, horizon + 1):
             if state_log is not None:
                 state_log.append(state_row(obs, state_keys))
+            if sim_log is not None:
+                sim_log.append(np.asarray(env.env.sim.get_state().flatten(), dtype=np.float64))
             action = policy.act(policy_input(obs, observation))
+            if action_log is not None:
+                action_log.append(np.asarray(action, dtype=np.float32).reshape(-1))
             obs, _, _, _ = env.step(action)
             if stages is not None:
                 stages.step()
@@ -205,15 +214,18 @@ def _play_robosuite(plain: dict, task: dict, scene: dict, todo: list[Scene], che
 
     rollouts = dict(plain.get("rollouts") or {})
     state_keys = task_state_keys(task, rollouts.get("state_groups")) if rollouts.get("record") else None
+    with_sim = bool(rollouts.get("record") and rollouts.get("sim_states"))
     resets_file, trained_on = str(resets_path(plain)), training_dataset(Path(checkpoint))
 
     def run_one(policy, reset, seed):
         state_log = [] if state_keys is not None else None
+        sim_log, action_log = ([], []) if with_sim else (None, None)
         result = run_episode(env, policy, reset, task, obs_cfg, horizon=horizon, seed=seed, state_log=state_log,
-                             state_keys=state_keys, stages=stages)
+                             state_keys=state_keys, stages=stages, sim_log=sim_log, action_log=action_log)
         if state_log is not None and not result["error"]:
             write_rollout(output, reset_index=reset["index"], states=state_log, success=result["success"], keys=state_keys,
-                          checkpoint=checkpoint, split=str(reset["split"]), resets=resets_file, dataset=trained_on)
+                          checkpoint=checkpoint, split=str(reset["split"]), resets=resets_file, dataset=trained_on,
+                          sim_states=sim_log, actions=action_log)
         return result
 
     play_scenes(todo, server=ev["server"], checkpoint=checkpoint, obs_cfg=obs_cfg, eval_seed=ev["seed"],
@@ -246,7 +258,7 @@ def evaluate(cfg) -> dict:
     if not scenes:
         raise FileNotFoundError(f"no scenes of split {split!r} in {resets_path(plain)}")
     shard = plain.get("shard")
-    scenes = select_scenes(scenes, limit=plain.get("max_scenes"), shard=shard)
+    scenes = select_scenes(scenes, limit=plain.get("max_scenes"), shard=shard, indices=plain.get("reset_indices"))
     log = output / EPISODES
     checkpoint = str(plain["checkpoint"])
     done = _load_done(log, checkpoint)

@@ -239,3 +239,51 @@ def test_policy_client_turns_keepalive_off_only_where_connect_takes_the_argument
             pass
         assert calls == [(kind, None, {})]
     assert client.keepalive_off(new_connect) == {"ping_interval": None} and client.keepalive_off(old_connect) == {}
+
+
+class FakeSimState:
+    def __init__(self, env):
+        self.env = env
+
+    def flatten(self):
+        return np.array([float(self.env.steps), float(self.env.index), 0.5])
+
+
+class SimEnv(FakeEnv):
+    """FakeEnv with a simulator whose flattened state is (steps so far, scene index, 0.5)."""
+
+    def __init__(self):
+        super().__init__()
+        self.sim = self
+
+    def get_state(self):
+        return FakeSimState(self)
+
+
+def test_a_subset_of_reset_indices_replays_the_same_episodes(eval_setup):
+    tmp_path, _, overrides = eval_setup
+    full = rollout.evaluate(compose("eval", [*overrides, "split=val", "output=" + str(tmp_path / "full")]))
+    seeds = {int(json.loads(r)["reset_index"]): json.loads(r)["policy_seed"]
+             for r in (tmp_path / "full/episodes.jsonl").read_text().splitlines()}
+    sub = rollout.evaluate(compose("eval", [*overrides, "split=val", "reset_indices=[2,0]", "output=" + str(tmp_path / "sub")]))
+    rows = [json.loads(r) for r in (tmp_path / "sub/episodes.jsonl").read_text().splitlines()]
+    assert [r["reset_index"] for r in rows] == [0, 2] and all(r["policy_seed"] == seeds[r["reset_index"]] for r in rows)
+    assert sub["all"]["n"] == 2 and full["all"]["n"] == 3
+    with pytest.raises(ValueError, match=r"reset_indices \[7\]"):
+        rollout.evaluate(compose("eval", [*overrides, "split=val", "reset_indices=[0,7]", "output=" + str(tmp_path / "bad")]))
+
+
+def test_rollouts_can_also_record_the_simulator_state_and_the_actions(eval_setup, monkeypatch):
+    tmp_path, _, overrides = eval_setup
+    env = SimEnv()
+    monkeypatch.setattr(rollout, "make_env", lambda *a, **k: env)
+    rollout.evaluate(compose("eval", [*overrides, "split=val", "rollouts.record=true", "rollouts.state_groups=[robot_state]",
+                                      "rollouts.sim_states=true", "output=" + str(tmp_path / "o")]))
+    with np.load(tmp_path / "o/rollouts/episode_000000.npz") as z:
+        assert z["states"].shape[0] == 3 and z["sim_states"].shape == (3, 3) and z["actions"].shape[0] == 3
+        assert z["sim_states"][:, 0].tolist() == [0.0, 1.0, 2.0]          # the state the policy acted on, before each step
+        assert z["actions"].tolist() == [c[2] for c in env.calls if c[0] == "step" and c[1] == 0]
+    rollout.evaluate(compose("eval", [*overrides, "split=val", "rollouts.record=true", "rollouts.state_groups=[robot_state]",
+                                      "output=" + str(tmp_path / "p")]))
+    with np.load(tmp_path / "p/rollouts/episode_000000.npz") as z:      # off by default: the files are as before
+        assert "sim_states" not in z and "actions" not in z
