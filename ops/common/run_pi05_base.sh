@@ -4,7 +4,7 @@ export TMG_HOME="${TMG_HOME:?set TMG_HOME to the work folder of this server, ops
 # lerobot/pi05_base, batch 16, 30,000 updates, lr 5e-5 with 3,000 warmup updates then the cosine to 1e-6, 10 predicted
 # actions with 5 executed, last checkpoint; all of it the default of the checkout (configs/experiment/policy/pi05.yaml),
 # so no training override is passed.
-#   setup/run_pi05_base.sh <generator> <task> <baseline|ours> <gpu> <first port>        (SEED and REV required)
+#   setup/run_pi05_base.sh <generator> <task> <baseline|ours|mininter|deminf|demo_score> <gpu> <first port>        (SEED and REV required)
 # The dataset is fetched from the Hub when missing (FETCH_HUB=1, the train env). Generators simulated in Isaac Lab
 # (generator config `simulator: isaaclab`) are only trained here: their rollouts run on the Isaac server (EVALUATE=0).
 # OURS_METHOD: the SkillMix variant of the published files (skillmix; skillmix_nearest for MimicGen Square/Stack Three and
@@ -26,7 +26,13 @@ SIM=$(value simulator)
 case "$VARIANT" in
   baseline) export SELECTION=official METHOD=none GENERATION=$(hub_highres baseline) ;;
   ours)     export SELECTION=${OURS_SELECTION:-ours} METHOD=$OM GENERATION=$(hub_highres ours) ;;   # the method the published file names
-  *) echo "variant?"; exit 1 ;;
+  *)        # a curation baseline (mininter, deminf, demo_score): the generator config's hub_highres_<variant>; its selection and
+            # method are those the published files were made with (the generation config's hub.made_with)
+            GENERATION=$(hub_highres $VARIANT); G=configs/experiment/generation/$GENERATION.yaml
+            made() { sed -n "s/^[[:space:]]*made_with:.*[{ ]$1:[[:space:]]*\([A-Za-z0-9_]*\).*/\1/p" $G; }
+            [ -n "$GENERATION" ] && [ -f $G ] || { echo "variant $VARIANT: generator $GENERATOR names no hub_highres_$VARIANT"; exit 1; }
+            export SELECTION=$(made selection) METHOD=$(made method) GENERATION
+            [ -n "$SELECTION" ] && [ -n "$METHOD" ] || { echo "variant $VARIANT: $G states no made_with selection and method"; exit 1; } ;;
 esac
 [ -n "$GENERATION" ] || { echo "generator $GENERATOR names no hub_highres generation for $VARIANT/$OM"; exit 1; }
 # Isaac Lab rollouts run on the Isaac server; the simulator image of the others is the generator config's (pipeline default)
