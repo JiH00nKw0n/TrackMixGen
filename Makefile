@@ -42,6 +42,12 @@ ARCHIVE    ?= $(DATA_ROOT)/images/tmg_$(IMAGE).tar
 # host folder bound to /tmp inside the Singularity containers: the session overlay that backs /tmp is capped at
 # 64 MB (sessiondir max size) and MimicGen assembles each chunk's demo file through a temporary directory there
 CONTAINER_TMP ?= $(or $(call cluster_value,container_tmp),$(DATA_ROOT)/tmp/container_tmp)
+# A variant of a run (optional, also from the environment): RUN_TAG is appended to the run's policy folder (run_tag, e.g.
+# _promptC) and INSTRUCTION_FILE replaces the task's language prompt in training and evaluation (instruction_file).
+RUN_TAG          ?=
+INSTRUCTION_FILE ?=
+INSTRUCTION_ARG   = $(if $(strip $(INSTRUCTION_FILE)),instruction_file=$(strip $(INSTRUCTION_FILE)),)
+RUN_VARIANT_ARGS  = $(if $(strip $(RUN_TAG)),run_tag=$(strip $(RUN_TAG)),) $(INSTRUCTION_ARG)
 GEN_ARGS    = generator=$(GENERATOR) task=$(TASK) scene=$(SCENE) selection=$(SELECTION) method=$(METHOD) generation=$(GENERATION) cluster=$(CLUSTER) $(OVERRIDES)
 REVISION   := $(shell git -C $(REPO) rev-parse --short HEAD 2>/dev/null || echo unknown)
 
@@ -256,10 +262,10 @@ resets:  ## draw the fixed evaluation scenes of (TASK, SCENE) in the simulator i
 	$(PREP) && $(CONTAINER_RUN) resets generator=$(GENERATOR) task=$(TASK) scene=$(SCENE) cluster=$(CLUSTER) $(OVERRIDES)
 
 train:  ## train POLICY on the dataset of (TASK, SCENE, METHOD, GENERATION, OBSERVATION) in the train image (GPU)
-	$(PREP) && $(TRAIN_RUN) train $(GEN_ARGS) observation=$(OBSERVATION) policy=$(POLICY) seed=$(SEED) curation=$(strip $(CURATION))
+	$(PREP) && $(TRAIN_RUN) train $(GEN_ARGS) observation=$(OBSERVATION) policy=$(POLICY) seed=$(SEED) curation=$(strip $(CURATION)) $(RUN_VARIANT_ARGS)
 
 select-checkpoint:  ## choose the checkpoint of the run (TASK, SCENE, METHOD, GENERATION, OBSERVATION, POLICY, SEED) by training.selection; writes SELECTED.json
-	$(TRAIN_RUN) select_checkpoint $(GEN_ARGS) observation=$(OBSERVATION) policy=$(POLICY) seed=$(SEED) curation=$(strip $(CURATION))
+	$(TRAIN_RUN) select_checkpoint $(GEN_ARGS) observation=$(OBSERVATION) policy=$(POLICY) seed=$(SEED) curation=$(strip $(CURATION)) $(RUN_VARIANT_ARGS)
 
 validate:  ## evaluate checkpoint CKPT of run RUN on the validation scenes: policy server (train image) + rollouts (simulator image)
 	$(GPU_CHOICE_CHECK)
@@ -271,7 +277,7 @@ evaluate:  ## evaluate checkpoint CKPT on the test scenes (SPLIT=test)
 
 eval:  ## play the fixed scenes against a running policy server (OBSERVATION as trained; OVERRIDES: checkpoint=... split=val|test ...)
 	$(GPU_CHOICE_CHECK)
-	$(PREP) && $(CONTAINER_RUN) eval generator=$(GENERATOR) task=$(TASK) scene=$(SCENE) observation=$(OBSERVATION) cluster=$(CLUSTER) $(OVERRIDES)
+	$(PREP) && $(CONTAINER_RUN) eval generator=$(GENERATOR) task=$(TASK) scene=$(SCENE) observation=$(OBSERVATION) cluster=$(CLUSTER) $(OVERRIDES) $(INSTRUCTION_ARG)
 
 PORT        ?= 8765
 # SERVE_OVERRIDES (optional): extra `tmg serve` overrides of every policy server started here, e.g. the inference options

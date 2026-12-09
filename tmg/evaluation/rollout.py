@@ -247,6 +247,8 @@ def evaluate(cfg) -> dict:
     """Run ``tmg eval`` (see the module docstring); returns the summary."""
     plain = resolved(cfg)
     task = plain["task"]
+    print(f"[tmg] task instruction: {task.get('instruction')!r}"
+          f"{' (from ' + str(plain['instruction_file']) + ')' if plain.get('instruction_file') else ''}", flush=True)
     scene = plain["scene"] if is_isaaclab(plain) else load_scene_chain(plain["scene"], plain["generator"]["name"])
     horizon = int(task["horizon"])
     output = Path(plain["output"]) if plain.get("output") else eval_output(Path(plain["checkpoint"]), str(plain.get("split")), horizon)

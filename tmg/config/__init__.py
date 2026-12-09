@@ -115,8 +115,27 @@ def _generator_choice(command_file: Path, overrides: list[str]) -> str | None:
 
 
 def resolved(cfg: DictConfig) -> dict:
-    """Plain dict with every interpolation resolved (what gets written to a result folder)."""
-    return OmegaConf.to_container(cfg, resolve=True)
+    """Plain dict with every interpolation resolved (what gets written to a result folder). With ``instruction_file``
+    set, the task's language instruction is that file's text (``apply_instruction_file``)."""
+    return apply_instruction_file(OmegaConf.to_container(cfg, resolve=True))
+
+
+def apply_instruction_file(plain: dict) -> dict:
+    """``instruction_file`` (train, select_checkpoint, eval): replace ``task.instruction``, the language prompt of π0 and
+    π0.5, by the text of that file (stripped), so one prompt reaches the training batches and the evaluation episodes
+    without passing a sentence through the launch scripts. The file path stays recorded next to the instruction.
+
+    Raises:
+        FileNotFoundError: the file does not exist. ValueError: it is empty.
+    """
+    path = plain.get("instruction_file")
+    if not path or not isinstance(plain.get("task"), dict):
+        return plain
+    text = Path(path).read_text().strip()
+    if not text:
+        raise ValueError(f"instruction_file {path} is empty")
+    plain["task"]["instruction"] = text
+    return plain
 
 
 def load_plain(path: Path) -> dict:

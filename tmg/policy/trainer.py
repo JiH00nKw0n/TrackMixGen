@@ -272,6 +272,8 @@ def _setup(cfg) -> TrainSetup:
     dataset = FrameDataset(store, obs_delta=config.observation_delta_indices, action_delta=config.action_delta_indices or [0],
                            drop_n_last_frames=int(getattr(config, "drop_n_last_frames", 0) or 0),
                            task=str(plain["task"].get("instruction")) if plain["task"].get("instruction") else None)
+    print(f"[tmg] task instruction: {plain['task'].get('instruction')!r}"
+          f"{' (from ' + str(plain['instruction_file']) + ')' if plain.get('instruction_file') else ''}", flush=True)
     batch_size, updates = policy_budget(training, str(policy_cfg["name"]), observation, plain.get("updates"))
     optimizer = build_optimizer(str(policy_cfg["name"]), config, policy)
     scheduler = build_scheduler(policy_cfg, config, optimizer, updates)
