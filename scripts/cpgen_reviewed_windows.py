@@ -33,12 +33,17 @@ def md5(path: Path) -> str:
     return h.hexdigest()
 
 
+def constraint_keys(group) -> list[str]:
+    """``c0, c1, ...`` in constraint order."""
+    return sorted(group.keys(), key=lambda k: int(k[1:]))
+
+
 def stored_windows(path: Path) -> dict[int, list[list[int]]]:
     with h5py.File(path, "r") as f:
         out = {}
         for key in indexed_keys(f["data"].keys()):
             g = f["data"][key][win.GROUP]
-            out[key_index(key)] = [[json.loads(g[c][()])["timesteps"][0], json.loads(g[c][()])["timesteps"][-1] + 1] for c in indexed_keys(g.keys())]
+            out[key_index(key)] = [[json.loads(g[c][()])["timesteps"][0], json.loads(g[c][()])["timesteps"][-1] + 1] for c in constraint_keys(g)]
         return out
 
 
@@ -51,7 +56,7 @@ def check_copy(new: Path, old: Path, windows: dict[int, list[tuple[int, int]]]) 
             for name in ("actions", "states"):
                 assert (a[name][()] == b[name][()]).all(), (key, name)
             assert set(a.attrs.keys()) == set(b.attrs.keys()) and a.attrs["model_file"] == b.attrs["model_file"], key
-            ca, cb = indexed_keys(a[win.GROUP].keys()), indexed_keys(b[win.GROUP].keys())
+            ca, cb = constraint_keys(a[win.GROUP]), constraint_keys(b[win.GROUP])
             assert ca == cb, key
             for k, c in enumerate(ca):
                 x, y = json.loads(a[win.GROUP][c][()]), json.loads(b[win.GROUP][c][()])
