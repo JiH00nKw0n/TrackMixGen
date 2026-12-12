@@ -85,3 +85,31 @@ def test_runtime_picks_one_source_per_attempt_when_all_sources_are_used():
     Gen.policy.current_constraint_sequence_idx = 0
     official.begin_attempt(Gen)
     assert Gen.policy.current_constraint_sequence_idx == 0
+
+
+def test_reviewed_windows_follow_the_constraint_order_and_keep_demo_0():
+    from tmg.generation.generators.cpgen.windows import reviewed_windows
+    doc = {"task": "cpgen/coffee", "windows": {"0": {"grasp": [47, 87], "insert": [125, 159]}, "1": {"grasp": [40, 80], "insert": [110, 160]}}}
+    assert reviewed_windows(doc, CONSTRAINTS, {0: 200, 1: 170}) == {0: [(47, 87), (125, 159)], 1: [(40, 80), (110, 160)]}
+    bad = [{"0": {"grasp": [40, 87], "insert": [125, 159]}},                        # demo 0 changed
+           {"1": {"grasp": [40, 80]}},                                              # one window short
+           {"1": {"grasp": [40, 120], "insert": [110, 160]}},                      # overlap
+           {"1": {"grasp": [80, 80], "insert": [110, 160]}}]                        # empty
+    for w in bad:
+        with pytest.raises(ValueError):
+            reviewed_windows({"windows": w}, CONSTRAINTS)
+    with pytest.raises(ValueError):
+        reviewed_windows({"windows": {"1": {"grasp": [40, 80], "insert": [110, 160]}}}, CONSTRAINTS, {1: 150})
+
+
+def test_reviewed_windows_files_in_the_repository_are_valid():
+    from pathlib import Path
+    from tmg.generation.generators.cpgen.windows import reviewed_windows
+    folder = Path(__file__).resolve().parents[2] / "configs/experiment/generator/cpgen/windows"
+    files = sorted(folder.glob("*.json"))
+    assert files
+    for path in files:
+        doc = json.loads(path.read_text())
+        n = len(doc["windows"]["0"])
+        released = [{"name": f"a{k}-b{k}", "timesteps": list(range(a, b))} for k, (a, b) in enumerate(doc["windows"]["0"].values())]
+        assert len(reviewed_windows(doc, released)) == 10 and n >= 2

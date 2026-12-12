@@ -292,6 +292,30 @@ def write_constraint_data(demo_path: str, constraints: Sequence[Mapping], window
     return written
 
 
+def reviewed_windows(doc: Mapping, constraints: Sequence[Mapping], lengths: Mapping[int, int] | None = None) -> dict[int, list[tuple[int, int]]]:
+    """The per-demonstration windows of a reviewed windows file, checked against the task's constraints.
+
+    The file (``{"task": ..., "windows": {"<demo>": {"<label>": [start, end], ...}}}``, ``[start, end)`` in steps) holds one
+    window per constraint for every demonstration, in the constraints' order (the labels only name them for the reader).
+    Demonstration 0 must keep the released windows, because :func:`write_constraint_data` writes its constraints verbatim.
+    Windows must be non-empty, in order and not overlapping, and end within the demonstration (``lengths``: steps per demo)."""
+    released = released_windows(constraints)
+    out = {}
+    for key, labelled in doc["windows"].items():
+        idx = int(key)
+        w = [(int(a), int(b)) for a, b in labelled.values()]
+        if len(w) != len(constraints):
+            raise ValueError(f"demo {idx}: {len(w)} windows for {len(constraints)} constraints")
+        if idx == 0 and w != released:
+            raise ValueError(f"demo 0 must keep the released windows {released}, got {w}")
+        if w[0][0] < 0 or any(a >= b for a, b in w) or any(w[k][1] > w[k + 1][0] for k in range(len(w) - 1)):
+            raise ValueError(f"demo {idx}: windows not ordered or empty: {w}")
+        if lengths is not None and w[-1][1] > int(lengths[idx]):
+            raise ValueError(f"demo {idx}: window ends at {w[-1][1]} beyond the demonstration's {lengths[idx]} steps")
+        out[idx] = w
+    return out
+
+
 def has_constraint_data(demo_path: str) -> bool:
     """True when every demonstration of the file carries a ``constraint_data`` group."""
     with h5py.File(demo_path, "r") as f:
