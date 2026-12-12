@@ -1,0 +1,9 @@
+defaults:
+  - pool_robosuite_image_xml
+  - _self_
+# 2026-12-12: `pool_robosuite_image_xml` under its own folder for the CP-Gen pools generated from the sources with the reviewed
+# constraint windows (windows/<task>_1212.json written into sources/cpgen/<task>_win1212 by scripts/cpgen_reviewed_windows.py;
+# generation reads them with task.source=<copy>/source.hdf5). The Hammer and Mug Cleanup pools of 2026-12-12 were generated with
+# generation=pool_robosuite_image_xml generation.name=pool_robosuite_image_xml_win1212, which this file names, so training and
+# evaluation find their datasets and run folders by GENERATION. Same protocol, chunk seeds and renderer otherwise.
+name: pool_robosuite_image_xml_win1212
