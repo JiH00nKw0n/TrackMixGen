@@ -1,0 +1,8 @@
+defaults:
+  - pool_robosuite_image_xml
+  - _self_
+# 2026-12-08 (A100 trial, branch cpgen-threading-windows 95c7be3): the CP-Gen Threading pool generated from the user's subtask windows of
+# 2026-12-07 (sources/cpgen/threading_userwin1207) with coefficients refit on those sources (cpgen/userwin1207/threading), made with
+# generation=pool_robosuite_image_xml generation.name=pool_robosuite_image_xml_userwin1207. This file names that folder so training and
+# evaluation find its dataset and run folders by GENERATION. Same protocol, chunk seeds and renderer otherwise.
+name: pool_robosuite_image_xml_userwin1207
