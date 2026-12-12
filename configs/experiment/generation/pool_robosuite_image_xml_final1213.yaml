@@ -1,0 +1,9 @@
+defaults:
+  - pool_robosuite_image_xml
+  - _self_
+# 2026-12-13 (user decision 03:1x KST): the CP-Gen pools generated again from scratch with the finalized source-demo windows:
+# Mug Cleanup windows/mug_cleanup_1212_r59.json (sources/cpgen/mug_cleanup_wi_r59) and Threading windows/threading_1207.json
+# (sources/cpgen/threading_wi_userwin1207), default selection coefficients of each task, generation=pool_robosuite_image_xml
+# generation.name=pool_robosuite_image_xml_final1213. This file names that folder so training and evaluation find the datasets and
+# run folders by GENERATION. Same protocol, chunk seeds and renderer otherwise. (Hammer keeps pool_robosuite_image_xml_win1212.)
+name: pool_robosuite_image_xml_final1213
