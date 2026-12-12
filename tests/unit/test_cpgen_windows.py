@@ -113,3 +113,15 @@ def test_reviewed_windows_files_in_the_repository_are_valid():
         n = len(doc["windows"]["0"])
         released = [{"name": f"a{k}-b{k}", "timesteps": list(range(a, b))} for k, (a, b) in enumerate(doc["windows"]["0"].values())]
         assert len(reviewed_windows(doc, released)) == 10 and n >= 2
+
+
+def test_window_variant_release_step_is_the_first_opening_after_the_first_close():
+    import importlib.util
+    from pathlib import Path
+    spec = importlib.util.spec_from_file_location("cwv", Path(__file__).resolve().parents[2] / "scripts" / "cpgen_window_variant.py")
+    cwv = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(cwv)
+    g = np.array([-1, -1, 1, 1, 1, -1, -1, 1, -1], dtype=float)
+    assert cwv.release_step(g) == 5
+    with pytest.raises(ValueError):
+        cwv.release_step(np.array([-1, -1, -1], dtype=float))
