@@ -1,9 +1,12 @@
 defaults:
   - pool_robosuite_image_xml
   - _self_
-# 2026-12-13 (user decision 03:1x KST): the CP-Gen pools generated again from scratch with the finalized source-demo windows:
-# Mug Cleanup windows/mug_cleanup_1212_r59.json (sources/cpgen/mug_cleanup_wi_r59) and Threading windows/threading_1207.json
-# (sources/cpgen/threading_wi_userwin1207), default selection coefficients of each task, generation=pool_robosuite_image_xml
-# generation.name=pool_robosuite_image_xml_final1213. This file names that folder so training and evaluation find the datasets and
-# run folders by GENERATION. Same protocol, chunk seeds and renderer otherwise. (Hammer keeps pool_robosuite_image_xml_win1212.)
+# 2026-12-13 (user decision): the CP-Gen 우리꺼 pools of Hammer Cleanup, Mug Cleanup and Threading generated again from scratch with the
+# finalized source-demo windows AND selection coefficients refitted for those windows (main-table procedure: unmix pool_unmix 2000 +
+# randmix 2000 with the same windows, then fit_coefficients). Windows: hammer_cleanup_1212.json (sources/cpgen/hammer_cleanup_win1212),
+# mug_cleanup_1212_r59.json (sources/cpgen/mug_cleanup_wi_r59), threading_1207.json (sources/cpgen/threading_wi_userwin1207).
+# Coefficients: selection.coefficients=cpgen/final1213/<task> (configs/experiment/generator/cpgen/coefficients/final1213/), not the
+# main-table cpgen/<task> files. Made with generation=pool_robosuite_image_xml generation.name=pool_robosuite_image_xml_final1213; this
+# file names that folder so training and evaluation find the datasets and run folders by GENERATION. Same protocol, chunk seeds and
+# renderer otherwise. Supersedes pool_robosuite_image_xml_win1212 (Hammer, Mug) and pool_robosuite_image_xml_userwin1207 (Threading).
 name: pool_robosuite_image_xml_final1213
