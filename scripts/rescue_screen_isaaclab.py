@@ -10,7 +10,7 @@ its attempt: seed the three generators, ``env.reset()``, then the attempt's own 
 ``env.reset(env_ids=[0])`` of AutoData's ``_reset_environment_for_generation``; AutoData only, i.e. DexMimicGen), and reads the first reference object's pose (relative to the environment origin). The process ends after the
 last seed without generating anything. One json line per seed, as ``rescue_screen.py screen`` writes them; the source
 poses are each source demonstration's pose of that object at its first step (``obs/<object>_pos``, ``obs/<object>_rot``,
-quaternion w x y z). ``rescue_screen.py select`` chooses from them. Whether these scenes are the chunks' scenes is checked
+quaternion w x y z; the scene's object rotation by Isaac Lab's own ``matrix_from_quat``). ``rescue_screen.py select`` chooses from them. Whether these scenes are the chunks' scenes is checked
 against real chunks of the same seeds (the attempt records' ``cur_obj_pose``), not assumed.
 
   make python GENERATOR=dexmimicgen CLUSTER=isaac ISAAC_GPU=1 \\
@@ -29,17 +29,23 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 
-def pose_list(pos, quat_wxyz) -> list[float]:
-    """Record pose ``[px, py, pz, r00 .. r22]`` (rounded as the attempt records) of a position and a w-x-y-z quaternion."""
+def pose_list(pos, rot) -> list[float]:
+    """Record pose ``[px, py, pz, r00 .. r22]`` (rounded as the attempt records) of a position and a 3x3 rotation."""
     import numpy as np
 
     from tmg.core.records import POSE_DECIMALS
 
-    w, x, y, z = (float(v) for v in quat_wxyz)
-    rot = np.array([[1 - 2 * (y * y + z * z), 2 * (x * y - w * z), 2 * (x * z + w * y)],
-                    [2 * (x * y + w * z), 1 - 2 * (x * x + z * z), 2 * (y * z - w * x)],
-                    [2 * (x * z - w * y), 2 * (y * z + w * x), 1 - 2 * (x * x + y * y)]])
-    return [round(float(v), POSE_DECIMALS) for v in [*np.asarray(pos, dtype=float).reshape(3), *rot.reshape(-1)]]
+    return [round(float(v), POSE_DECIMALS) for v in [*np.asarray(pos, dtype=float).reshape(3), *np.asarray(rot, dtype=float).reshape(-1)]]
+
+
+def quat_wxyz_to_matrix(q):
+    """3x3 rotation of a w-x-y-z quaternion (the source files' ``obs/<object>_rot``)."""
+    import numpy as np
+
+    w, x, y, z = (float(v) for v in q)
+    return np.array([[1 - 2 * (y * y + z * z), 2 * (x * y - w * z), 2 * (x * z + w * y)],
+                     [2 * (x * y + w * z), 1 - 2 * (x * x + z * z), 2 * (y * z - w * x)],
+                     [2 * (x * z - w * y), 2 * (y * z + w * x), 1 - 2 * (x * x + y * y)]])
 
 
 def source_poses(source: Path, obj: str) -> list[list[float]]:
@@ -49,7 +55,8 @@ def source_poses(source: Path, obj: str) -> list[list[float]]:
     from tmg.generation.generators._sources import demo_keys
 
     with h5py.File(str(source), "r") as f:
-        return [pose_list(f["data"][k]["obs"][f"{obj}_pos"][0], f["data"][k]["obs"][f"{obj}_rot"][0]) for k in demo_keys(f)]
+        return [pose_list(f["data"][k]["obs"][f"{obj}_pos"][0], quat_wxyz_to_matrix(f["data"][k]["obs"][f"{obj}_rot"][0]))
+                for k in demo_keys(f)]
 
 
 def main() -> None:
@@ -82,6 +89,7 @@ def main() -> None:
 
         import numpy as np
         import torch
+        from isaaclab.utils.math import matrix_from_quat
 
         env = kw.get("env", a[0] if a else None)
         ids = torch.tensor([0], dtype=torch.int64, device=env.device)
@@ -95,7 +103,8 @@ def main() -> None:
                 env.recorder_manager.reset(env_ids=ids)
                 env.reset(env_ids=ids)
                 pos = (asset.data.root_pos_w[0] - env.scene.env_origins[0]).cpu().numpy()
-                pose = pose_list(pos, asset.data.root_quat_w[0].cpu().numpy())
+                # the simulator's own quaternion convention (Isaac Lab 3.0 stores x-y-z-w; the source files w-x-y-z)
+                pose = pose_list(pos, matrix_from_quat(asset.data.root_quat_w[0:1])[0].cpu().numpy())
                 out.write(json.dumps({"seed": seed, "ok": True, "ref_object": obj, "cur_obj_pose": pose,
                                       "src_obj_poses": sources, "objects_init": {obj: pose}}) + "\n")
                 out.flush()
