@@ -1,0 +1,104 @@
+# Source ranking of mimicgen threading by episode success (tmg.generation.source_ranking):
+# per source, the generation attempts that replayed it for every subtask and how many succeeded; `order` lists
+# the sources by rate, highest first (ties: lower index). Written by scripts/rank_sources.py; do not edit.
+generator: mimicgen
+task: threading
+measure: episode_success
+num_sources: 10
+basis: MimicGen official selection (one source per attempt, uniform), method none, scene ours, 84x84 image pools on the A100
+pools:
+- pool: /data/pools/mimicgen/threading/ours/official/none/pool_robosuite_image
+  selection:
+  - generator_uniform
+  chunks: 25
+  attempts: 6250
+- pool: /data/pools/mimicgen/threading/ours/official/none/pool_topup
+  selection:
+  - generator_uniform
+  chunks: 7
+  attempts: 1750
+attempts: 8000
+successes: 2640
+rate: 0.33
+order:
+- 8
+- 1
+- 2
+- 7
+- 0
+- 6
+- 4
+- 9
+- 5
+- 3
+sources:
+  0:
+    attempts: 807
+    successes: 319
+    rate: 0.3953
+    ci95:
+    - 0.3621
+    - 0.4294
+  1:
+    attempts: 807
+    successes: 404
+    rate: 0.5006
+    ci95:
+    - 0.4662
+    - 0.535
+  2:
+    attempts: 787
+    successes: 338
+    rate: 0.4295
+    ci95:
+    - 0.3953
+    - 0.4643
+  3:
+    attempts: 828
+    successes: 40
+    rate: 0.0483
+    ci95:
+    - 0.0357
+    - 0.0651
+  4:
+    attempts: 814
+    successes: 202
+    rate: 0.2482
+    ci95:
+    - 0.2197
+    - 0.279
+  5:
+    attempts: 823
+    successes: 167
+    rate: 0.2029
+    ci95:
+    - 0.1768
+    - 0.2317
+  6:
+    attempts: 747
+    successes: 287
+    rate: 0.3842
+    ci95:
+    - 0.35
+    - 0.4196
+  7:
+    attempts: 782
+    successes: 310
+    rate: 0.3964
+    ci95:
+    - 0.3627
+    - 0.4311
+  8:
+    attempts: 771
+    successes: 387
+    rate: 0.5019
+    ci95:
+    - 0.4667
+    - 0.5371
+  9:
+    attempts: 834
+    successes: 186
+    rate: 0.223
+    ci95:
+    - 0.1961
+    - 0.2525

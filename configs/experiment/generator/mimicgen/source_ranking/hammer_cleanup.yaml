@@ -1,0 +1,99 @@
+# Source ranking of mimicgen hammer_cleanup by episode success (tmg.generation.source_ranking):
+# per source, the generation attempts that replayed it for every subtask and how many succeeded; `order` lists
+# the sources by rate, highest first (ties: lower index). Written by scripts/rank_sources.py; do not edit.
+generator: mimicgen
+task: hammer_cleanup
+measure: episode_success
+num_sources: 10
+basis: MimicGen official selection (one source per attempt, uniform), method none, scene ours, 84x84 image pools on the A100
+pools:
+- pool: /data/pools/mimicgen/hammer_cleanup/ours/official/none/pool_topup
+  selection:
+  - generator_uniform
+  chunks: 12
+  attempts: 3000
+attempts: 3000
+successes: 586
+rate: 0.1953
+order:
+- 6
+- 0
+- 1
+- 5
+- 9
+- 7
+- 4
+- 3
+- 2
+- 8
+sources:
+  0:
+    attempts: 288
+    successes: 75
+    rate: 0.2604
+    ci95:
+    - 0.2131
+    - 0.314
+  1:
+    attempts: 283
+    successes: 57
+    rate: 0.2014
+    ci95:
+    - 0.1588
+    - 0.252
+  2:
+    attempts: 312
+    successes: 50
+    rate: 0.1603
+    ci95:
+    - 0.1237
+    - 0.2051
+  3:
+    attempts: 270
+    successes: 46
+    rate: 0.1704
+    ci95:
+    - 0.1302
+    - 0.2198
+  4:
+    attempts: 306
+    successes: 55
+    rate: 0.1797
+    ci95:
+    - 0.1408
+    - 0.2266
+  5:
+    attempts: 303
+    successes: 60
+    rate: 0.198
+    ci95:
+    - 0.1571
+    - 0.2465
+  6:
+    attempts: 308
+    successes: 85
+    rate: 0.276
+    ci95:
+    - 0.229
+    - 0.3284
+  7:
+    attempts: 317
+    successes: 59
+    rate: 0.1861
+    ci95:
+    - 0.1471
+    - 0.2326
+  8:
+    attempts: 316
+    successes: 41
+    rate: 0.1297
+    ci95:
+    - 0.0971
+    - 0.1713
+  9:
+    attempts: 297
+    successes: 58
+    rate: 0.1953
+    ci95:
+    - 0.1542
+    - 0.2441
