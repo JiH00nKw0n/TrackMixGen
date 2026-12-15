@@ -176,12 +176,12 @@ DOCKER_RUN  = docker run --rm -i $(if $(shell tty -s && echo t),-t,) --network h
               $(if $(CONTAINER_CUDA_SET),-e CUDA_VISIBLE_DEVICES=$(CONTAINER_CUDA),) $(addprefix -e ,$(CONTAINER_ENV)) \
               -v $(DATA_ROOT):/data -v $(REPO):/opt/tmg $(addprefix -v ,$(CONTAINER_BINDS)) $(ARENA_PATCH) \
               -e TMG_DATA_ROOT=/data -e HOME=/tmp -e HF_HOME=/data/.cache/huggingface \
-              --user $(shell id -u):$(shell id -g) tmg/$(IMAGE):$(TAG)
+              --user $(shell id -u):$(shell id -g) $(if $(CONTAINER_ENTRY),--entrypoint $(CONTAINER_ENTRY),) tmg/$(IMAGE):$(TAG)
 # CUDA_VISIBLE_DEVICES reaches a --cleanenv container only through SINGULARITYENV_CUDA_VISIBLE_DEVICES, set for the one command
 SINGULARITY_RUN = $(if $(CONTAINER_CUDA_SET),SINGULARITYENV_CUDA_VISIBLE_DEVICES=$(CONTAINER_CUDA),) singularity exec $(SING_NV) \
               $(addprefix --env ,$(CONTAINER_ENV)) --cleanenv --no-home --writable-tmpfs --pwd /opt/tmg \
               -B $(DATA_ROOT):/data -B $(REPO):/opt/tmg -B $(CONTAINER_TMP):/tmp $(addprefix -B ,$(CONTAINER_BINDS)) \
-              --env TMG_DATA_ROOT=/data,HOME=/tmp,HF_HOME=/data/.cache/huggingface,MUJOCO_GL=egl,PYOPENGL_PLATFORM=egl $(SIF) tmg
+              --env TMG_DATA_ROOT=/data,HOME=/tmp,HF_HOME=/data/.cache/huggingface,MUJOCO_GL=egl,PYOPENGL_PLATFORM=egl $(SIF) $(or $(CONTAINER_ENTRY),tmg)
 # the train image (python 3.12, torch, lerobot) runs with the GPU; the data root and repo are mounted the same way
 TRAIN_SIF   ?= $(or $(call cluster_value,train_sif),$(DATA_ROOT)/images/tmg_$(TRAIN_IMAGE).sif)
 # CUDA_VISIBLE_DEVICES in the caller's environment (the drivers' GPU variable) selects the GPU inside the train containers
@@ -210,7 +210,7 @@ TRAIN_RUN = $(DOCKER_TRAIN)
 endif
 CONTAINER_RUN_HOSTNET = true
 
-.PHONY: help build sif sources generate close-chunks verify-baseline fit-coefficients coefficients dataset rerender resets train validate evaluate eval serve-detached serve-stop serve-ready print-data-root check-scene check-pool show shell test test-local lint
+.PHONY: help build sif sources generate close-chunks verify-baseline fit-coefficients coefficients dataset rerender resets train validate evaluate eval serve-detached serve-stop serve-ready print-data-root check-scene check-pool show python shell test test-local lint
 
 help:  ## this help
 	@awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' $(firstword $(MAKEFILE_LIST))
@@ -338,6 +338,11 @@ check-pool:  ## read the finished pool (TASK, SCENE, METHOD, GENERATION) as `mak
 
 show:  ## print the composed generate config
 	$(CONTAINER_RUN) show generate $(GEN_ARGS)
+
+python: CONTAINER_ENTRY = python
+python:  ## run python ARGS (e.g. ARGS="/opt/tmg/scripts/x.py ...": the repo is at /opt/tmg, the data root at /data) in the simulator image of GENERATOR, in the container generate uses (mounts, GPU choice, rendering variables)
+	$(GPU_CHOICE_CHECK)
+	$(PREP) && $(CONTAINER_RUN) $(ARGS)
 
 shell:  ## interactive shell inside the image
 	$(PREP) && docker run --rm -it -v $(DATA_ROOT):/data -v $(REPO):/opt/tmg -e TMG_DATA_ROOT=/data --entrypoint bash tmg/$(IMAGE):$(TAG)

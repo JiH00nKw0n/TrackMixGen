@@ -9,7 +9,7 @@
           object at the start of the first subtask; or the error of a scene that could not be drawn (``RandomizationError``).
             python scripts/rescue_screen.py screen generator=mimicgen task=threading scene=ours_hard \
                 --first-seed 100001 --count 3000 --workers 16 --out <file.jsonl>
-  select  (standard library) per screened scene the gap to the nearest source demonstration in position (m) and in yaw
+  select  (standard library; --by pos ranks by position alone, for a task whose reset draws no yaw) per screened scene the gap to the nearest source demonstration in position (m) and in yaw
           (deg), each the minimum over the sources (as scripts/rescue_report.py), their percentile ranks among the
           drawn scenes, and the ``--n`` scenes whose smaller rank is largest (far in position AND in yaw); writes the
           seeds (one per line) and a summary (candidate and selected ranges, thresholds, failed draws).
@@ -146,7 +146,8 @@ def select(args) -> None:
     ok = [ln for ln in lines if ln["ok"]]
     pos, turn = zip(*(gaps(ln) for ln in ok))
     rp, ry = percentile_ranks(list(pos)), percentile_ranks(list(turn))
-    scored = sorted(range(len(ok)), key=lambda i: (-min(rp[i], ry[i]), ok[i]["seed"]))[:args.n]
+    rank = (lambda i: rp[i]) if args.by == "pos" else (lambda i: min(rp[i], ry[i]))
+    scored = sorted(range(len(ok)), key=lambda i: (-rank(i), ok[i]["seed"]))[:args.n]
     chosen = sorted(scored, key=lambda i: ok[i]["seed"])
     if len(chosen) < args.n:
         raise SystemExit(f"only {len(chosen)} drawn scenes for --n {args.n}")
@@ -161,10 +162,10 @@ def select(args) -> None:
         "failed_draws": len(lines) - len(ok), "failed_by_error": errors, "selected": len(chosen),
         "ref_object": ok[0]["ref_object"],
         "nearest_source_definition": "position and yaw gaps each minimized over the source demonstrations, first subtask's "
-                                     "reference object; selection by the smaller of the two percentile ranks",
+                                     "reference object; selection by the position rank (--by pos) or the smaller of the two ranks (--by pos_yaw)",
         "candidate_pos_m": quantiles(list(pos)), "candidate_yaw_deg": quantiles(list(turn)),
         "selected_pos_m": quantiles([pos[i] for i in chosen]), "selected_yaw_deg": quantiles([turn[i] for i in chosen]),
-        "selected_min_rank": round(min(min(rp[i], ry[i]) for i in chosen), 4),
+        "selected_by": args.by, "selected_min_rank": round(min(rank(i) for i in chosen), 4),
         "seeds_out": str(args.seeds_out),
     }
     Path(args.summary_out).write_text(json.dumps(summary, indent=1) + "\n")
@@ -185,6 +186,9 @@ def main() -> None:
     c.add_argument("--n", type=int, required=True)
     c.add_argument("--seeds-out", type=Path, required=True)
     c.add_argument("--summary-out", type=Path, required=True)
+    c.add_argument("--by", choices=["pos_yaw", "pos"], default="pos_yaw",
+                   help="pos_yaw: far in position AND yaw (smaller of the two ranks); pos: position only (a task whose "
+                        "reset draws no yaw)")
     args = parser.parse_args()
     screen(args) if args.command == "screen" else select(args)
 
