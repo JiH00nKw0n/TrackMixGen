@@ -46,6 +46,7 @@ import h5py
 from tmg.core.chunks import CHUNK_DONE, Chunk, read_json
 from tmg.core.records import ATTEMPTS_JSONL, RECORDS_DIR, read_attempts, validate_records
 from tmg.generation.base import CALIBRATION, ChunkSpec, SyntheticDataGenerator
+from tmg.generation.generators._sources import single_source_path
 from tmg.generation.method.fit_layout import FitLayout, SanityLimits
 from tmg.generation.method.fit_records import (
     Attempts,
@@ -201,6 +202,20 @@ class IsaacLabGenerator(SyntheticDataGenerator):
         if reset_render != ResetRender():
             out["reset_render"] = reset_render.as_dict()
         return out
+
+    def source_path(self) -> Path:
+        """The task's source file, or, with ``generation.protocol.num_source_demos`` 1 and ``source_demo_start`` k (the
+        single-source runs of scripts/rescue_rate.sh), the file of source demonstration k alone
+        (``_sources.single_source_path``; ``scripts/rescue_split_sources.py`` writes it): the official scripts load every
+        demonstration of the file they are given and have no option to choose one."""
+        path = super().source_path()
+        start, count = self.protocol.get("source_demo_start"), self.protocol.get("num_source_demos")
+        if start is None and count is None:
+            return path
+        if start is None or count is None or int(count) != 1:
+            raise ValueError(f"{self.generator_cfg['name']}: generation.protocol num_source_demos={count}, "
+                             f"source_demo_start={start}; only one chosen demonstration (num_source_demos 1) is supported")
+        return single_source_path(path, int(start))
 
     def cluster_device(self) -> str:
         """``cluster.device`` (the GPU Isaac Sim renders and simulates on), default ``cuda:0``."""
