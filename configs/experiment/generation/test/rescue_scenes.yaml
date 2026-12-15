@@ -1,0 +1,18 @@
+defaults:
+  - /generation/pool_robosuite_lowdim@_here_
+  - _self_
+# Rescue-rate experiment (2026-12-15, scripts/rescue_rate.sh): one attempt per chunk, so chunk i is scene i (chunk seed
+# seed_offset + i + 1) and every pool of a task made with this config replays the same scenes. No observations (the
+# outcome is all that is measured), failed attempts not kept (the attempt records hold every outcome). A failed chunk is
+# not run again: a run with the same seed repeats it.
+# The base runs give each source demonstration alone (num_source_demos 1, source_demo_start k; MimicGen's
+# experiment.source.n / start) under a name of their own (generation.name=rescue_scenes_src<k>).
+name: rescue_scenes
+attempts: 100
+chunk: 1
+seed_offset: 90000
+chunk_retries: 0
+protocol:
+  keep_failed: false
+  collect_obs: false
+  source_demo_start: null           # null: the first source demonstration (with num_source_demos null: all of them)
