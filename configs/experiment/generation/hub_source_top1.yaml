@@ -1,0 +1,11 @@
+defaults:
+  - hub
+  - _self_
+# The source-subset datasets of MimicGen, variant top1 (method source_top1: one source per attempt, rule ranked_subset).
+# Published as Mayfull/Mimicgen-source_top1 (one file per task, 1,000 demos, 84x84 images, card configs/publish/mimicgen_source_top1.yaml).
+# Use with GENERATOR=mimicgen SCENE=ours SELECTION=official METHOD=source_top1 OBSERVATION=image GENERATION=hub_source_top1.
+name: hub_source_top1
+hub:
+  repo_id: Mayfull/Mimicgen-source_top1
+  filename: ${task.name}.hdf5
+  made_with: {generator: mimicgen, scene: ours, selection: official, method: source_top1, observation: image}

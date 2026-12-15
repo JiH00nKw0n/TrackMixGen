@@ -32,8 +32,14 @@ The attempt record's ``src_demo_inds`` lists the source every subtask was replay
 source. So do each subtask's ``src_demo_ind``, ``src_subtask_start``, ``src_subtask_end`` and ``src_obj_pose``. The generator's
 own picks stay in ``selected_src_demo_inds`` (attempt) and ``selected_src_demo_ind`` (subtask).
 
-Adding a rule: a class with ``from_config(cfg)``, ``choose(plan) -> (source index, record dict)`` and ``describe()``,
-registered in ``RULES``, plus a method file that names it under its own ``name``.
+``ranked_subset``: one source per attempt, drawn uniformly from the ``mixing.top_k`` best sources of the task's
+ranking by episode success (``mixing.ranking``, a file of ``tmg.generation.source_ranking``), or from every source when
+``top_k`` is null (no ranking file is read then). With ``top_k: 1`` every attempt replays the best source. The draws come
+from a stream of their own seeded with ``(chunk seed, SUBSET_SEED)``, one integer per attempt, so a pool is
+reproducible. Methods ``source_top1``, ``source_top3`` and ``source_uniform``.
+
+Adding a rule: a class with ``from_config(cfg, *, chunk_seed)``, ``choose(plan) -> (source index, record dict)`` and
+``describe()``, registered in ``RULES``, plus a method file that names it under its own ``name``.
 """
 from __future__ import annotations
 
@@ -44,6 +50,9 @@ import numpy as np
 
 from tmg.core.poses import invert, transform_all
 from tmg.generation.method.interfaces import Arms, AttemptPlan, MixContext, MixedSegment, register_mixer
+from tmg.generation.source_ranking import UNIFORM_SUBSET_RULE, load_ranking
+
+SUBSET_SEED = 747474                     # second seed word of the ranked_subset draws (the chunk seed is the first)
 
 
 def interpolation_distance(a, b, rotation_weight: float) -> float:
@@ -98,7 +107,8 @@ class MinInterpolation:
         self.rotation_weight = float(rotation_weight)
 
     @classmethod
-    def from_config(cls, cfg: Mapping) -> MinInterpolation:
+    def from_config(cls, cfg: Mapping, *, chunk_seed: int) -> MinInterpolation:
+        """``chunk_seed`` is unused: the rule draws nothing."""
         if cfg.get("rotation_weight") is None:
             raise ValueError("mixing.rule=min_interpolation needs mixing.rotation_weight (the w of MinInter Eq. 4)")
         return cls(rotation_weight=float(cfg["rotation_weight"]))
@@ -114,7 +124,42 @@ class MinInterpolation:
                       "junctions": [round(float(v), 5) for v in junctions[best]]}
 
 
-RULES: dict[str, type] = {MinInterpolation.name: MinInterpolation}             # mixing.rule -> class
+class RankedSubset:
+    """``mixing.rule: ranked_subset`` (module docstring): a uniform draw per attempt from the ``top_k`` best sources of a
+    ranking, or from every source (``top_k`` None)."""
+    name = UNIFORM_SUBSET_RULE
+
+    def __init__(self, top_k: int | None, ranking: str | None, chunk_seed: int):
+        if top_k is not None and (isinstance(top_k, bool) or int(top_k) != top_k or int(top_k) < 1):
+            raise ValueError(f"mixing.top_k must be a positive integer or null (every source), got {top_k!r}")
+        if top_k is not None and not ranking:
+            raise ValueError("mixing.rule=ranked_subset with mixing.top_k needs mixing.ranking (<generator>/<task>)")
+        self.top_k = None if top_k is None else int(top_k)
+        self.ranking = load_ranking(str(ranking)) if self.top_k is not None else None
+        self.candidates: list[int] | None = self.ranking.top(self.top_k) if self.ranking is not None else None
+        self._rng = np.random.default_rng([int(chunk_seed), SUBSET_SEED])
+
+    @classmethod
+    def from_config(cls, cfg: Mapping, *, chunk_seed: int) -> RankedSubset:
+        if "top_k" not in cfg:
+            raise ValueError("mixing.rule=ranked_subset needs mixing.top_k (a positive integer, or null for every source)")
+        return cls(top_k=cfg["top_k"], ranking=cfg.get("ranking"), chunk_seed=chunk_seed)
+
+    def describe(self) -> dict:
+        out = {"rule": self.name, "top_k": self.top_k, "candidates": self.candidates}
+        if self.ranking is not None:
+            out.update(ranking=self.ranking.name, ranking_sha256=self.ranking.sha256)
+        return out
+
+    def choose(self, plan: AttemptPlan) -> tuple[int, dict]:
+        if self.ranking is not None and self.ranking.num_sources != plan.num_sources:
+            raise RuntimeError(f"ranking {self.ranking.path} ranks {self.ranking.num_sources} sources, the attempt has "
+                               f"{plan.num_sources}")
+        candidates = self.candidates if self.candidates is not None else list(range(plan.num_sources))
+        return int(candidates[int(self._rng.integers(len(candidates)))]), {}
+
+
+RULES: dict[str, type] = {MinInterpolation.name: MinInterpolation, RankedSubset.name: RankedSubset}   # mixing.rule -> class
 
 
 class SourceSelectMixer:
@@ -130,8 +175,8 @@ class SourceSelectMixer:
     @classmethod
     def from_config(cls, cfg: Mapping, *, chunk_seed: int, method_name: str,
                     arms: Arms | None = None) -> SourceSelectMixer:
-        """``mixing.rule`` names the rule (``RULES``); the rule reads its own values from the same block. ``chunk_seed``
-        is unused: the rules draw nothing. The attempt plan has one subtask sequence, so a generator whose arms number
+        """``mixing.rule`` names the rule (``RULES``); the rule reads its own values from the same block and seeds its
+        draws, if any, with ``chunk_seed``. The attempt plan has one subtask sequence, so a generator whose arms number
         their own subtasks (``arms.per_arm``) is refused."""
         if arms is not None and Arms.of(arms).per_arm:
             raise ValueError(f"method {method_name!r}: mixing.type=source_select chooses one source per attempt over one "
@@ -140,7 +185,7 @@ class SourceSelectMixer:
         if kind not in RULES:
             raise ValueError(f"method {method_name!r}: mixing.rule {kind!r} unknown for mixing.type=source_select; "
                              f"known: {sorted(RULES)}")
-        return cls(RULES[str(kind)].from_config(cfg))
+        return cls(RULES[str(kind)].from_config(cfg, chunk_seed=int(chunk_seed)))
 
     def describe(self) -> dict:
         return {"type": "source_select", **self.rule.describe()}

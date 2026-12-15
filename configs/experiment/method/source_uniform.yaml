@@ -1,0 +1,12 @@
+# Source-subset experiment (2026-12-16), variant "uniform": every attempt replays one source demonstration drawn uniformly
+# from all of them (rule ranked_subset with top_k null; no ranking file is read). Where MimicGen's official selection is
+# already a uniform draw once per attempt (Coffee, Threading, Hammer Cleanup, Mug Cleanup, Three Piece Assembly) this is
+# the same distribution as selection=official method=none; it differs where the official selection is nearest-neighbour
+# (Square, Stack Three). Its pools are also what tmg.generation.source_ranking ranks those two tasks from.
+name: source_uniform
+mixing:
+  enabled: true
+  type: source_select
+  rule: ranked_subset
+  top_k: null
+labels: executed

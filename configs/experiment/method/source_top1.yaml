@@ -1,0 +1,12 @@
+# Source-subset experiment (2026-12-16), variant "top-1": every attempt replays the one source demonstration with the
+# highest episode success of the task's source ranking (tmg/generation/method/source_select.py, rule ranked_subset;
+# the ranking file configs/experiment/generator/<generator>/source_ranking/<task>.yaml, tmg.generation.source_ranking).
+# No blending, executed actions as labels. MimicGen only (the rule reads the attempt plan of the MimicGen runtime).
+name: source_top1
+mixing:
+  enabled: true
+  type: source_select
+  rule: ranked_subset
+  ranking: ${generator.name}/${task.name}   # source_ranking/<task>.yaml of the generator
+  top_k: 1
+labels: executed
