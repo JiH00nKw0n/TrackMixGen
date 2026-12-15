@@ -1,0 +1,11 @@
+defaults:
+  - hub
+  - _self_
+# The source-subset datasets of MimicGen, variant uniform (method source_uniform: one source per attempt, rule ranked_subset).
+# Published as Mayfull/Mimicgen-source_uniform (one file per task, 1,000 demos, 84x84 images, card configs/publish/mimicgen_source_uniform.yaml).
+# Use with GENERATOR=mimicgen SCENE=ours SELECTION=official METHOD=source_uniform OBSERVATION=image GENERATION=hub_source_uniform.
+name: hub_source_uniform
+hub:
+  repo_id: Mayfull/Mimicgen-source_uniform
+  filename: ${task.name}.hdf5
+  made_with: {generator: mimicgen, scene: ours, selection: official, method: source_uniform, observation: image}

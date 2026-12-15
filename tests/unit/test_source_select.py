@@ -173,7 +173,7 @@ def test_the_mininter_method_file_builds_the_mixer_with_the_papers_weight():
     assert method.name == "mininter" and method.labels == "executed" and not method.is_identity
     assert isinstance(method.mixer, SourceSelectMixer) and method.mixer.wants_plan
     assert method.mixer.describe() == {"type": "source_select", "rule": "min_interpolation", "rotation_weight": 0.5}
-    assert sorted(RULES) == ["min_interpolation"]
+    assert sorted(RULES) == ["min_interpolation", "ranked_subset"]
     with pytest.raises(ValueError, match="mixing.rule 'nearest' unknown"):
         build_method({"name": "x", "mixing": {"enabled": True, "type": "source_select", "rule": "nearest"}}, chunk_seed=0)
     with pytest.raises(ValueError, match="needs mixing.rotation_weight"):

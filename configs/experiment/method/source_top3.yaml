@@ -1,0 +1,10 @@
+# Source-subset experiment (2026-12-16), variant "top-3": every attempt replays one source demonstration drawn uniformly
+# from the three with the highest episode success of the task's source ranking (rule ranked_subset, as source_top1).
+name: source_top3
+mixing:
+  enabled: true
+  type: source_select
+  rule: ranked_subset
+  ranking: ${generator.name}/${task.name}
+  top_k: 3
+labels: executed
