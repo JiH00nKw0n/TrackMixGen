@@ -2,7 +2,7 @@
 # Rescue-rate experiment of one MimicGen task: on the same SCENES scenes, the generator with each source demonstration
 # alone (method none, one source for the whole attempt) and the mixing method (METHOD, its own selection), one attempt per
 # scene; then scripts/rescue_report.py: the scenes where every single source fails, and on how many of those the method
-# succeeds. Scene i is chunk i of generation test/rescue_scenes (one attempt per chunk, chunk seed 90000 + i + 1) in every
+# succeeds. Scene i is chunk i of generation test/rescue_pilot (one attempt per chunk, chunk seed 90000 + i + 1) in every
 # pool, so all runs of a scene start from the same object poses (the report checks it). Resumable: finished chunks are
 # kept, and a larger SCENES extends every pool with the next chunks.
 #   CLUSTER=isaac TASK=threading SCENES=15 scripts/rescue_rate.sh
@@ -17,7 +17,7 @@ GENERATOR=mimicgen      # single-source runs use MimicGen's experiment.source.st
 : "${TASK:?set TASK, e.g. TASK=threading}"
 CLUSTER=${CLUSTER:-local}; SCENE=${SCENE:-ours_hard}; SCENES=${SCENES:-100}; METHOD=${METHOD:-skillmix}
 MIX_SELECTION=${MIX_SELECTION:-ours}; BASE_SELECTION=${BASE_SELECTION:-official}; MAKE_ARGS=${MAKE_ARGS:-}
-GENERATION=test/rescue_scenes; NAME=${GENERATION##*/}
+GENERATION=test/rescue_pilot; NAME=${GENERATION##*/}
 TASK_FILE=$REPO/configs/experiment/generator/$GENERATOR/task/$TASK.yaml
 [ -f "$TASK_FILE" ] || { echo "unknown task $TASK: no $TASK_FILE" >&2; exit 2; }
 NUM_SOURCES=$(sed -nE 's/^num_sources: *([0-9]+).*/\1/p' "$TASK_FILE")

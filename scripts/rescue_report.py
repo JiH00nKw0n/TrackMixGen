@@ -4,7 +4,7 @@ fails with every single source demonstration does the method succeed.
 
   scripts/rescue_report.py --base <pool of source 0> <pool of source 1> ... --mix <pool of the method> [--bins 3] [--json out]
 
-Every pool must have been made with the same chunk plan of one attempt per chunk (generation=test/rescue_scenes), so the
+Every pool must have been made with the same chunk plan of one attempt per chunk (generation=test/rescue_pilot), so the
 chunk ``seed<s>`` of every pool is the same scene. Per scene, from ``chunks/seed<s>/records/attempts.jsonl`` and
 ``CHUNK_DONE.json``:
 - a run is complete when its chunk finished (``CHUNK_DONE.json``); an unfinished chunk is a failed run of the process (for
