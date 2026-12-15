@@ -11,6 +11,7 @@
 #   selection the method's pools are made and its rule files fitted with), BASE_SELECTION (official), MAKE_ARGS (extra
 #   make variables of every `make generate`, e.g. "DOCKER_GPU=" for a container without GPUs: nothing is rendered),
 #   SEEDS_FILE (one chunk seed per line, e.g. the scenes scripts/rescue_screen.py selected; SCENES is then its line count)
+#   WORKERS (the cluster's: chunk processes of each pool at once; cluster.workers and cluster.max_workers),
 #   and POOL_NAME (rescue_pilot: the pools are <POOL_NAME>_src<k> and <POOL_NAME>; give a run on chosen seeds its own name).
 # The number of sources is the task config's num_sources. Logs and the report: <data root>/logs/rescue_<task>_<scene>/.
 set -uo pipefail
@@ -20,11 +21,11 @@ GENERATOR=mimicgen      # single-source runs use MimicGen's experiment.source.st
 CLUSTER=${CLUSTER:-local}; SCENE=${SCENE:-ours_hard}; SCENES=${SCENES:-100}; METHOD=${METHOD:-skillmix}
 MIX_SELECTION=${MIX_SELECTION:-ours}; BASE_SELECTION=${BASE_SELECTION:-official}; MAKE_ARGS=${MAKE_ARGS:-}
 GENERATION=test/rescue_pilot; NAME=${POOL_NAME:-${GENERATION##*/}}; SEEDS_FILE=${SEEDS_FILE:-}
-PLAN=""
+PLAN="${WORKERS:+cluster.workers=$WORKERS cluster.max_workers=$WORKERS}"
 if [ -n "$SEEDS_FILE" ]; then
   [ -s "$SEEDS_FILE" ] || { echo "SEEDS_FILE $SEEDS_FILE is empty or missing" >&2; exit 2; }
   SCENES=$(grep -c . "$SEEDS_FILE")
-  PLAN="generation.seeds=[$(grep . "$SEEDS_FILE" | paste -sd, -)]"
+  PLAN="$PLAN generation.seeds=[$(grep . "$SEEDS_FILE" | paste -sd, -)]"
 fi
 TASK_FILE=$REPO/configs/experiment/generator/$GENERATOR/task/$TASK.yaml
 [ -f "$TASK_FILE" ] || { echo "unknown task $TASK: no $TASK_FILE" >&2; exit 2; }
