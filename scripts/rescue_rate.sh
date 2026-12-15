@@ -56,7 +56,7 @@ generate() {   # generate <label> <selection> <method> <overrides>: one pool of 
   else
     n=$(echo $GPUS | wc -w)
     for g in $GPUS; do
-      make_generate "$LOG/$label.gpu$g.log" "$2" "$3" "$4 generation.shard=[$i,$n]" "$GPU_VARIABLE=$g" &
+      make_generate "$LOG/$label.shard$i.gpu$g.log" "$2" "$3" "$4 generation.shard=[$i,$n]" "$GPU_VARIABLE=$g" &
       i=$((i + 1))
     done
     for g in $GPUS; do wait -n || rc=1; done
