@@ -120,6 +120,28 @@ def effective_reach_constraint(scene: Mapping) -> dict | None:
     return next((reach_constraint(n) for n in reversed(scene_chain(scene)) if reach_constraint(n)), None)
 
 
+def difficulty_constraint(node: Mapping, task_name: str) -> dict | None:
+    """The enabled difficulty-lower-bound constraint of one scene node for ``task_name``, or None.
+
+    Same family as the reach constraint: a reset-rejection that redraws the scene until it lies in the far/high-yaw
+    half of the task's own range. The node holds ``difficulty_constraint: {<task>: {...}}`` with, per task object,
+    the world placements of the source demonstrations (``source_poses: {obj: [[x, y, yaw], ...]}``) and the
+    calibration ``stats`` (``D_mean/D_std/A_mean/A_std`` of the combined position-distance ``D`` and mean yaw-distance
+    ``A`` over the full range, and ``score_min`` = the median of the combined z-score ``z(D)+z(A)``, i.e. the top 50 %).
+    ``stats`` are produced once by ``scripts/rescue_calibrate.py`` and written into the scene file (data, not code).
+    """
+    block = node.get("difficulty_constraint")
+    if not isinstance(block, Mapping):
+        return None
+    dc = block.get(task_name)
+    if not isinstance(dc, Mapping) or not dc.get("enabled", False):
+        return None
+    src = {k: [[float(x), float(y), float(z)] for (x, y, z) in v] for k, v in dc["source_poses"].items()}
+    st = dc["stats"]
+    stats = {k: float(st[k]) for k in ("D_mean", "D_std", "A_mean", "A_std", "score_min")}
+    return {"source_poses": src, "stats": stats, "max_rejects": int(dc.get("max_rejects", 2000))}
+
+
 def env_class_name(task: Mapping, scene: Mapping) -> str:
     """``<task.env_prefix>_<scene.env_suffix>``, or the scene's ``env_class`` pattern formatted with the prefix.
 
@@ -180,6 +202,26 @@ def make_object_xy(interface_name: str) -> Callable:
     return object_xy
 
 
+def make_object_pose(interface_name: str) -> Callable:
+    """Build ``object_pose(env) -> {object: (x, y, yaw)}`` through the MimicGen interface class; ``yaw`` is the
+    world z-rotation of the object's frame (``atan2(R10, R00)``), as the difficulty constraint compares it with the
+    source demonstrations' yaw."""
+    def object_pose(env) -> dict:
+        poses = env_interface(interface_name, env).get_object_poses()
+        out = {}
+        for k, p in poses.items():
+            P = np.asarray(p)
+            out[k] = (float(P[0, 3]), float(P[1, 3]), float(np.arctan2(P[1, 0], P[0, 0])))
+        return out
+
+    return object_pose
+
+
+def _wrap_angle(a):
+    """Signed angle(s) wrapped to (-pi, pi]."""
+    return (np.asarray(a) + np.pi) % (2 * np.pi) - np.pi
+
+
 def make_reach_reset(parent: type, constraint: Mapping, object_xy: Callable, label: str) -> Callable:
     """Build a ``reset`` that redraws the scene until every object lies within the radius of the base and
     stores the reject count and distances on the env (``SCENE_META_ATTR``).
@@ -202,6 +244,46 @@ def make_reach_reset(parent: type, constraint: Mapping, object_xy: Callable, lab
         from robosuite.utils import RandomizationError
 
         raise RandomizationError(f"{type(self).__name__}: no reset with all objects within {radius} m of the base "
+                                 f"in {max_rejects} draws")
+
+    return reset
+
+
+def make_difficulty_reset(parent: type, constraint: Mapping, object_pose: Callable, label: str) -> Callable:
+    """Build a ``reset`` that redraws ``parent.reset`` (already reach-constrained, since ``parent`` is the scene's
+    reach class) until the scene's combined difficulty score lies in the top half of the task's own range, and records
+    the score and reject count under ``SCENE_META_ATTR`` alongside the reach meta.
+
+    Per reset: ``D = sum_o min_i dist_xy(object_o, source_i)`` and ``A = mean_o min_i |wrap(yaw_o - yaw_i)|``; the
+    combined score is ``(D - D_mean)/D_std + (A - A_mean)/A_std`` and the draw is accepted when it is ``>= score_min``.
+    """
+    src = {k: np.asarray(v, dtype=float) for k, v in constraint["source_poses"].items()}
+    st = constraint["stats"]
+    d_mean, d_std, a_mean, a_std, score_min = (st["D_mean"], st["D_std"], st["A_mean"], st["A_std"], st["score_min"])
+    max_rejects = int(constraint["max_rejects"])
+
+    def reset(self):
+        n_reject = 0
+        for _ in range(max_rejects):
+            out = parent.reset(self)
+            poses = object_pose(self)
+            dist_sum, ang = 0.0, []
+            for k, P in src.items():
+                x, y, yaw = poses[k]
+                dist_sum += float(np.min(np.hypot(P[:, 0] - x, P[:, 1] - y)))
+                ang.append(float(np.min(np.abs(_wrap_angle(P[:, 2] - yaw)))))
+            a_val = float(np.mean(ang)) if ang else 0.0
+            score = (dist_sum - d_mean) / d_std + (a_val - a_mean) / a_std
+            if score >= score_min:
+                meta = dict(getattr(self, SCENE_META_ATTR, None) or {})
+                meta["difficulty"] = {"scene": label, "D": round(dist_sum, 4), "A": round(a_val, 4),
+                                      "score": round(score, 4), "n_reject_diff": n_reject}
+                setattr(self, SCENE_META_ATTR, meta)
+                return out
+            n_reject += 1
+        from robosuite.utils import RandomizationError
+
+        raise RandomizationError(f"{type(self).__name__}: no reset in the far/high-yaw half (score >= {score_min}) "
                                  f"in {max_rejects} draws")
 
     return reset
@@ -248,6 +330,11 @@ def register_env_class(task: Mapping, scene: Mapping, *, interface_name: str | N
         constraint = reach_constraint(node)
         if constraint is not None:
             attrs["reset"] = make_reach_reset(parent, constraint, object_xy, str(node["name"]))
+        difficulty = difficulty_constraint(node, task_name)
+        if difficulty is not None:
+            # parent already applies this scene chain's reach constraint, so the difficulty reset only adds the
+            # far/high-yaw rejection on top of a reach-valid draw. A node carries either reach or difficulty (never both).
+            attrs["reset"] = make_difficulty_reset(parent, difficulty, make_object_pose(str(interface)), str(node["name"]))
         if cls_name == parent_name:
             if attrs:
                 raise ValueError(f"scene {node['name']} modifies the environment but keeps the name {cls_name}")
