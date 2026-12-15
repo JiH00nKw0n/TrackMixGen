@@ -1,0 +1,17 @@
+# ours_hard with y left as in ours (rescue-rate experiment, 2026-12-15): each object's x range cut to the far half from the
+# robot (the larger-x half; the robot base is at world x -0.56) and its z_rot range to the upper half, y unchanged. For
+# Three Piece Assembly, whose three objects share one x-y square, cutting y as well (ours_hard) left too little room to place
+# them apart: robosuite's placement sampler gave up (RandomizationError) in 154 of 200 resets, against 9 of 200 with y kept
+# (Isaac, 2026-12-15). Only the tasks listed here are narrowed; everything else comes from the parent `ours`. Registered
+# environment class: <env_prefix>_OURS_HARD_X, a subclass of <env_prefix>_OURS.
+name: ours_hard_x
+generator: mimicgen
+parent: ours
+env_suffix: OURS_HARD_X
+override_bounds: true
+table_clip_m: 0.35
+bounds:
+  three_piece_assembly:                 # ours: every object x, y [-0.22, 0.22]; base z_rot [-20, 20] deg, pieces [45, 135] deg
+    base: {x: [0.0, 0.22], y: [-0.22, 0.22], z_rot: [0.0, 0.3490658503988659], reference: table_offset}
+    piece_1: {x: [0.0, 0.22], y: [-0.22, 0.22], z_rot: [1.5707963267948966, 2.356194490192345], reference: table_offset}
+    piece_2: {x: [0.0, 0.22], y: [-0.22, 0.22], z_rot: [1.5707963267948966, 2.356194490192345], reference: table_offset}

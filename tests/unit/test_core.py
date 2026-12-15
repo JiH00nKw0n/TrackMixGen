@@ -66,3 +66,18 @@ def test_seed_all_seeds_env_torch_numpy_and_random(monkeypatch):
     random.seed(7)
     np.random.seed(7)
     assert drawn == (random.random(), np.random.random()) and torch_seeds == [big, 7] and env_seeds == [big]
+
+
+def test_plan_of_listed_seeds():
+    """generation.seeds: one chunk per listed seed, in list order; attempts must match."""
+    from tmg.core.chunks import plan_of
+
+    plan = plan_of({"name": "p", "attempts": 3, "chunk": 1, "seed_offset": 90000, "seeds": [7, 3, 11]})
+    assert [(c.index, c.seed, c.attempts) for c in plan] == [(0, 7, 1), (1, 3, 1), (2, 11, 1)]
+    assert [c.seed for c in plan_of({"name": "p", "attempts": 2, "chunk": 1, "seed_offset": 5, "seeds": None})] == [6, 7]
+    import pytest
+
+    with pytest.raises(ValueError):
+        plan_of({"name": "p", "attempts": 5, "chunk": 1, "seed_offset": 0, "seeds": [7, 3]})
+    with pytest.raises(ValueError):
+        plan_of({"name": "p", "attempts": 2, "chunk": 1, "seed_offset": 0, "seeds": [7, 7]})

@@ -12,6 +12,8 @@ name: rescue_pilot
 attempts: 100
 chunk: 1
 seed_offset: 90000
+seeds: null                         # or a list of chunk seeds, one chunk per seed (scenes chosen by seed,
+                                    # scripts/rescue_screen.py); attempts must then be len(seeds) x chunk
 chunk_retries: 0
 protocol:
   keep_failed: false
