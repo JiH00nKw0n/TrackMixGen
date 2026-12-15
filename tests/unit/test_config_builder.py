@@ -62,3 +62,13 @@ def test_nearest_selection_sets_every_subtask_and_keeps_the_task_official_per_su
         assert sub["selection_strategy"] == "nearest_neighbor_object" and sub["selection_strategy_kwargs"] == {"nn_k": 3}, key
     again = build_generation_config(TEMPLATE, protocol, official_select_src_per_subtask=True, **args)
     assert again["experiment"]["generation"]["select_src_per_subtask"] is True
+
+
+def test_source_demo_start_selects_one_source_and_is_optional():
+    """generation.protocol.source_demo_start (optional) with num_source_demos 1: MimicGen loads that one demonstration."""
+    cfg = build_generation_config(TEMPLATE, dict(PROTOCOL, num_source_demos=1, source_demo_start=3), env_name="Square_D1",
+                                  source_dataset="/data/s.hdf5", output_folder="/out", attempts=1, seed=90001)
+    assert cfg["experiment"]["source"]["start"] == 3 and cfg["experiment"]["source"]["n"] == 1
+    cfg = build_generation_config(TEMPLATE, PROTOCOL, env_name="Square_D1", source_dataset="/data/s.hdf5",
+                                  output_folder="/out", attempts=1, seed=90001)
+    assert cfg["experiment"]["source"]["start"] is None and cfg["experiment"]["source"]["n"] is None

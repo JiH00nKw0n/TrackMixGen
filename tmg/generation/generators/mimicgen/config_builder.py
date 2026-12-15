@@ -9,6 +9,10 @@ from pathlib import Path
 PROTOCOL_KEYS = ("keep_failed", "max_num_failures", "guarantee", "select_src_per_subtask", "selection_strategy",
                  "selection_strategy_kwargs", "action_noise", "interpolation_steps", "num_fixed_steps", "collect_obs",
                  "camera_names", "camera_size", "render_video", "num_source_demos")
+# Protocol keys a generation config may leave out. They are not in the base protocol, so the chunk identities of pools
+# made without them stay as they were. source_demo_start: index of the first source demonstration loaded (MimicGen's
+# experiment.source.start; with num_source_demos 1, one chosen demonstration is the only source of every attempt).
+OPTIONAL_PROTOCOL_KEYS = ("source_demo_start",)
 SUBTASK_PREFIX = "subtask_"
 
 
@@ -45,7 +49,8 @@ def build_generation_config(template: Mapping, protocol: Mapping, *, env_name: s
     Args:
         template: the official template json (``exps/templates/robosuite/<task>.json``), left unmodified.
         protocol: the ``generation.protocol`` mapping (attempt count policy, source selection, noise, stitch
-            steps, observations, rendering). ``select_src_per_subtask`` and ``selection_strategy`` set to null keep
+            steps, observations, rendering; optionally the first source demonstration, ``OPTIONAL_PROTOCOL_KEYS``).
+            ``select_src_per_subtask`` and ``selection_strategy`` set to null keep
             the task's official source selection: the template's selection strategy per subtask, and the template's
             ``select_src_per_subtask`` unless ``official_select_src_per_subtask`` overrides it.
         env_name: registered environment class to generate in.
@@ -74,6 +79,7 @@ def build_generation_config(template: Mapping, protocol: Mapping, *, env_name: s
     experiment["max_num_failures"] = protocol["max_num_failures"]
     experiment["source"]["dataset_path"] = str(source_dataset)
     experiment["source"]["n"] = protocol["num_source_demos"]
+    experiment["source"]["start"] = protocol.get("source_demo_start")
     generation = experiment["generation"]
     generation["path"] = str(output_folder)
     generation["num_trials"] = int(attempts)

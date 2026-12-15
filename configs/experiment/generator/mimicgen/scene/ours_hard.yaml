@@ -1,0 +1,24 @@
+# The hard half of `ours` (rescue-rate experiment, 2026-12-15): each object's x, y and z_rot ranges of `ours` cut to
+# one half, the half that moves the object away from the robot and turns it most, nothing else changed.
+#   x: the far half from the robot (the robot base is at world x -0.56, so the larger-x half),
+#   y: the half farther from the robot's y = 0 (a range symmetric about 0 takes its +y half),
+#   z_rot: the upper half.
+# Only the tasks listed here are narrowed; every other task, the table clip and the reach constraint (every object within
+# 0.85 m of the base, redrawn otherwise) come from the parent `ours`. With these ranges no object can lie beyond 0.85 m
+# of the base, so the reach constraint never redraws. Registered environment class: <env_prefix>_OURS_HARD, a subclass of
+# <env_prefix>_OURS.
+name: ours_hard
+generator: mimicgen
+parent: ours
+env_suffix: OURS_HARD
+override_bounds: true
+table_clip_m: 0.35
+bounds:
+  threading:                            # ours: needle x [-0.25, 0.1] y [0.125, 0.275] z_rot [-210, 30] deg;
+                                        #       tripod x [-0.15, 0.2] y [-0.2, -0.1] z_rot [30, 150] deg
+    needle: {x: [-0.075, 0.1], y: [0.2, 0.275], z_rot: [-1.5707963267948966, 0.5235987755982988], reference: table_offset}
+    tripod: {x: [0.025, 0.2], y: [-0.2, -0.15], z_rot: [1.5707963267948966, 2.6179938779914944], reference: table_offset}
+  three_piece_assembly:                 # ours: every object x, y [-0.22, 0.22]; base z_rot [-20, 20] deg, pieces [45, 135] deg
+    base: {x: [0.0, 0.22], y: [0.0, 0.22], z_rot: [0.0, 0.3490658503988659], reference: table_offset}
+    piece_1: {x: [0.0, 0.22], y: [0.0, 0.22], z_rot: [1.5707963267948966, 2.356194490192345], reference: table_offset}
+    piece_2: {x: [0.0, 0.22], y: [0.0, 0.22], z_rot: [1.5707963267948966, 2.356194490192345], reference: table_offset}
