@@ -1,0 +1,99 @@
+# Source ranking of mimicgen three_piece_assembly by episode success (tmg.generation.source_ranking):
+# per source, the generation attempts that replayed it for every subtask and how many succeeded; `order` lists
+# the sources by rate, highest first (ties: lower index). Written by scripts/rank_sources.py; do not edit.
+generator: mimicgen
+task: three_piece_assembly
+measure: episode_success
+num_sources: 10
+basis: MimicGen official selection (one source per attempt, uniform), method none, scene ours, 84x84 image pools on the A100
+pools:
+- pool: /data/pools/mimicgen/three_piece_assembly/ours/official/none/pool_topup
+  selection:
+  - generator_uniform
+  chunks: 7
+  attempts: 1750
+attempts: 1750
+successes: 557
+rate: 0.3183
+order:
+- 3
+- 7
+- 8
+- 9
+- 5
+- 4
+- 0
+- 1
+- 2
+- 6
+sources:
+  0:
+    attempts: 184
+    successes: 55
+    rate: 0.2989
+    ci95:
+    - 0.2374
+    - 0.3686
+  1:
+    attempts: 181
+    successes: 40
+    rate: 0.221
+    ci95:
+    - 0.1667
+    - 0.2869
+  2:
+    attempts: 173
+    successes: 38
+    rate: 0.2197
+    ci95:
+    - 0.1644
+    - 0.2871
+  3:
+    attempts: 200
+    successes: 85
+    rate: 0.425
+    ci95:
+    - 0.3585
+    - 0.4943
+  4:
+    attempts: 175
+    successes: 58
+    rate: 0.3314
+    ci95:
+    - 0.266
+    - 0.4041
+  5:
+    attempts: 148
+    successes: 51
+    rate: 0.3446
+    ci95:
+    - 0.2728
+    - 0.4242
+  6:
+    attempts: 181
+    successes: 35
+    rate: 0.1934
+    ci95:
+    - 0.1425
+    - 0.257
+  7:
+    attempts: 159
+    successes: 63
+    rate: 0.3962
+    ci95:
+    - 0.3235
+    - 0.4738
+  8:
+    attempts: 187
+    successes: 73
+    rate: 0.3904
+    ci95:
+    - 0.3233
+    - 0.4618
+  9:
+    attempts: 162
+    successes: 59
+    rate: 0.3642
+    ci95:
+    - 0.294
+    - 0.4406

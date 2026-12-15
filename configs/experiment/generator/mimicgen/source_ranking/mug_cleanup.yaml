@@ -1,0 +1,99 @@
+# Source ranking of mimicgen mug_cleanup by episode success (tmg.generation.source_ranking):
+# per source, the generation attempts that replayed it for every subtask and how many succeeded; `order` lists
+# the sources by rate, highest first (ties: lower index). Written by scripts/rank_sources.py; do not edit.
+generator: mimicgen
+task: mug_cleanup
+measure: episode_success
+num_sources: 10
+basis: MimicGen official selection (one source per attempt, uniform), method none, scene ours, 84x84 image pools on the A100
+pools:
+- pool: /data/pools/mimicgen/mug_cleanup/ours/official/none/pool_topup
+  selection:
+  - generator_uniform
+  chunks: 12
+  attempts: 3000
+attempts: 3000
+successes: 579
+rate: 0.193
+order:
+- 2
+- 6
+- 3
+- 4
+- 8
+- 9
+- 1
+- 0
+- 5
+- 7
+sources:
+  0:
+    attempts: 302
+    successes: 27
+    rate: 0.0894
+    ci95:
+    - 0.0622
+    - 0.127
+  1:
+    attempts: 282
+    successes: 39
+    rate: 0.1383
+    ci95:
+    - 0.1028
+    - 0.1835
+  2:
+    attempts: 312
+    successes: 152
+    rate: 0.4872
+    ci95:
+    - 0.4322
+    - 0.5425
+  3:
+    attempts: 318
+    successes: 83
+    rate: 0.261
+    ci95:
+    - 0.2158
+    - 0.3119
+  4:
+    attempts: 311
+    successes: 67
+    rate: 0.2154
+    ci95:
+    - 0.1734
+    - 0.2645
+  5:
+    attempts: 286
+    successes: 19
+    rate: 0.0664
+    ci95:
+    - 0.0429
+    - 0.1014
+  6:
+    attempts: 316
+    successes: 90
+    rate: 0.2848
+    ci95:
+    - 0.2379
+    - 0.3369
+  7:
+    attempts: 311
+    successes: 0
+    rate: 0.0
+    ci95:
+    - 0.0
+    - 0.0122
+  8:
+    attempts: 282
+    successes: 57
+    rate: 0.2021
+    ci95:
+    - 0.1594
+    - 0.2529
+  9:
+    attempts: 280
+    successes: 45
+    rate: 0.1607
+    ci95:
+    - 0.1223
+    - 0.2083
