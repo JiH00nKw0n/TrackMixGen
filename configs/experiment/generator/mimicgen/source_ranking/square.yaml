@@ -1,0 +1,100 @@
+# Source ranking of mimicgen square by episode success (tmg.generation.source_ranking):
+# per source, the generation attempts that replayed it for every subtask and how many succeeded; `order` lists
+# the sources by rate, highest first (ties: lower index). Written by scripts/rank_sources.py; do not edit.
+generator: mimicgen
+task: square
+measure: episode_success
+num_sources: 10
+basis: source_uniform pool (ranked_subset over every source, one source per attempt), selection official, scene ours, 84x84
+  images, A100
+pools:
+- pool: /data/pools/mimicgen/square/ours/official/source_uniform/pool_robosuite_image
+  selection:
+  - ranked_subset_all
+  chunks: 23
+  attempts: 5750
+attempts: 5750
+successes: 1231
+rate: 0.2141
+order:
+- 5
+- 6
+- 9
+- 2
+- 1
+- 0
+- 7
+- 4
+- 3
+- 8
+sources:
+  0:
+    attempts: 566
+    successes: 106
+    rate: 0.1873
+    ci95:
+    - 0.1573
+    - 0.2215
+  1:
+    attempts: 530
+    successes: 120
+    rate: 0.2264
+    ci95:
+    - 0.1928
+    - 0.2639
+  2:
+    attempts: 607
+    successes: 153
+    rate: 0.2521
+    ci95:
+    - 0.2192
+    - 0.2881
+  3:
+    attempts: 561
+    successes: 41
+    rate: 0.0731
+    ci95:
+    - 0.0543
+    - 0.0976
+  4:
+    attempts: 557
+    successes: 84
+    rate: 0.1508
+    ci95:
+    - 0.1235
+    - 0.1829
+  5:
+    attempts: 573
+    successes: 222
+    rate: 0.3874
+    ci95:
+    - 0.3484
+    - 0.4279
+  6:
+    attempts: 601
+    successes: 190
+    rate: 0.3161
+    ci95:
+    - 0.2802
+    - 0.3544
+  7:
+    attempts: 576
+    successes: 101
+    rate: 0.1753
+    ci95:
+    - 0.1465
+    - 0.2085
+  8:
+    attempts: 581
+    successes: 40
+    rate: 0.0688
+    ci95:
+    - 0.051
+    - 0.0924
+  9:
+    attempts: 598
+    successes: 174
+    rate: 0.291
+    ci95:
+    - 0.256
+    - 0.3286
