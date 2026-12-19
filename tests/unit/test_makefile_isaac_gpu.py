@@ -99,7 +99,7 @@ def test_the_guard_reads_the_configs_not_generator_cluster_or_image_names():
 @pytest.mark.parametrize("generator,method,kind,generation", [
     ("mimicgen", "skillmix", "ours", "hub_highres"),
     ("mimicgen", "skillmix", "baseline", "hub_baseline_highres"),
-    ("mimicgen", "skillmix_nearest", "ours", "hub_highres_nearest"),
+    ("mimicgen", "skillmix_nearest", "ours", "hub_highres"),            # Stack Three: its file of hub_highres
     ("mimicgen", "skillmix_nearest", "baseline", "hub_baseline_highres_regen"),
     ("dexmimicgen", "skillmix_nearest", "ours", "hub_twosize"),          # one generation; the record names the method
     ("softmimicgen", "skillmix", "baseline", "hub_twosize_baseline"),

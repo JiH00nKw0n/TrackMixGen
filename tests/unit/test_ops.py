@@ -148,6 +148,8 @@ def test_the_checkpoint_mover_gives_every_dataset_its_own_path(tmp_path, monkeyp
              ("cpgen", "ours", "skillmix_nearest", "hub_rerender"): "skillmix_nearest"}
     assert {k: mover.kind_of(*k) for k in table} == table
     assert mover.kind_of("mimicgen", "official", "none", "hub_baseline") == "official-none-hub_baseline"
+    # since 2026-12-19 the Stack Three file of hub_highres is the SkillMix-nearest file: the same data, the same path
+    assert mover.kind_of("mimicgen", "nearest", "skillmix_nearest", "hub_highres") == "skillmix_nearest"
     paths = set()
     for generator, sel, meth, gen in table:
         run = tmp_path / "tmg_data" / "runs" / generator / "square" / "ours" / sel / meth / gen / "image_highres" / "pi05" / "seed202601"

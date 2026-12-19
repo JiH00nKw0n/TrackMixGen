@@ -35,7 +35,8 @@ KINDS = {
     ("mimicgen", "official", "none", "hub_baseline_highres"): "baseline",
     ("mimicgen", "official", "none", "hub_baseline_highres_regen"): "official_regen",
     ("mimicgen", "ours", "skillmix", "hub_highres"): "skillmix",
-    ("mimicgen", "nearest", "skillmix_nearest", "hub_highres_nearest"): "skillmix_nearest",
+    ("mimicgen", "nearest", "skillmix_nearest", "hub_highres_nearest"): "skillmix_nearest",   # runs made before 2026-12-19
+    ("mimicgen", "nearest", "skillmix_nearest", "hub_highres"): "skillmix_nearest",   # Stack Three: the same file since then
     ("cpgen", "official", "none", "hub_rerender_baseline"): "baseline",
     ("cpgen", "ours", "skillmix", "hub_rerender"): "skillmix",
     ("cpgen", "ours", "skillmix_nearest", "hub_rerender"): "skillmix_nearest",

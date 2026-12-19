@@ -6,7 +6,9 @@ defaults:
 # path (.../<method>/hub/<observation>/n<size>_seed<seed>.hdf5) when that file is missing; train, validate and evaluate
 # with the same GENERATION=hub. The file is used as it is: it must hold `size` demonstrations (1,000 per task), and the
 # command line must name what the files were `made_with` (GENERATOR=mimicgen SCENE=ours SELECTION=ours METHOD=skillmix
-# OBSERVATION=image), because those names are the dataset and run folders; any other choice is refused. There is no pool:
+# OBSERVATION=image; a task whose file was made otherwise states it in its task config, `hub_skillmix`: Stack Three
+# SELECTION=nearest METHOD=skillmix_nearest), because those names are the dataset and run folders; any other choice is
+# refused. There is no pool:
 # `tmg generate` refuses this config. The fixed evaluation scenes (`make resets`) are still drawn locally.
 name: hub
 hub:
@@ -14,4 +16,5 @@ hub:
   repo_type: dataset
   filename: ${task.name}.hdf5          # file name in the repository
   revision: null                       # branch, tag or commit; null = the default branch
-  made_with: {generator: mimicgen, scene: ours, selection: ours, method: skillmix, observation: image}
+  made_with: {generator: mimicgen, scene: ours, observation: image,
+              selection: '${oc.select:task.hub_skillmix.selection,ours}', method: '${oc.select:task.hub_skillmix.method,skillmix}'}

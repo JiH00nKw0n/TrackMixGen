@@ -366,39 +366,48 @@ def _published(tmp_path, demos=1000):
     return path
 
 
-@pytest.mark.parametrize("task", ["square", "stack_three"])
-def test_the_skillmix_nearest_highres_datasets_are_fetched_under_the_nearest_selection(tmp_path, monkeypatch, task):
-    """hub_highres_nearest: <task>.hdf5 of Mayfull/Mimicgen-skillmix_nearest-highresolution, filed under
-    selection nearest and method skillmix_nearest; every other selection, method or observation is refused before anything
-    is downloaded, since the download would be filed under those names."""
+@pytest.mark.parametrize("generation,observation,repo", [("hub", "image", "Mayfull/Mimicgen-skillmix"),
+                                                         ("hub_highres", "image_highres", "Mayfull/Mimicgen-skillmix-highresolution")])
+@pytest.mark.parametrize("task,selection,method", [("square", "ours", "skillmix"),
+                                                   ("stack_three", "nearest", "skillmix_nearest")])
+def test_the_skillmix_hub_files_are_fetched_under_the_names_of_their_task(tmp_path, monkeypatch, generation, observation,
+                                                                           repo, task, selection, method):
+    """hub and hub_highres: <task>.hdf5 of the SkillMix repositories, filed under the selection and method the task's file
+    was made with (the task config's hub_skillmix; selection ours and method skillmix without one). Any other selection,
+    method or observation is refused before anything is downloaded, since the download would be filed under those names."""
     from tmg.data import dataset as ds
 
     monkeypatch.setenv("TMG_DATA_ROOT", str(tmp_path))
-    ours = ["scene=ours", "selection=nearest", "method=skillmix_nearest", "generation=hub_highres_nearest"]
-    plain = resolved(compose("dataset", [f"task={task}", "observation=image_highres", *ours]))
+    ours = ["scene=ours", f"selection={selection}", f"method={method}", f"generation={generation}"]
+    plain = resolved(compose("dataset", [f"task={task}", f"observation={observation}", *ours]))
     hub = plain["generation"]["hub"]
-    assert (hub["repo_id"], hub["filename"], hub["revision"]) == (
-        "Mayfull/Mimicgen-skillmix_nearest-highresolution", f"{task}.hdf5", None)
+    assert (hub["repo_id"], hub["filename"], hub["revision"]) == (repo, f"{task}.hdf5", None)
+    assert (hub["made_with"]["selection"], hub["made_with"]["method"]) == (selection, method)
     assert plain["output"].endswith(
-        f"/datasets/mimicgen/{task}/ours/nearest/skillmix_nearest/hub_highres_nearest/image_highres/n1000_seed0.hdf5")
+        f"/datasets/mimicgen/{task}/ours/{selection}/{method}/{generation}/{observation}/n1000_seed0.hdf5")
     published, calls = _published(tmp_path), []
     summary = ds.fetch_hub_dataset(plain, Path(plain["output"]), download=lambda **kw: calls.append(kw) or str(published))
-    assert calls == [{"repo_id": "Mayfull/Mimicgen-skillmix_nearest-highresolution", "filename": f"{task}.hdf5",
-                      "repo_type": "dataset", "revision": None}]
-    assert summary["demos"] == 1000 and (summary["method"], summary["generation"]) == ("skillmix_nearest", "hub_highres_nearest")
-    train = resolved(compose("train", [f"task={task}", "observation=image_highres", "policy=pi05", *ours]))
-    assert train["dataset"]["path"] == plain["output"]
-    for wrong, refused in ((["selection=ours", "method=skillmix_nearest"], "'selection': 'ours'"),
-                           (["selection=nearest", "method=skillmix"], "'method': 'skillmix'"),
+    assert calls == [{"repo_id": repo, "filename": f"{task}.hdf5", "repo_type": "dataset", "revision": None}]
+    assert summary["demos"] == 1000 and (summary["method"], summary["generation"]) == (method, generation)
+    other_selection, other_method = ("nearest", "skillmix_nearest") if selection == "ours" else ("ours", "skillmix")
+    for wrong, refused in (([f"selection={other_selection}", f"method={method}"], f"'selection': '{other_selection}'"),
+                           ([f"selection={selection}", f"method={other_method}"], f"'method': '{other_method}'"),
                            (["selection=official", "method=none"], "'selection': 'official'")):
-        other = resolved(compose("dataset", [f"task={task}", "scene=ours", "observation=image_highres",
-                                             "generation=hub_highres_nearest", *wrong]))
+        other = resolved(compose("dataset", [f"task={task}", "scene=ours", f"observation={observation}",
+                                             f"generation={generation}", *wrong]))
         with pytest.raises(ds.DatasetError, match=refused):
             ds.fetch_hub_dataset(other, tmp_path / "x.hdf5", download=lambda **kw: pytest.fail("downloaded"))
-    low = resolved(compose("dataset", [f"task={task}", "observation=image", *ours]))
-    with pytest.raises(ds.DatasetError, match="'observation': 'image'"):
+    low = resolved(compose("dataset", [f"task={task}", "observation=low_dim", *ours]))
+    with pytest.raises(ds.DatasetError, match="'observation': 'low_dim'"):
         ds.fetch_hub_dataset(low, tmp_path / "x.hdf5", download=lambda **kw: pytest.fail("downloaded"))
 
+
+def test_no_generation_names_the_separate_skillmix_nearest_repository():
+    """2026-12-19: the Stack Three SkillMix-nearest file is the Stack Three file of hub and hub_highres; the repository
+    Mayfull/Mimicgen-skillmix_nearest-highresolution is no longer named by any generation config."""
+    generations = Path(__file__).resolve().parents[2] / "configs/experiment/generation"
+    named = [p.name for p in generations.glob("*.yaml") if "skillmix_nearest-highresolution" in p.read_text()]
+    assert generations.is_dir() and not named
 
 # the commits of Mayfull/Mimicgen-official-highresolution per task (Hub file history, 2026-12-04): the first file of each
 # task, and the regenerated file that replaced five of them in place

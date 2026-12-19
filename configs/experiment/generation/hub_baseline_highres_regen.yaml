@@ -5,7 +5,7 @@ defaults:
 # Mayfull/Mimicgen-official-highresolution that added it (`hub.revisions`, checked with the Hub's file history on
 # 2026-12-04): Square regenerated on 2026-11-29; Stack Three, Coffee, Threading and Three Piece Assembly on 2026-12-02,
 # where they replaced the files of hub_baseline_highres in place. They are the official datasets paired with method
-# skillmix_nearest (generation hub_highres_nearest). The generation has a name of its own, so a dataset downloaded under
+# skillmix_nearest (the Stack Three file of generation hub_highres). The generation has a name of its own, so a dataset downloaded under
 # hub_baseline_highres (the earlier file) is never taken for it. Hammer Cleanup and Mug Cleanup were never regenerated
 # and are refused here, as is any task without a pinned commit (`tmg dataset`). The settings are those of
 # hub_baseline_highres apart from the revisions: that file is not inherited, because its revisions would be merged in.

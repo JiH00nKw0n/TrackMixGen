@@ -7,8 +7,8 @@ export TMG_HOME="${TMG_HOME:?set TMG_HOME to the work folder of this server, ops
 #   setup/run_pi05_base.sh <generator> <task> <baseline|ours|mininter|deminf|demo_score> <gpu> <first port>        (SEED and REV required)
 # The dataset is fetched from the Hub when missing (FETCH_HUB=1, the train env). Generators simulated in Isaac Lab
 # (generator config `simulator: isaaclab`) are only trained here: their rollouts run on the Isaac server (EVALUATE=0).
-# OURS_METHOD: the SkillMix variant of the published files (skillmix; skillmix_nearest for MimicGen Square/Stack Three and
-# DexMimicGen Pick Place); OURS_SELECTION: its source selection (ours; nearest for the MimicGen skillmix_nearest data).
+# OURS_METHOD: the SkillMix variant of the published files (skillmix; skillmix_nearest for MimicGen Stack Three and
+# DexMimicGen Pick Place); OURS_SELECTION: its source selection (ours; nearest for MimicGen Stack Three).
 # The generation of each kind comes from the generator config, hub_highres_<kind>_<OURS_METHOD> else hub_highres_<kind>
 # (`make print-hub-highres` where the checkout has it, the same lookup otherwise), so a baseline run paired with a
 # skillmix_nearest run takes the official files that data was paired with (MimicGen: hub_baseline_highres_regen).

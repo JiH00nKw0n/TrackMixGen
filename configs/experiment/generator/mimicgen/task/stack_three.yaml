@@ -11,6 +11,10 @@ reference_objects: [cubeA, cubeB, cubeC, cubeA]
 subtask_term_signals: [grasp_1, stack_1, grasp_2, null]   # MimicGen template subtask_term_signal per subtask (success labels of tmg fit_coefficients)
 official_select_src_per_subtask: true   # MimicGen scripts/generate_core_configs.py and paper App. N.6: a source per subtask
                                         # (nearest_neighbor_object, nn_k 3, from the template); the template itself says false
+# the source selection and method of this task's file in Mayfull/Mimicgen-skillmix and -highresolution (generations hub,
+# hub_highres; the other tasks: selection ours, method skillmix). 2026-12-19 (user): the Stack Three file is the
+# SkillMix-nearest dataset (A100 pool of 2026-11-30, 1,537 / 3,500 attempts).
+hub_skillmix: {selection: nearest, method: skillmix_nearest}
 horizon: 600                        # evaluation step limit (project decision 2026-10-27: 600 for every robosuite task; MimicGen's own values were 400/500)
 cameras: [agentview, robot0_eye_in_hand]
 image_size: [84, 84]
