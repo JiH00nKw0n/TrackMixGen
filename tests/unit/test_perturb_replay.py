@@ -185,6 +185,10 @@ def test_target_shift_is_a_constant_offset_of_the_absolute_goal(monkeypatch):
     seg = (4, 20)
     c = pr.reference_contact_step(ref, 0, seg, 19)
     assert c == 15 and ref["ee"][c][0] == pytest.approx(0.015)    # last position before the objects touch
+    lasting = dict(ref, contact=ref["contact"].copy())
+    lasting["contact"][4:7, 0] = True                              # touching from the segment start (object on the table)
+    assert pr.reference_contact_step(lasting, 0, seg, 19) == 15
+    assert pr.reference_contact_step(dict(ref, contact=np.ones_like(ref["contact"])), 0, seg, 19) == 19
 
     zero = rp.perturbed(states, actions, None, ref, [seg], [np.zeros(3)], [c])
     assert zero["success_final"] and zero["max_ee_dev_mm"] < 1e-9 and zero["goal_err_mm"] < 1e-9
