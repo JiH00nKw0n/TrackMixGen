@@ -19,8 +19,10 @@ Directions. ``e_i`` lies in the plane perpendicular to the insertion axis of seg
 the segment's target object (``--axis-local``, e.g. the ring axis of the Threading tripod); the ``--directions`` angles
 are evenly spaced in that plane (angle 0 along the plane basis vector ``u``, below) and are turned into the world frame
 with the target object's orientation at the segment start in the reference replay, so the object's rotation is accounted
-for. ``reference`` rows report the observed insertion stroke in the object frame (``stroke_local``), the check that the
-given axis is the one the demonstrations insert along.
+for. ``reference`` rows report, in the object frame, the hand's motion over the 15 steps before the segment completed
+(``stroke_local``) and over the 10 steps before its first contact (``approach_local``): the check that the given axis is
+the one the demonstrations insert or approach along (use ``approach_local`` where the segment ends with another motion,
+such as closing a lid or a drawer).
 
 Realised error. For each perturbed segment the end effector of the perturbed replay is compared with the reference
 just before the first contact of anything the hand carries (robot, held object) with anything else, such as the target
@@ -62,7 +64,7 @@ import numpy as np
 
 REFERENCE_FIELDS = ["label", "task", "plan", "demo", "segment", "rule", "steps", "seg_start", "seg_end", "stored_start",
                     "stored_end", "signal_start", "signal_end", "ref_contact", "ref_done", "stroke_local_x", "stroke_local_y",
-                    "stroke_local_z", "ref_success_any", "ref_success_final", "zero_success_any", "zero_max_ee_dev_mm", "error"]
+                    "stroke_local_z", "approach_local_x", "approach_local_y", "approach_local_z", "ref_success_any", "ref_success_final", "zero_success_any", "zero_max_ee_dev_mm", "error"]
 ROLLOUT_FIELDS = ["label", "task", "plan", "demo", "magnitude_mm", "direction", "angle_deg", "success_any", "success_final",
                   "clip_frac", "goal_err_mm", "clip_frac_pre", "goal_err_pre_mm", "pre_steps", "pre_disp_mm", "pre_err_mm", "error"]
 
@@ -479,8 +481,11 @@ def _one_demo(key: str) -> tuple[list[dict], list[dict]]:
             rot = ref["poses"][seg[0]][i][:3, :3]
             stroke = ref["ee"][min(done_step + 1, len(actions) - 1)] - ref["ee"][max(seg[0], done_step - 15)]    # last 15 steps
             sl = rot.T @ stroke / max(np.linalg.norm(stroke), 1e-9)
+            approach = ref["ee"][c] - ref["ee"][max(seg[0], c - 10)]                      # the 10 steps before contact
+            al = rot.T @ approach / max(np.linalg.norm(approach), 1e-9)
             rr.update(ref_contact=c, stroke_local_x=round(float(sl[0]), 4), stroke_local_y=round(float(sl[1]), 4),
-                      stroke_local_z=round(float(sl[2]), 4))
+                      stroke_local_z=round(float(sl[2]), 4), approach_local_x=round(float(al[0]), 4),
+                      approach_local_y=round(float(al[1]), 4), approach_local_z=round(float(al[2]), 4))
             segments.append(seg)
             contact_from.append(c)
             frames.append(rot)
