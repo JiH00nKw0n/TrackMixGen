@@ -211,3 +211,8 @@ def test_failed_replays_are_left_out():
             {"label": "a", "task": "t", "plan": "1", "demo": "y", "ref_success_any": "1", "zero_success_any": "0", "error": ""},
             {"label": "a", "task": "t", "plan": "1", "demo": "z", "ref_success_any": "0", "zero_success_any": "0", "error": ""}]
     assert pr.excluded_demos(refs) == {("a", "t", "1"): {"y", "z"}}
+
+
+def test_held_object_none_for_grasp_segments():
+    assert pr.held_object("none") is None and pr.held_object("") is None and pr.held_object(None) is None
+    assert pr.held_object("piece_1") == "piece_1"

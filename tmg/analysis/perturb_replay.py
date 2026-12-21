@@ -227,11 +227,17 @@ def paired_difference(table: list[dict], a: str, b: str) -> list[dict]:
     return out
 
 
+def held_object(name: str | None) -> str | None:
+    """The held-object name of a segment spec; None for ``none`` or empty (a grasp segment)."""
+    return None if name is None or str(name).strip().lower() in ("", "none") else str(name)
+
+
 # ------------------------------------------------------------------------------------------------------ simulator part
 @dataclass(frozen=True)
 class SegmentSpec:
-    """One perturbed segment: subtask index, the object the robot holds, the object it inserts into and the insertion
-    axis in that object's frame."""
+    """One perturbed segment: subtask index, the object the robot holds (an environment attribute; ``none`` for a grasp
+    segment), the target object (a name of the MimicGen interface's object poses: what it inserts into, or for a grasp
+    segment the object grasped) and the insertion or approach axis in that object's frame."""
 
     subtask: int
     held: str
@@ -295,8 +301,11 @@ class Replayer:
 
     def _carried(self, held: str) -> set[int]:
         """The bodies that move with the hand: the robot (arm and gripper) and the held object ``held`` (an attribute
-        of the robosuite environment)."""
-        return self._subtree(self.robot.robot_model.root_body) | self._subtree(getattr(self.env.env, held).root_body)
+        of the robosuite environment; ``none`` for a grasp segment, where the hand carries nothing yet)."""
+        bodies = self._subtree(self.robot.robot_model.root_body)
+        if held_object(held) is not None:
+            bodies |= self._subtree(getattr(self.env.env, held).root_body)
+        return bodies
 
     def _touch(self, carried: set[int]) -> bool:
         """Whether anything carried touches anything else (the target, another object, the table)."""
@@ -621,7 +630,8 @@ def main(argv=None) -> None:
     r.add_argument("--scene", default="ours")
     r.add_argument("--generator", default="mimicgen")
     r.add_argument("--segment", type=int, nargs="+", required=True, help="subtask indices whose segments get the target error")
-    r.add_argument("--held-object", nargs="+", required=True, help="per segment: the object the robot holds (environment attribute)")
+    r.add_argument("--held-object", nargs="+", required=True,
+                   help="per segment: the object the robot holds (environment attribute); none for a grasp segment")
     r.add_argument("--target-object", nargs="+", required=True, help="per segment: the object inserted into (its frame defines the plane)")
     r.add_argument("--axis-local", type=float, nargs="+", required=True, help="per segment: insertion axis in the target object's frame (3 numbers)")
     r.add_argument("--segment-rule", choices=("stored", "signal"), default="stored")
