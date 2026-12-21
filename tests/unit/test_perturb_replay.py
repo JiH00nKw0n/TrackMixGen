@@ -94,7 +94,11 @@ class _Data:
 
 class _Model:
     geom_bodyid = np.array([1, 2])        # geom 0 on the held body, geom 1 on the target body
-    body_parentid = np.array([0, 0, 0])
+    body_parentid = np.array([0, 0, 0, 0])      # world, held, target, robot
+
+    @staticmethod
+    def get_xml():
+        return "<mujoco/>"
 
     @staticmethod
     def site_name2id(name):
@@ -102,7 +106,7 @@ class _Model:
 
     @staticmethod
     def body_name2id(name):
-        return {"held": 1, "target": 2}[name]
+        return {"held": 1, "target": 2, "robot": 3}[name]
 
 
 class _Sim:
@@ -111,6 +115,10 @@ class _Sim:
 
     def forward(self):
         pass
+
+
+class _RobotModel:
+    root_body = "robot"
 
 
 class _Controller:
@@ -127,13 +135,13 @@ class _Env:
     when x ends within 1.5 mm of ``goal_x`` and y, z within 1.5 mm of 0."""
 
     def __init__(self, goal_x, touch_x):
-        self.sim, self.robots, self.goal_x, self.touch_x = _Sim(), [type("R", (), {"controller": _Controller()})()], goal_x, touch_x
+        self.sim, self.robots, self.goal_x, self.touch_x = _Sim(), [type("R", (), {"controller": _Controller(), "robot_model": _RobotModel()})()], goal_x, touch_x
         self.env = self
         self.held, self.target = type("O", (), {"root_body": "held"})(), type("O", (), {"root_body": "target"})()
 
     def reset_to(self, state):
         assert state["model"]                   # a scene XML is always restored
-        self.robots = [type("R", (), {"controller": _Controller()})()]     # robosuite rebuilds robots with the XML
+        self.robots = [type("R", (), {"controller": _Controller(), "robot_model": _RobotModel()})()]     # robosuite rebuilds robots with the XML
         self.sim.data.site_xpos[0] = np.asarray(state["states"])[:3]
         self.sim.data.ncon = 0
 

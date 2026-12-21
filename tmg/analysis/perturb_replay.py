@@ -12,7 +12,8 @@ the current end-effector position so that the goal is ``g_t + e_i`` inside pertu
 (the error is removed when a segment ends; rotation and gripper stay as recorded). This is how MimicGen itself turns
 target poses into delta actions, so ``e_i`` is a constant shift of the absolute target over the whole segment, not a
 per-step drift. ``goal_err_mm`` (largest distance between the controller goal and ``g_t + e_i``; nonzero only when the
-action had to be clipped) and ``clip_frac`` say whether clipping ate part of the shift.
+action had to be clipped) and ``clip_frac`` say whether clipping ate part of the shift; ``goal_err_pre_mm`` and
+``clip_frac_pre`` are the same over the free-motion steps of the segments (before either replay touches anything).
 
 Directions. ``e_i`` lies in the plane perpendicular to the insertion axis of segment ``i``, which is given in the frame of
 the segment's target object (``--axis-local``, e.g. the ring axis of the Threading tripod); the ``--directions`` angles
@@ -22,8 +23,8 @@ for. ``reference`` rows report the observed insertion stroke in the object frame
 given axis is the one the demonstrations insert along.
 
 Realised error. For each perturbed segment the end effector of the perturbed replay is compared with the reference
-just before the held object first touches the target object (the earlier of both replays' first contact; the reference
-completion step when they never touch): ``pre_disp_mm`` is the size of that displacement, ``pre_err_mm`` its distance
+just before the first contact of anything the hand carries (robot, held object) with anything else, such as the target
+(the earlier of both replays' first contact; the reference completion step when there is none): ``pre_disp_mm`` is the size of that displacement, ``pre_err_mm`` its distance
 from the intended ``e_i``, ``pre_steps`` how many segment steps the robot had to get there.
 
 Segments come from the dataset's ``subtask_of_step`` (``--segment-rule stored``) or, for files without it, from the
@@ -62,7 +63,7 @@ REFERENCE_FIELDS = ["label", "task", "plan", "demo", "segment", "rule", "steps",
                     "stored_end", "signal_start", "signal_end", "ref_contact", "ref_done", "stroke_local_x", "stroke_local_y",
                     "stroke_local_z", "ref_success_any", "ref_success_final", "zero_success_any", "zero_max_ee_dev_mm", "error"]
 ROLLOUT_FIELDS = ["label", "task", "plan", "demo", "magnitude_mm", "direction", "angle_deg", "success_any", "success_final",
-                  "clip_frac", "goal_err_mm", "pre_steps", "pre_disp_mm", "pre_err_mm", "error"]
+                  "clip_frac", "goal_err_mm", "clip_frac_pre", "goal_err_pre_mm", "pre_steps", "pre_disp_mm", "pre_err_mm", "error"]
 
 
 # ----------------------------------------------------------------------------------------------- simulator-free parts
@@ -279,10 +280,10 @@ class Replayer:
     def _goal(self) -> np.ndarray:
         return np.array(self.robot.controller.goal_pos, dtype=float)
 
-    def _bodies(self, name: str) -> set[int]:
-        """Body ids of object ``name`` (an attribute of the robosuite environment) and of every body below its root."""
+    def _subtree(self, root_body: str) -> set[int]:
+        """Body ids of ``root_body`` and of every body below it."""
         model = self.env.env.sim.model
-        root = model.body_name2id(getattr(self.env.env, name).root_body)
+        root = model.body_name2id(root_body)
         ids, parent = {root}, np.asarray(model.body_parentid)
         changed = True
         while changed:
@@ -291,13 +292,18 @@ class Replayer:
             changed = bool(new)
         return ids
 
-    def _contact(self, held: set[int], target: set[int]) -> bool:
+    def _carried(self, held: str) -> set[int]:
+        """The bodies that move with the hand: the robot (arm and gripper) and the held object ``held`` (an attribute
+        of the robosuite environment)."""
+        return self._subtree(self.robot.robot_model.root_body) | self._subtree(getattr(self.env.env, held).root_body)
+
+    def _touch(self, carried: set[int]) -> bool:
+        """Whether anything carried touches anything else (the target, another object, the table)."""
         sim = self.env.env.sim
         body = sim.model.geom_bodyid
         for i in range(sim.data.ncon):
             c = sim.data.contact[i]
-            b1, b2 = int(body[c.geom1]), int(body[c.geom2])
-            if (b1 in held and b2 in target) or (b2 in held and b1 in target):
+            if (int(body[c.geom1]) in carried) != (int(body[c.geom2]) in carried):
                 return True
         return False
 
@@ -313,14 +319,14 @@ class Replayer:
         whether each spec's held and target objects touch after it, the target poses; plus the first step each
         termination signal was on and success."""
         self._restore(states, model)
-        pairs = [(self._bodies(s.held), self._bodies(s.target)) for s in self.specs]
+        carried = [self._carried(s.held) for s in self.specs]
         ee, goals, contact, poses, any_ok, first_ok, signal_log = [], [], [], [], False, -1, {}
         for t, a in enumerate(actions):
             ee.append(self._ee())
             poses.append([self._pose(s.target) for s in self.specs])
             self.env.step(np.asarray(a, dtype=float))
             goals.append(self._goal())
-            contact.append([self._contact(h, g) for h, g in pairs])
+            contact.append([self._touch(c) for c in carried])
             for name, on in self.interface.get_subtask_term_signals().items():
                 if on and str(name) not in signal_log:
                     signal_log[str(name)] = t
@@ -339,8 +345,9 @@ class Replayer:
         docstring). ``contact_from[i]``: the reference's pre-contact step of segment ``i`` (where the realised
         displacement is read when this replay touches no earlier)."""
         self._restore(states, model)
-        pairs = [(self._bodies(s.held), self._bodies(s.target)) for s in self.specs]
+        carried = [self._carried(s.held) for s in self.specs]
         any_ok, clipped, seg_steps, goal_err, max_dev = False, 0, 0, 0.0, 0.0
+        pre_clipped, pre_n, pre_goal_err = 0, 0, 0.0
         first_touch = [-1] * len(segments)
         ee_seen = []
         for t, a in enumerate(actions):
@@ -357,8 +364,13 @@ class Replayer:
                     clipped += int(was_clipped)
             self.env.step(act)
             if inside >= 0:
-                goal_err = max(goal_err, float(np.linalg.norm(self._goal() - target)))
-                if first_touch[inside] < 0 and self._contact(*pairs[inside]):
+                err = float(np.linalg.norm(self._goal() - target))
+                goal_err = max(goal_err, err)
+                if first_touch[inside] < 0 and t < contact_from[inside]:        # free motion: neither replay touches yet
+                    pre_n += 1
+                    pre_clipped += int(was_clipped)
+                    pre_goal_err = max(pre_goal_err, err)
+                if first_touch[inside] < 0 and self._touch(carried[inside]):
                     first_touch[inside] = t
             any_ok = any_ok or self._success()
         pre_steps, pre_disp, pre_err = [], [], []
@@ -370,7 +382,7 @@ class Replayer:
             pre_disp.append(1000 * float(np.linalg.norm(d)))
             pre_err.append(1000 * float(np.linalg.norm(d - np.asarray(offsets[i], float))))
         return {"success_any": any_ok, "success_final": self._success(), "clip_frac": clipped / max(seg_steps, 1),
-                "goal_err_mm": 1000 * goal_err, "max_ee_dev_mm": 1000 * max_dev, "pre_steps": pre_steps,
+                "goal_err_mm": 1000 * goal_err, "clip_frac_pre": pre_clipped / max(pre_n, 1), "goal_err_pre_mm": 1000 * pre_goal_err, "max_ee_dev_mm": 1000 * max_dev, "pre_steps": pre_steps,
                 "pre_disp_mm": pre_disp, "pre_err_mm": pre_err}
 
 
@@ -472,6 +484,7 @@ def _one_demo(key: str) -> tuple[list[dict], list[dict]]:
                         res = rp.perturbed(states, actions, model, ref, segments, offsets, contact_from)
                     row.update(success_any=int(res["success_any"]), success_final=int(res["success_final"]),
                                clip_frac=round(res["clip_frac"], 4), goal_err_mm=round(res["goal_err_mm"], 4),
+                               clip_frac_pre=round(res["clip_frac_pre"], 4), goal_err_pre_mm=round(res["goal_err_pre_mm"], 4),
                                pre_steps=_fmt(res["pre_steps"]), pre_disp_mm=_fmt(res["pre_disp_mm"]),
                                pre_err_mm=_fmt(res["pre_err_mm"]))
                 except Exception:  # noqa: BLE001  a simulator failure is recorded, not a crash of the whole run
