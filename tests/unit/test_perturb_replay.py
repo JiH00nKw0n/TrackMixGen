@@ -216,3 +216,10 @@ def test_failed_replays_are_left_out():
 def test_held_object_none_for_grasp_segments():
     assert pr.held_object("none") is None and pr.held_object("") is None and pr.held_object(None) is None
     assert pr.held_object("piece_1") == "piece_1"
+
+
+def test_ramp_factor():
+    assert pr.ramp_factor(10, 10, 5) == 1.0
+    assert pr.ramp_factor(11, 10, 5) == pytest.approx(0.8)
+    assert pr.ramp_factor(15, 10, 5) == 0.0 and pr.ramp_factor(30, 10, 5) == 0.0
+    assert pr.ramp_factor(11, 10, 0) == 0.0
