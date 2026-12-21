@@ -6,12 +6,16 @@ import pytest
 from tmg.analysis import perturb_replay as pr
 
 
-def test_directions_are_unit_and_fixed_by_seed():
-    a, b = pr.unit_directions(20, 0), pr.unit_directions(20, 0)
-    assert a.shape == (20, 3)
-    np.testing.assert_allclose(np.linalg.norm(a, axis=1), 1.0)
-    np.testing.assert_array_equal(a, b)
-    assert not np.allclose(a, pr.unit_directions(20, 1))
+def test_plane_directions_are_even_and_perpendicular():
+    for axis in ([1, 0, 0], [0, 0, 1], [0.3, -0.2, 0.9]):
+        dirs, deg = pr.plane_directions(axis, 16)
+        a = np.asarray(axis, float) / np.linalg.norm(axis)
+        assert dirs.shape == (16, 3)
+        np.testing.assert_allclose(np.linalg.norm(dirs, axis=1), 1.0)
+        np.testing.assert_allclose(dirs @ a, 0.0, atol=1e-12)
+        np.testing.assert_allclose(dirs.sum(axis=0), 0.0, atol=1e-12)          # evenly spaced around the circle
+        np.testing.assert_allclose(np.diff(deg), 22.5)
+        np.testing.assert_allclose(dirs[0] @ dirs[1], np.cos(np.pi / 8))
 
 
 def test_demo_selection_ignores_key_order():
@@ -50,32 +54,55 @@ def test_position_scale_round_trip_and_clip():
     assert clipped and a[0] == 1.0
 
 
-def test_offset_only_inside_segment():
-    e = np.array([0.001, 0, 0])
-    assert pr.offset_at(2, (3, 6), e) is None
-    np.testing.assert_array_equal(pr.offset_at(3, (3, 6), e), e)
-    np.testing.assert_array_equal(pr.offset_at(6, (3, 6), e), np.zeros(3))
+def test_shift_only_inside_segments():
+    e1, e2 = np.array([0.001, 0, 0]), np.array([0, 0.002, 0])
+    segs = [(3, 6), (9, 12)]
+    assert pr.shift_at(2, segs, [e1, e2]) == (None, -1)
+    s, i = pr.shift_at(3, segs, [e1, e2])
+    assert i == 0 and np.array_equal(s, e1)
+    s, i = pr.shift_at(7, segs, [e1, e2])
+    assert i == -1 and np.array_equal(s, np.zeros(3))
+    s, i = pr.shift_at(11, segs, [e1, e2])
+    assert i == 1 and np.array_equal(s, e2)
+    assert pr.shift_at(9, [(9, 12)], [e2])[1] == 0 and pr.shift_at(8, [(9, 12)], [e2])[0] is None
 
 
 def test_summary_is_mean_of_per_demo_fractions():
-    rows = [{"label": "a", "task": "t", "segment": 1, "magnitude_mm": 2, "demo": d, "success_any": s, "error": ""}
+    rows = [{"label": "a", "task": "t", "plan": "1", "magnitude_mm": 2, "demo": d, "success_any": s, "error": "",
+             "pre_disp_mm": "2.0", "pre_err_mm": "0.1"}
             for d, ss in (("x", [1, 1, 0, 0]), ("y", [1, 1, 1, 1])) for s in ss]
-    rows.append({"label": "a", "task": "t", "segment": 1, "magnitude_mm": 2, "demo": "z", "success_any": "", "error": "boom"})
+    rows.append({"label": "a", "task": "t", "plan": "1", "magnitude_mm": 2, "demo": "z", "success_any": "", "error": "boom"})
     (r,) = pr.summarize_rows(rows)
     assert r["success"] == pytest.approx(0.75) and r["demos"] == 2 and r["rollouts"] == 8 and r["errors"] == 1
     assert 0 <= r["ci_low"] <= r["success"] <= r["ci_high"] <= 1
+    assert r["pre_err_mm_max"] == pytest.approx(0.1)
+    b = dict(r, label="b", success=0.5, ci_low=0.4, ci_high=0.6)
+    (d,) = pr.paired_difference([r, b], "a", "b")
+    assert d["diff"] == pytest.approx(0.25) and d["ci_low"] < 0.25 < d["ci_high"]
 
 
 # --------------------------------------------------------------------------- fake environment: perfect goal tracking
+class _Contact:
+    geom1, geom2 = 0, 1
+
+
 class _Data:
     def __init__(self):
         self.site_xpos = np.zeros((1, 3))
+        self.ncon, self.contact = 0, [_Contact()]
 
 
 class _Model:
+    geom_bodyid = np.array([1, 2])        # geom 0 on the held body, geom 1 on the target body
+    body_parentid = np.array([0, 0, 0])
+
     @staticmethod
     def site_name2id(name):
         return 0
+
+    @staticmethod
+    def body_name2id(name):
+        return {"held": 1, "target": 2}[name]
 
 
 class _Sim:
@@ -96,51 +123,70 @@ class _Controller:
 
 
 class _Env:
-    """End effector jumps to ``ee + 0.05 * clip(a)`` each step; success when x ends within 1.5 mm of ``goal_x``."""
+    """End effector jumps to ``ee + 0.05 * clip(a)`` each step; held and target touch once x > ``touch_x``; success
+    when x ends within 1.5 mm of ``goal_x`` and y, z within 1.5 mm of 0."""
 
-    def __init__(self, goal_x):
-        self.sim, self.robots, self.goal_x = _Sim(), [type("R", (), {"controller": _Controller()})()], goal_x
+    def __init__(self, goal_x, touch_x):
+        self.sim, self.robots, self.goal_x, self.touch_x = _Sim(), [type("R", (), {"controller": _Controller()})()], goal_x, touch_x
         self.env = self
+        self.held, self.target = type("O", (), {"root_body": "held"})(), type("O", (), {"root_body": "target"})()
 
     def reset_to(self, state):
         self.sim.data.site_xpos[0] = np.asarray(state["states"])[:3]
+        self.sim.data.ncon = 0
 
     def step(self, a):
         c = self.robots[0].controller
         c.goal_pos = self.sim.data.site_xpos[0] + 0.05 * np.clip(np.asarray(a)[:3], -1, 1)
         self.sim.data.site_xpos[0] = c.goal_pos
+        self.sim.data.ncon = int(c.goal_pos[0] > self.touch_x)
 
     def is_success(self):
-        return {"task": abs(self.sim.data.site_xpos[0][0] - self.goal_x) < 0.0015}
+        p = self.sim.data.site_xpos[0]
+        return {"task": abs(p[0] - self.goal_x) < 0.0015 and abs(p[1]) < 0.0015 and abs(p[2]) < 0.0015}
+
+
+class _Interface:
+    def get_subtask_term_signals(self):
+        return {}
+
+    def get_object_poses(self):
+        return {"target": np.eye(4)}
 
 
 def _replayer(env):
     rp = object.__new__(pr.Replayer)
     rp.env, rp.robot = env, env.robots[0]
     rp.scale = pr.PositionScale.of_controller(rp.robot.controller)
-    rp.signals, rp.interface = [], None
+    rp.signals, rp.interface = [], _Interface()
+    rp.specs = [pr.SegmentSpec(1, "held", "target", (1.0, 0.0, 0.0))]
     return rp
 
 
-def test_target_shift_moves_goal_by_offset_and_zero_shift_reproduces(monkeypatch):
+def test_target_shift_is_a_constant_offset_of_the_absolute_goal(monkeypatch):
     monkeypatch.setattr("tmg.evaluation.rollout.sync_controllers", lambda env: None)
-    actions = np.zeros((10, 7))
-    actions[:, 0] = 0.02                       # 1 mm per step along x: ends at x = 10 mm
-    states = np.zeros((10, 3))
-    rp = _replayer(_Env(goal_x=0.010))
+    actions = np.zeros((20, 7))
+    actions[:, 0] = 0.02                       # 1 mm per step along x (the insertion axis): ends at x = 20 mm
+    states = np.zeros((20, 3))
+    rp = _replayer(_Env(goal_x=0.020, touch_x=0.0155))
     ref = rp.reference(states, actions, None)
     assert ref["success_final"]
-    np.testing.assert_allclose(ref["goal"][-1], [0.010, 0, 0])
+    np.testing.assert_allclose(ref["goal"][-1], [0.020, 0, 0])
+    seg = (4, 20)
+    c = pr.reference_contact_step(ref, 0, seg, 19)
+    assert c == 15 and ref["ee"][c][0] == pytest.approx(0.015)    # last position before the objects touch
 
-    zero = rp.perturbed(states, actions, None, ref, (4, 10), np.zeros(3))
+    zero = rp.perturbed(states, actions, None, ref, [seg], [np.zeros(3)], [c])
     assert zero["success_final"] and zero["max_ee_dev_mm"] < 1e-9 and zero["goal_err_mm"] < 1e-9
 
-    small = rp.perturbed(states, actions, None, ref, (4, 10), np.array([0.001, 0, 0]), probe_steps=2)
-    assert small["success_final"] and small["goal_err_mm"] < 1e-9
-    assert small["ee_disp_mm"] == pytest.approx(1.0)            # the end effector really is 1 mm off, not drifting
-    big = rp.perturbed(states, actions, None, ref, (4, 10), np.array([0.003, 0, 0]))
-    assert not big["success_final"] and big["clip_frac"] == 0
+    dirs, _ = pr.plane_directions((1.0, 0.0, 0.0), 16)
+    for d in dirs[:4]:
+        small = rp.perturbed(states, actions, None, ref, [seg], [d * 0.001], [c])
+        assert small["success_final"] and small["goal_err_mm"] < 1e-9 and small["clip_frac"] == 0
+        assert small["pre_disp_mm"][0] == pytest.approx(1.0) and small["pre_err_mm"][0] == pytest.approx(0.0, abs=1e-9)
+        big = rp.perturbed(states, actions, None, ref, [seg], [d * 0.003], [c])
+        assert not big["success_any"] and big["pre_err_mm"][0] == pytest.approx(0.0, abs=1e-9)
 
-    # a segment that ends before the last step: the error is removed and the reference goal is tracked again
-    back = rp.perturbed(states, actions, None, ref, (4, 7), np.array([0.003, 0, 0]))
+    # the error ends with its segment: the reference goal is tracked again and the demonstration succeeds
+    back = rp.perturbed(states, actions, None, ref, [(4, 12)], [dirs[0] * 0.003], [c])
     assert back["success_final"]

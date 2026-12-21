@@ -3,33 +3,47 @@
 Question: are the successful demonstrations of one generator more robust to execution errors than those of another?
 Every selected demonstration is replayed in the generation environment (rebuilt from the dataset's ``env_args``, low-dim,
 nothing rendered) from its own first state, once as recorded (the reference) and then once per (error size, direction)
-with the commanded end-effector target shifted during one subtask segment (the insertion).
+with the commanded end-effector target shifted during one or more subtask segments (the insertions).
 
-The recorded actions are OSC deltas: the controller's goal is ``ee_pos + scale(action)``. The reference replay records
-that goal ``g_t`` after every step. A perturbed replay plays the recorded actions unchanged before the segment; from the
-segment start on, the position part of every action is recomputed from the current end-effector position so that the
-goal becomes ``g_t + e`` inside the segment and ``g_t`` after it (the error is removed when the segment ends; rotation
-and gripper stay as recorded). This is how MimicGen itself turns target poses into delta actions, so ``e`` is a shift of
-the commanded target, not a per-step drift. Each rollout records how far the controller goal actually was from
-``g_t + e`` (``goal_err_mm``, nonzero only when the action had to be clipped) and how far the end effector was from the
-reference after ``probe_steps`` segment steps (``ee_disp_mm``).
+Target shift. The recorded actions are OSC deltas: the controller's goal is ``ee_pos + scale(action)``. The reference
+replay records the absolute goal ``g_t`` the controller computed at every step. A perturbed replay plays the recorded
+actions unchanged before the first perturbed segment; from then on the position part of every action is recomputed from
+the current end-effector position so that the goal is ``g_t + e_i`` inside perturbed segment ``i`` and ``g_t`` outside
+(the error is removed when a segment ends; rotation and gripper stay as recorded). This is how MimicGen itself turns
+target poses into delta actions, so ``e_i`` is a constant shift of the absolute target over the whole segment, not a
+per-step drift. ``goal_err_mm`` (largest distance between the controller goal and ``g_t + e_i``; nonzero only when the
+action had to be clipped) and ``clip_frac`` say whether clipping ate part of the shift.
 
-The segment of subtask ``k`` comes from the dataset's ``subtask_of_step`` (``--segment-rule stored``) or, for files
-without it, from the reference replay's subtask termination signals (``--segment-rule signal``: from the step after the
-signal of subtask ``k-1`` first turned on to the step after that of subtask ``k``, or the end).
+Directions. ``e_i`` lies in the plane perpendicular to the insertion axis of segment ``i``, which is given in the frame of
+the segment's target object (``--axis-local``, e.g. the ring axis of the Threading tripod); the ``--directions`` angles
+are evenly spaced in that plane (angle 0 along the plane basis vector ``u``, below) and are turned into the world frame
+with the target object's orientation at the segment start in the reference replay, so the object's rotation is accounted
+for. ``reference`` rows report the observed insertion stroke in the object frame (``stroke_local``), the check that the
+given axis is the one the demonstrations insert along.
 
-Success is MimicGen's: the task success check was on at any step of the replay (``success_any``); the state after the
-last recorded action is kept as ``success_final``.
+Realised error. For each perturbed segment the end effector of the perturbed replay is compared with the reference
+just before the held object first touches the target object (the earlier of both replays' first contact; the reference
+completion step when they never touch): ``pre_disp_mm`` is the size of that displacement, ``pre_err_mm`` its distance
+from the intended ``e_i``, ``pre_steps`` how many segment steps the robot had to get there.
 
-Usage (simulator image; one process per worker, single-threaded)::
+Segments come from the dataset's ``subtask_of_step`` (``--segment-rule stored``) or, for files without it, from the
+reference replay's subtask termination signals (``--segment-rule signal``: from the step after the signal of subtask
+``k-1`` first turned on to the step after that of subtask ``k``, or the end). Success is MimicGen's: the task success
+check was on at any step of the replay (``success_any``); the state after the last action is ``success_final``.
 
-    python -m tmg.analysis.perturb_replay run --dataset D.hdf5 --label official --task threading --segment 1 \
-        --demos 200 --magnitudes-mm 0 1 2 3 4 5 --directions 20 --workers 32 --out OUT
+Usage (simulator image; one single-threaded process per worker)::
+
+    python -m tmg.analysis.perturb_replay run --dataset D.hdf5 --label official --task threading \
+        --segment 1 --held-object needle --target-object tripod --axis-local 1 0 0 \
+        --demos 200 --magnitudes-mm 0 1 2 3 4 5 --directions 16 --workers 32 --out OUT
     python -m tmg.analysis.perturb_replay summarize OUT_A/rollouts.csv OUT_B/rollouts.csv --out table.json
 
-``run`` writes ``references.csv`` (one row per demonstration: reference success, the zero-error reconversion check,
-segment bounds by both rules) and ``rollouts.csv`` (one row per perturbed rollout) into ``--out`` and resumes: demonstrations
-already in ``references.csv`` are skipped.
+Several segments (``--segment 1 3 --held-object piece_1 piece_2 --target-object base piece_1 --axis-local 0 0 1 0 0 1``)
+are perturbed together in each rollout, with the same angle in each segment's own plane. ``run`` writes into ``--out``:
+``references.csv`` (one row per demonstration and segment: reference success, the zero-shift reconversion check,
+segment bounds by both rules, contact and completion steps, insertion stroke) and ``rollouts.csv`` (one row per
+perturbed rollout), and resumes: demonstrations already in ``references.csv`` are skipped. ``--reference-only`` stops
+after the reference rows.
 """
 from __future__ import annotations
 
@@ -44,18 +58,31 @@ from pathlib import Path
 
 import numpy as np
 
-REFERENCE_FIELDS = ["label", "task", "demo", "segment", "rule", "steps", "seg_start", "seg_end", "stored_start", "stored_end",
-                    "signal_start", "signal_end", "ref_success_any", "ref_success_final", "zero_success_any",
-                    "zero_max_ee_dev_mm", "error"]
-ROLLOUT_FIELDS = ["label", "task", "demo", "segment", "seg_start", "seg_end", "magnitude_mm", "direction", "dx", "dy", "dz",
-                  "success_any", "success_final", "clip_frac", "goal_err_mm", "ee_disp_mm", "error"]
+REFERENCE_FIELDS = ["label", "task", "plan", "demo", "segment", "rule", "steps", "seg_start", "seg_end", "stored_start",
+                    "stored_end", "signal_start", "signal_end", "ref_contact", "ref_done", "stroke_local_x", "stroke_local_y",
+                    "stroke_local_z", "ref_success_any", "ref_success_final", "zero_success_any", "zero_max_ee_dev_mm", "error"]
+ROLLOUT_FIELDS = ["label", "task", "plan", "demo", "magnitude_mm", "direction", "angle_deg", "success_any", "success_final",
+                  "clip_frac", "goal_err_mm", "pre_steps", "pre_disp_mm", "pre_err_mm", "error"]
 
 
 # ----------------------------------------------------------------------------------------------- simulator-free parts
-def unit_directions(n: int, seed: int) -> np.ndarray:
-    """``n`` directions uniform on the unit sphere (normalised Gaussian draws of ``seed``), shape (n, 3)."""
-    v = np.random.default_rng(seed).normal(size=(int(n), 3))
-    return v / np.linalg.norm(v, axis=1, keepdims=True)
+def plane_basis(axis) -> tuple[np.ndarray, np.ndarray]:
+    """Orthonormal ``u, v`` spanning the plane perpendicular to ``axis`` (right-handed with it): ``u`` is the coordinate
+    axis least aligned with ``axis`` projected onto the plane, so the basis is fixed by ``axis`` alone."""
+    a = np.asarray(axis, float)
+    a = a / np.linalg.norm(a)
+    ref = np.eye(3)[int(np.argmin(np.abs(a)))]
+    u = ref - a * (ref @ a)
+    u /= np.linalg.norm(u)
+    return u, np.cross(a, u)
+
+
+def plane_directions(axis, n: int) -> tuple[np.ndarray, np.ndarray]:
+    """``n`` unit vectors evenly spaced in the plane perpendicular to ``axis`` (angle ``2 pi k / n`` from ``u``) and
+    their angles in degrees."""
+    u, v = plane_basis(axis)
+    th = 2 * np.pi * np.arange(int(n)) / int(n)
+    return np.cos(th)[:, None] * u + np.sin(th)[:, None] * v, np.degrees(th)
 
 
 def select_demos(keys, n: int, seed: int) -> list[str]:
@@ -136,13 +163,15 @@ class PositionScale:
         return (a - (self.in_max + self.in_min) / 2.0) * self.scale + (self.out_max + self.out_min) / 2.0
 
 
-def offset_at(t: int, segment: tuple[int, int], offset: np.ndarray) -> np.ndarray | None:
-    """The target shift at step ``t``: None before the segment (play the recorded action), ``offset`` inside it,
-    zero after it (track the reference goal)."""
-    start, end = segment
-    if t < start:
-        return None
-    return np.asarray(offset, float) if t < end else np.zeros(3)
+def shift_at(t: int, segments: list[tuple[int, int]], offsets: list) -> tuple[np.ndarray | None, int]:
+    """The target shift at step ``t`` and the index of the segment it lies in (-1 outside): None before the first
+    segment (play the recorded action), ``offsets[i]`` inside segment ``i``, zero elsewhere after it (track ``g_t``)."""
+    if not segments or t < min(s for s, _ in segments):
+        return None, -1
+    for i, (s, e) in enumerate(segments):
+        if s <= t < e:
+            return np.asarray(offsets[i], float), i
+    return np.zeros(3), -1
 
 
 def ci95(values) -> tuple[float, float, float]:
@@ -156,31 +185,62 @@ def ci95(values) -> tuple[float, float, float]:
 
 
 def summarize_rows(rows: list[dict]) -> list[dict]:
-    """Success per (label, task, segment, magnitude): mean over demonstrations of the per-demonstration success fraction
-    over directions, with its 95% interval; rows with an error are left out and counted."""
+    """Success per (label, task, plan, magnitude): mean over demonstrations of the per-demonstration success fraction
+    over directions, with its 95% interval, and the realised pre-contact error; rows with an error are counted apart."""
     groups: dict[tuple, dict[str, list[int]]] = {}
+    pre: dict[tuple, list[tuple[float, float]]] = {}
     errors: dict[tuple, int] = {}
     for r in rows:
-        key = (r["label"], r["task"], int(r["segment"]), float(r["magnitude_mm"]))
+        key = (r["label"], r["task"], str(r["plan"]), float(r["magnitude_mm"]))
         if r.get("error"):
             errors[key] = errors.get(key, 0) + 1
             continue
         groups.setdefault(key, {}).setdefault(r["demo"], []).append(int(r["success_any"]))
+        for d, e in zip(str(r.get("pre_disp_mm", "")).split("|"), str(r.get("pre_err_mm", "")).split("|")):
+            if d not in ("", "nan") and e not in ("", "nan"):
+                pre.setdefault(key, []).append((float(d), float(e)))
     out = []
     for key in sorted(groups):
         per_demo = [float(np.mean(v)) for v in groups[key].values()]
         m, lo, hi = ci95(per_demo)
-        out.append({"label": key[0], "task": key[1], "segment": key[2], "magnitude_mm": key[3], "demos": len(per_demo),
+        p = np.asarray(pre.get(key, [(np.nan, np.nan)]))
+        out.append({"label": key[0], "task": key[1], "plan": key[2], "magnitude_mm": key[3], "demos": len(per_demo),
                     "rollouts": int(sum(len(v) for v in groups[key].values())), "errors": errors.get(key, 0),
-                    "success": m, "ci_low": lo, "ci_high": hi})
+                    "success": m, "ci_low": lo, "ci_high": hi, "pre_disp_mm_mean": float(np.nanmean(p[:, 0])),
+                    "pre_err_mm_mean": float(np.nanmean(p[:, 1])), "pre_err_mm_max": float(np.nanmax(p[:, 1]))})
+    return out
+
+
+def paired_difference(table: list[dict], a: str, b: str) -> list[dict]:
+    """``success(a) - success(b)`` per (task, plan, magnitude) with a 95% interval from the two independent intervals."""
+    idx = {(r["label"], r["task"], r["plan"], r["magnitude_mm"]): r for r in table}
+    out = []
+    for (label, task, plan, mm), ra in sorted(idx.items()):
+        rb = idx.get((b, task, plan, mm))
+        if label != a or rb is None:
+            continue
+        se = np.hypot((ra["ci_high"] - ra["ci_low"]) / 3.92, (rb["ci_high"] - rb["ci_low"]) / 3.92)
+        d = ra["success"] - rb["success"]
+        out.append({"task": task, "plan": plan, "magnitude_mm": mm, "diff": d, "ci_low": d - 1.96 * se, "ci_high": d + 1.96 * se})
     return out
 
 
 # ------------------------------------------------------------------------------------------------------ simulator part
+@dataclass(frozen=True)
+class SegmentSpec:
+    """One perturbed segment: subtask index, the object the robot holds, the object it inserts into and the insertion
+    axis in that object's frame."""
+
+    subtask: int
+    held: str
+    target: str
+    axis_local: tuple[float, float, float]
+
+
 class Replayer:
     """The generation environment of one dataset (low-dim) and the replays of its demonstrations."""
 
-    def __init__(self, dataset: Path, task: str, scene: str, generator: str = "mimicgen"):
+    def __init__(self, dataset: Path, task: str, scene: str, generator: str, specs: list[SegmentSpec]):
         from tmg.config import compose, resolved
         from tmg.evaluation.rollout import scene_env
         from tmg.generation.simulators.robosuite import env_interface, interface_name
@@ -193,12 +253,17 @@ class Replayer:
         self.robot = self.env.env.robots[0]
         self.scale = PositionScale.of_controller(self.robot.controller)
         self.signals = list(self.task.get("subtask_term_signals") or [])
-        self.interface = env_interface(interface_name(self.task), self.env.env) if any(s is not None for s in self.signals) else None
+        self.interface = env_interface(interface_name(self.task), self.env.env)
+        self.specs = list(specs)
 
+    # --- simulator access (one place, so the fake environment of the tests can stand in) ---
     def _restore(self, states, model) -> None:
         from tmg.evaluation.rollout import sync_controllers
 
-        self.env.reset_to({"states": np.asarray(states[0]), "model": model})
+        payload = {"states": np.asarray(states[0])}
+        if model:
+            payload["model"] = model
+        self.env.reset_to(payload)
         sync_controllers(self.env)
 
     def _ee(self) -> np.ndarray:
@@ -209,51 +274,107 @@ class Replayer:
     def _goal(self) -> np.ndarray:
         return np.array(self.robot.controller.goal_pos, dtype=float)
 
+    def _bodies(self, name: str) -> set[int]:
+        """Body ids of object ``name`` (an attribute of the robosuite environment) and of every body below its root."""
+        model = self.env.env.sim.model
+        root = model.body_name2id(getattr(self.env.env, name).root_body)
+        ids, parent = {root}, np.asarray(model.body_parentid)
+        changed = True
+        while changed:
+            new = {int(b) for b in np.flatnonzero(np.isin(parent, list(ids)))} - ids
+            ids |= new
+            changed = bool(new)
+        return ids
+
+    def _contact(self, held: set[int], target: set[int]) -> bool:
+        sim = self.env.env.sim
+        body = sim.model.geom_bodyid
+        for i in range(sim.data.ncon):
+            c = sim.data.contact[i]
+            b1, b2 = int(body[c.geom1]), int(body[c.geom2])
+            if (b1 in held and b2 in target) or (b2 in held and b1 in target):
+                return True
+        return False
+
+    def _pose(self, name: str) -> np.ndarray:
+        return np.asarray(self.interface.get_object_poses()[name], dtype=float)
+
+    def _success(self) -> bool:
+        return bool(self.env.is_success()["task"])
+
+    # --- replays ---
     def reference(self, states, actions, model) -> dict:
-        """Replay the recorded actions; per step the end effector before the action and the controller goal after it,
-        the first step each termination signal was on, and success."""
+        """Replay the recorded actions. Per step: the end effector before the action, the controller goal after it,
+        whether each spec's held and target objects touch after it, the target poses; plus the first step each
+        termination signal was on and success."""
         self._restore(states, model)
-        ee, goals, any_ok, signal_log = [], [], False, {}
+        pairs = [(self._bodies(s.held), self._bodies(s.target)) for s in self.specs]
+        ee, goals, contact, poses, any_ok, first_ok, signal_log = [], [], [], [], False, -1, {}
         for t, a in enumerate(actions):
             ee.append(self._ee())
+            poses.append([self._pose(s.target) for s in self.specs])
             self.env.step(np.asarray(a, dtype=float))
             goals.append(self._goal())
-            if self.interface is not None:
-                for name, on in self.interface.get_subtask_term_signals().items():
-                    if on and str(name) not in signal_log:
-                        signal_log[str(name)] = t
-            any_ok = any_ok or bool(self.env.is_success()["task"])
-        final_ok = bool(self.env.is_success()["task"])
+            contact.append([self._contact(h, g) for h, g in pairs])
+            for name, on in self.interface.get_subtask_term_signals().items():
+                if on and str(name) not in signal_log:
+                    signal_log[str(name)] = t
+            ok = self._success()
+            if ok and first_ok < 0:
+                first_ok = t
+            any_ok = any_ok or ok
         first_on = {str(s): signal_log.get(str(s), -1) for s in self.signals if s is not None}
-        return {"ee": np.asarray(ee), "goal": np.asarray(goals), "success_any": any_ok, "success_final": final_ok,
-                "first_on": first_on}
+        return {"ee": np.asarray(ee), "goal": np.asarray(goals), "contact": np.asarray(contact, dtype=bool).reshape(len(actions), -1),
+                "poses": poses, "success_any": any_ok, "success_final": self._success(), "first_on": first_on,
+                "first_success": first_ok}
 
-    def perturbed(self, states, actions, model, ref: dict, segment: tuple[int, int], offset, probe_steps: int = 10) -> dict:
-        """Replay with the commanded target shifted by ``offset`` (m) inside ``segment`` (module docstring)."""
+    def perturbed(self, states, actions, model, ref: dict, segments: list[tuple[int, int]], offsets: list,
+                  contact_from: list[int]) -> dict:
+        """Replay with the commanded target shifted by ``offsets[i]`` (m, world) inside ``segments[i]`` (module
+        docstring). ``contact_from[i]``: the reference's pre-contact step of segment ``i`` (where the realised
+        displacement is read when this replay touches no earlier)."""
         self._restore(states, model)
-        offset = np.asarray(offset, float)
-        any_ok, clipped, seg_steps, goal_err, ee_disp, max_dev = False, 0, 0, 0.0, float("nan"), 0.0
-        probe_t = min(segment[0] + int(probe_steps), segment[1] - 1)
+        pairs = [(self._bodies(s.held), self._bodies(s.target)) for s in self.specs]
+        any_ok, clipped, seg_steps, goal_err, max_dev = False, 0, 0, 0.0, 0.0
+        first_touch = [-1] * len(segments)
+        ee_seen = []
         for t, a in enumerate(actions):
             ee_now = self._ee()
+            ee_seen.append(ee_now)
             max_dev = max(max_dev, float(np.linalg.norm(ee_now - ref["ee"][t])))
-            if t == probe_t:
-                ee_disp = float(np.linalg.norm(ee_now - ref["ee"][t]))
-            shift = offset_at(t, segment, offset)
+            shift, inside = shift_at(t, segments, offsets)
             act = np.array(a, dtype=float)
             if shift is not None:
                 target = ref["goal"][t] + shift
                 act[:3], was_clipped = self.scale.to_action(target - ee_now)
-                if t < segment[1]:
+                if inside >= 0:
                     seg_steps += 1
                     clipped += int(was_clipped)
             self.env.step(act)
-            if shift is not None and t < segment[1]:
+            if inside >= 0:
                 goal_err = max(goal_err, float(np.linalg.norm(self._goal() - target)))
-            any_ok = any_ok or bool(self.env.is_success()["task"])
-        return {"success_any": any_ok, "success_final": bool(self.env.is_success()["task"]),
-                "clip_frac": clipped / max(seg_steps, 1), "goal_err_mm": 1000 * goal_err, "ee_disp_mm": 1000 * ee_disp,
-                "max_ee_dev_mm": 1000 * max_dev}
+                if first_touch[inside] < 0 and self._contact(*pairs[inside]):
+                    first_touch[inside] = t
+            any_ok = any_ok or self._success()
+        pre_steps, pre_disp, pre_err = [], [], []
+        for i, (s, e) in enumerate(segments):
+            p = contact_from[i] if first_touch[i] < 0 else min(contact_from[i], first_touch[i])
+            p = min(max(p, s), len(ee_seen) - 1)          # ee_seen[p]: the position after step p-1, before any contact
+            d = ee_seen[p] - ref["ee"][p]
+            pre_steps.append(p - s)
+            pre_disp.append(1000 * float(np.linalg.norm(d)))
+            pre_err.append(1000 * float(np.linalg.norm(d - np.asarray(offsets[i], float))))
+        return {"success_any": any_ok, "success_final": self._success(), "clip_frac": clipped / max(seg_steps, 1),
+                "goal_err_mm": 1000 * goal_err, "max_ee_dev_mm": 1000 * max_dev, "pre_steps": pre_steps,
+                "pre_disp_mm": pre_disp, "pre_err_mm": pre_err}
+
+
+def reference_contact_step(ref: dict, i: int, segment: tuple[int, int], done: int) -> int:
+    """The step whose before-action position is the last one without contact in segment ``segment`` of spec ``i``
+    (the first contact step), or ``done`` (the completion step) when the objects never touch there."""
+    s, e = segment
+    hits = np.flatnonzero(ref["contact"][s:e, i])
+    return int(s + hits[0]) if hits.size else int(done)
 
 
 def _read_demo(f, key: str) -> tuple[np.ndarray, np.ndarray, str | None, np.ndarray | None]:
@@ -273,48 +394,76 @@ def _init_worker(args: dict) -> None:
     import h5py
 
     _WORKER["args"] = args
-    _WORKER["replayer"] = Replayer(Path(args["dataset"]), args["task"], args["scene"], args["generator"])
+    _WORKER["replayer"] = Replayer(Path(args["dataset"]), args["task"], args["scene"], args["generator"], args["specs"])
     _WORKER["file"] = h5py.File(args["dataset"], "r")
 
 
-def _one_demo(key: str) -> tuple[dict, list[dict]]:
+def _fmt(values, digits=4) -> str:
+    return "|".join(f"{v:.{digits}f}" if isinstance(v, float) else str(v) for v in values)
+
+
+def _one_demo(key: str) -> tuple[list[dict], list[dict]]:
     a, rp, f = _WORKER["args"], _WORKER["replayer"], _WORKER["file"]
-    base = {"label": a["label"], "task": a["task"], "demo": key, "segment": a["segment"]}
-    ref_row = dict(base, rule=a["rule"], error="")
-    rows = []
+    specs: list[SegmentSpec] = a["specs"]
+    base = {"label": a["label"], "task": a["task"], "plan": a["plan"], "demo": key}
+    ref_rows = [dict(base, segment=s.subtask, rule=a["rule"], error="") for s in specs]
+    rows: list[dict] = []
     try:
         states, actions, model, sub = _read_demo(f, key)
         ref = rp.reference(states, actions, model)
-        stored = stored_segment(sub, a["segment"]) if sub is not None else None
-        signal = signal_segment(ref["first_on"], rp.signals, a["segment"], len(actions))
-        segment = stored if a["rule"] == "stored" else signal
-        ref_row.update(steps=len(actions), stored_start=stored[0] if stored else "", stored_end=stored[1] if stored else "",
-                       signal_start=signal[0] if signal else "", signal_end=signal[1] if signal else "",
-                       seg_start=segment[0] if segment else "", seg_end=segment[1] if segment else "",
-                       ref_success_any=int(ref["success_any"]), ref_success_final=int(ref["success_final"]))
-        if segment is None:
-            ref_row["error"] = f"no segment {a['segment']} by rule {a['rule']}"
-            return ref_row, rows
-        zero = rp.perturbed(states, actions, model, ref, segment, np.zeros(3))
-        ref_row.update(zero_success_any=int(zero["success_any"]), zero_max_ee_dev_mm=round(zero["max_ee_dev_mm"], 6))
-        if not ref["success_any"] and not a["all_demos"]:
-            return ref_row, rows
+        segments, contact_from, frames = [], [], []
+        for i, (spec, rr) in enumerate(zip(specs, ref_rows)):
+            stored = stored_segment(sub, spec.subtask) if sub is not None else None
+            signal = signal_segment(ref["first_on"], rp.signals, spec.subtask, len(actions))
+            seg = stored if a["rule"] == "stored" else signal
+            own = rp.signals[spec.subtask] if spec.subtask < len(rp.signals) else None
+            done = ref["first_on"].get(str(own), -1) if own is not None else ref["first_success"]
+            rr.update(steps=len(actions), stored_start=stored[0] if stored else "", stored_end=stored[1] if stored else "",
+                      signal_start=signal[0] if signal else "", signal_end=signal[1] if signal else "",
+                      seg_start=seg[0] if seg else "", seg_end=seg[1] if seg else "", ref_done=done,
+                      ref_success_any=int(ref["success_any"]), ref_success_final=int(ref["success_final"]))
+            if seg is None:
+                rr["error"] = f"no segment {spec.subtask} by rule {a['rule']}"
+                continue
+            done_step = done if done >= 0 else seg[1] - 1
+            c = reference_contact_step(ref, i, seg, done_step)
+            rot = ref["poses"][seg[0]][i][:3, :3]
+            stroke = ref["ee"][min(done_step + 1, len(actions) - 1)] - ref["ee"][max(seg[0], done_step - 15)]    # last 15 steps
+            sl = rot.T @ stroke / max(np.linalg.norm(stroke), 1e-9)
+            rr.update(ref_contact=c, stroke_local_x=round(float(sl[0]), 4), stroke_local_y=round(float(sl[1]), 4),
+                      stroke_local_z=round(float(sl[2]), 4))
+            segments.append(seg)
+            contact_from.append(c)
+            frames.append(rot)
+        if len(segments) != len(specs):
+            return ref_rows, rows
+        zero = rp.perturbed(states, actions, model, ref, segments, [np.zeros(3)] * len(specs), contact_from)
+        for rr in ref_rows:
+            rr.update(zero_success_any=int(zero["success_any"]), zero_max_ee_dev_mm=round(zero["max_ee_dev_mm"], 6))
+        if a["reference_only"] or (not ref["success_any"] and not a["all_demos"]):
+            return ref_rows, rows
+        local = [plane_directions(s.axis_local, a["directions"]) for s in specs]
         for mm in a["magnitudes_mm"]:
-            dirs = [(0, np.zeros(3))] if mm == 0 else list(enumerate(a["directions"]))
-            for d, u in dirs:
-                row = dict(base, seg_start=segment[0], seg_end=segment[1], magnitude_mm=mm, direction=d,
-                           dx=round(float(u[0]), 6), dy=round(float(u[1]), 6), dz=round(float(u[2]), 6), error="")
+            for d in ([0] if mm == 0 else range(a["directions"])):
+                row = dict(base, magnitude_mm=mm, direction=d, angle_deg=round(float(local[0][1][d]), 3), error="")
                 try:
-                    res = zero if mm == 0 else rp.perturbed(states, actions, model, ref, segment, u * mm / 1000.0, a["probe_steps"])
+                    if mm == 0:
+                        res = zero
+                    else:
+                        offsets = [frames[i] @ local[i][0][d] * (mm / 1000.0) for i in range(len(specs))]
+                        res = rp.perturbed(states, actions, model, ref, segments, offsets, contact_from)
                     row.update(success_any=int(res["success_any"]), success_final=int(res["success_final"]),
                                clip_frac=round(res["clip_frac"], 4), goal_err_mm=round(res["goal_err_mm"], 4),
-                               ee_disp_mm=round(res["ee_disp_mm"], 4))
+                               pre_steps=_fmt(res["pre_steps"]), pre_disp_mm=_fmt(res["pre_disp_mm"]),
+                               pre_err_mm=_fmt(res["pre_err_mm"]))
                 except Exception:  # noqa: BLE001  a simulator failure is recorded, not a crash of the whole run
                     row["error"] = traceback.format_exc(limit=2).replace("\n", " | ")
                 rows.append(row)
     except Exception:  # noqa: BLE001
-        ref_row["error"] = traceback.format_exc(limit=3).replace("\n", " | ")
-    return ref_row, rows
+        msg = traceback.format_exc(limit=3).replace("\n", " | ")
+        for rr in ref_rows:
+            rr["error"] = rr["error"] or msg
+    return ref_rows, rows
 
 
 def _append_csv(path: Path, fields: list[str], rows: list[dict]) -> None:
@@ -334,6 +483,16 @@ def _read_csv(path: Path) -> list[dict]:
         return list(csv.DictReader(fh))
 
 
+def parse_specs(ns: argparse.Namespace) -> list[SegmentSpec]:
+    """One ``SegmentSpec`` per ``--segment``; ``--held-object``, ``--target-object`` and ``--axis-local`` (3 numbers per
+    segment) must match it in count."""
+    n = len(ns.segment)
+    if len(ns.held_object) != n or len(ns.target_object) != n or len(ns.axis_local) != 3 * n:
+        raise SystemExit("--held-object, --target-object and --axis-local (3 values each) must be given once per --segment")
+    return [SegmentSpec(int(ns.segment[i]), ns.held_object[i], ns.target_object[i], tuple(float(x) for x in ns.axis_local[3 * i:3 * i + 3]))
+            for i in range(n)]
+
+
 def run(ns: argparse.Namespace) -> None:
     import multiprocessing
 
@@ -341,38 +500,45 @@ def run(ns: argparse.Namespace) -> None:
 
     out = Path(ns.out)
     out.mkdir(parents=True, exist_ok=True)
+    specs = parse_specs(ns)
     with h5py.File(ns.dataset, "r") as f:
         keys = list(f["data"].keys())
     demos = select_demos(keys, ns.demos, ns.demo_seed)
     done = {r["demo"] for r in _read_csv(out / "references.csv")}
     todo = [k for k in demos if k not in done]
+    plan = "+".join(str(s.subtask) for s in specs)
     args = {"dataset": str(ns.dataset), "label": ns.label, "task": ns.task, "scene": ns.scene, "generator": ns.generator,
-            "segment": int(ns.segment), "rule": ns.segment_rule, "magnitudes_mm": [float(m) for m in ns.magnitudes_mm],
-            "directions": unit_directions(ns.directions, ns.direction_seed), "probe_steps": int(ns.probe_steps),
-            "all_demos": bool(ns.all_demos)}
+            "specs": specs, "plan": plan, "rule": ns.segment_rule, "magnitudes_mm": [float(m) for m in ns.magnitudes_mm],
+            "directions": int(ns.directions), "all_demos": bool(ns.all_demos), "reference_only": bool(ns.reference_only)}
     spec = {k: v for k, v in vars(ns).items() if k != "func"}
-    spec.update(selected=demos, directions_xyz=args["directions"].tolist(), python=sys.executable)
+    spec.update(selected=demos, plan=plan, python=sys.executable,
+                directions_local={s.subtask: plane_directions(s.axis_local, ns.directions)[0].round(6).tolist() for s in specs})
     (out / "spec.json").write_text(json.dumps(spec, indent=2, default=str) + "\n")
-    print(f"[perturb] {ns.label}: {len(demos)} demos selected, {len(todo)} to do, {ns.workers} workers -> {out}", flush=True)
+    print(f"[perturb] {ns.label} plan {plan}: {len(demos)} demos selected, {len(todo)} to do, {ns.workers} workers -> {out}", flush=True)
     if not todo:
         return
     ctx = multiprocessing.get_context("spawn")
     with ctx.Pool(int(ns.workers), initializer=_init_worker, initargs=(args,)) as pool:
-        for i, (ref_row, rows) in enumerate(pool.imap_unordered(_one_demo, todo), 1):
+        for i, (ref_rows, rows) in enumerate(pool.imap_unordered(_one_demo, todo), 1):
             _append_csv(out / "rollouts.csv", ROLLOUT_FIELDS, rows)
-            _append_csv(out / "references.csv", REFERENCE_FIELDS, [ref_row])     # last: a demo counts as done once its rollouts are in
+            _append_csv(out / "references.csv", REFERENCE_FIELDS, ref_rows)     # last: a demo counts as done once its rollouts are in
             if i % 10 == 0 or i == len(todo):
-                print(f"[perturb] {ns.label}: {i}/{len(todo)} demos", flush=True)
+                print(f"[perturb] {ns.label} plan {plan}: {i}/{len(todo)} demos", flush=True)
 
 
 def summarize(ns: argparse.Namespace) -> None:
     rows = [r for p in ns.csv for r in _read_csv(Path(p))]
     table = summarize_rows(rows)
     for r in table:
-        print(f"{r['label']:>24} {r['task']:>22} seg{r['segment']} {r['magnitude_mm']:>4.1f} mm  "
-              f"{100 * r['success']:6.1f} % [{100 * r['ci_low']:5.1f}, {100 * r['ci_high']:5.1f}]  demos {r['demos']}  errors {r['errors']}")
+        print(f"{r['label']:>18} {r['task']:>20} plan {r['plan']:>4} {r['magnitude_mm']:>4.1f} mm  "
+              f"{100 * r['success']:6.1f} % [{100 * r['ci_low']:5.1f}, {100 * r['ci_high']:5.1f}]  demos {r['demos']:>3}  "
+              f"pre-contact disp {r['pre_disp_mm_mean']:.2f} mm err mean {r['pre_err_mm_mean']:.2f} max {r['pre_err_mm_max']:.2f}  errors {r['errors']}")
+    diffs = paired_difference(table, ns.diff[0], ns.diff[1]) if ns.diff else []
+    for d in diffs:
+        print(f"  {ns.diff[0]} - {ns.diff[1]} {d['task']} plan {d['plan']} {d['magnitude_mm']:.1f} mm: "
+              f"{100 * d['diff']:+.1f} pp [{100 * d['ci_low']:+.1f}, {100 * d['ci_high']:+.1f}]")
     if ns.out:
-        Path(ns.out).write_text(json.dumps(table, indent=2) + "\n")
+        Path(ns.out).write_text(json.dumps({"table": table, "differences": diffs}, indent=2) + "\n")
 
 
 def main(argv=None) -> None:
@@ -384,20 +550,23 @@ def main(argv=None) -> None:
     r.add_argument("--task", required=True)
     r.add_argument("--scene", default="ours")
     r.add_argument("--generator", default="mimicgen")
-    r.add_argument("--segment", type=int, required=True, help="subtask index whose segment gets the target error")
+    r.add_argument("--segment", type=int, nargs="+", required=True, help="subtask indices whose segments get the target error")
+    r.add_argument("--held-object", nargs="+", required=True, help="per segment: the object the robot holds (environment attribute)")
+    r.add_argument("--target-object", nargs="+", required=True, help="per segment: the object inserted into (its frame defines the plane)")
+    r.add_argument("--axis-local", type=float, nargs="+", required=True, help="per segment: insertion axis in the target object's frame (3 numbers)")
     r.add_argument("--segment-rule", choices=("stored", "signal"), default="stored")
     r.add_argument("--demos", type=int, default=200)
     r.add_argument("--demo-seed", type=int, default=0)
     r.add_argument("--magnitudes-mm", type=float, nargs="+", default=[0, 1, 2, 3, 4, 5])
-    r.add_argument("--directions", type=int, default=20)
-    r.add_argument("--direction-seed", type=int, default=0)
-    r.add_argument("--probe-steps", type=int, default=10, help="segment step at which ee_disp_mm is read")
+    r.add_argument("--directions", type=int, default=16)
     r.add_argument("--all-demos", action="store_true", help="also perturb demonstrations whose reference replay failed")
+    r.add_argument("--reference-only", action="store_true", help="only the reference rows (zero-shift check, segments, strokes)")
     r.add_argument("--workers", type=int, default=1)
     r.add_argument("--out", required=True, type=Path)
     r.set_defaults(func=run)
     s = sub.add_parser("summarize", help="success vs error size per arm from rollouts.csv files")
     s.add_argument("csv", nargs="+")
+    s.add_argument("--diff", nargs=2, default=None, metavar=("A", "B"), help="also report success(A) - success(B)")
     s.add_argument("--out", default=None)
     s.set_defaults(func=summarize)
     ns = p.parse_args(argv)
