@@ -66,7 +66,7 @@ REFERENCE_FIELDS = ["label", "task", "plan", "demo", "segment", "rule", "steps",
                     "stored_end", "signal_start", "signal_end", "ref_contact", "ref_done", "stroke_local_x", "stroke_local_y",
                     "stroke_local_z", "approach_local_x", "approach_local_y", "approach_local_z", "ref_success_any", "ref_success_final", "zero_success_any", "zero_max_ee_dev_mm", "error"]
 ROLLOUT_FIELDS = ["label", "task", "plan", "demo", "magnitude_mm", "direction", "angle_deg", "success_any", "success_final",
-                  "clip_frac", "goal_err_mm", "clip_frac_pre", "goal_err_pre_mm", "pre_steps", "pre_disp_mm", "pre_err_mm", "error"]
+                  "clip_frac", "goal_err_mm", "clip_frac_pre", "goal_err_pre_mm", "pre_steps", "pre_disp_mm", "pre_err_mm", "metric_step", "error"]
 
 
 # ----------------------------------------------------------------------------------------------- simulator-free parts
@@ -176,6 +176,16 @@ def shift_at(t: int, segments: list[tuple[int, int]], offsets: list) -> tuple[np
         if s <= t < e:
             return np.asarray(offsets[i], float), i
     return np.zeros(3), -1
+
+
+def ramp_factor(t: int, trigger: int, ramp_steps: int) -> float:
+    """Share of the shift kept at step ``t`` when it ends after step ``trigger``: 1 up to ``trigger``, then falling
+    linearly to 0 over ``ramp_steps`` steps (0 at once when ``ramp_steps`` is 0)."""
+    if t <= trigger:
+        return 1.0
+    if ramp_steps <= 0:
+        return 0.0
+    return max(0.0, 1.0 - (t - trigger) / float(ramp_steps))
 
 
 def ci95(values) -> tuple[float, float, float]:
@@ -351,23 +361,32 @@ class Replayer:
                 "poses": poses, "success_any": any_ok, "success_final": self._success(), "first_on": first_on,
                 "first_success": first_ok}
 
+    def _metric(self, name: str) -> bool:
+        return bool(self.env.env._get_partial_task_metrics().get(name))
+
     def perturbed(self, states, actions, model, ref: dict, segments: list[tuple[int, int]], offsets: list,
-                  contact_from: list[int]) -> dict:
+                  contact_from: list[int], end_metric: str | None = None, ramp_steps: int = 5) -> dict:
         """Replay with the commanded target shifted by ``offsets[i]`` (m, world) inside ``segments[i]`` (module
         docstring). ``contact_from[i]``: the reference's pre-contact step of segment ``i`` (where the realised
-        displacement is read when this replay touches no earlier)."""
+        displacement is read when this replay touches no earlier). With ``end_metric`` (a key of the environment's
+        ``_get_partial_task_metrics``, e.g. Coffee's ``insertion``) the shift of a segment ends at the first step after
+        which that check holds and returns to zero linearly over ``ramp_steps`` steps (``metric_step``: that step, -1 when
+        never)."""
         self._restore(states, model)
         carried = [self._carried(s.held) for s in self.specs]
         any_ok, clipped, seg_steps, goal_err, max_dev = False, 0, 0, 0.0, 0.0
         pre_clipped, pre_n, pre_goal_err = 0, 0, 0.0
         first_touch = [-1] * len(segments)
         free = [False] * len(segments)          # a contact counts only after the hand was free in the segment
+        metric_step = [-1] * len(segments)
         ee_seen = []
         for t, a in enumerate(actions):
             ee_now = self._ee()
             ee_seen.append(ee_now)
             max_dev = max(max_dev, float(np.linalg.norm(ee_now - ref["ee"][t])))
             shift, inside = shift_at(t, segments, offsets)
+            if inside >= 0 and metric_step[inside] >= 0:
+                shift = shift * ramp_factor(t, metric_step[inside], ramp_steps)
             act = np.array(a, dtype=float)
             if shift is not None:
                 target = ref["goal"][t] + shift
@@ -387,6 +406,8 @@ class Replayer:
                 if first_touch[inside] < 0 and free[inside] and touching:
                     first_touch[inside] = t
                 free[inside] = free[inside] or not touching
+                if end_metric and metric_step[inside] < 0 and self._metric(end_metric):
+                    metric_step[inside] = t
             any_ok = any_ok or self._success()
         pre_steps, pre_disp, pre_err = [], [], []
         for i, (s, e) in enumerate(segments):
@@ -396,7 +417,7 @@ class Replayer:
             pre_steps.append(p - s)
             pre_disp.append(1000 * float(np.linalg.norm(d)))
             pre_err.append(1000 * float(np.linalg.norm(d - np.asarray(offsets[i], float))))
-        return {"success_any": any_ok, "success_final": self._success(), "clip_frac": clipped / max(seg_steps, 1),
+        return {"metric_step": metric_step, "success_any": any_ok, "success_final": self._success(), "clip_frac": clipped / max(seg_steps, 1),
                 "goal_err_mm": 1000 * goal_err, "clip_frac_pre": pre_clipped / max(pre_n, 1), "goal_err_pre_mm": 1000 * pre_goal_err, "max_ee_dev_mm": 1000 * max_dev, "pre_steps": pre_steps,
                 "pre_disp_mm": pre_disp, "pre_err_mm": pre_err}
 
@@ -491,7 +512,8 @@ def _one_demo(key: str) -> tuple[list[dict], list[dict]]:
             frames.append(rot)
         if len(segments) != len(specs):
             return ref_rows, rows
-        zero = rp.perturbed(states, actions, model, ref, segments, [np.zeros(3)] * len(specs), contact_from)
+        zero = rp.perturbed(states, actions, model, ref, segments, [np.zeros(3)] * len(specs), contact_from,
+                            end_metric=a["end_metric"], ramp_steps=a["ramp_steps"])
         for rr in ref_rows:
             rr.update(zero_success_any=int(zero["success_any"]), zero_max_ee_dev_mm=round(zero["max_ee_dev_mm"], 6))
         if a["reference_only"] or (not (ref["success_any"] and zero["success_any"]) and not a["all_demos"]):
@@ -505,12 +527,13 @@ def _one_demo(key: str) -> tuple[list[dict], list[dict]]:
                         res = zero
                     else:
                         offsets = [frames[i] @ local[i][0][d] * (mm / 1000.0) for i in range(len(specs))]
-                        res = rp.perturbed(states, actions, model, ref, segments, offsets, contact_from)
+                        res = rp.perturbed(states, actions, model, ref, segments, offsets, contact_from,
+                                           end_metric=a["end_metric"], ramp_steps=a["ramp_steps"])
                     row.update(success_any=int(res["success_any"]), success_final=int(res["success_final"]),
                                clip_frac=round(res["clip_frac"], 4), goal_err_mm=round(res["goal_err_mm"], 4),
                                clip_frac_pre=round(res["clip_frac_pre"], 4), goal_err_pre_mm=round(res["goal_err_pre_mm"], 4),
                                pre_steps=_fmt(res["pre_steps"]), pre_disp_mm=_fmt(res["pre_disp_mm"]),
-                               pre_err_mm=_fmt(res["pre_err_mm"]))
+                               pre_err_mm=_fmt(res["pre_err_mm"]), metric_step=_fmt(res["metric_step"]))
                 except Exception:  # noqa: BLE001  a simulator failure is recorded, not a crash of the whole run
                     row["error"] = traceback.format_exc(limit=2).replace("\n", " | ")
                 rows.append(row)
@@ -564,7 +587,8 @@ def run(ns: argparse.Namespace) -> None:
     plan = "+".join(str(s.subtask) for s in specs)
     args = {"dataset": str(ns.dataset), "label": ns.label, "task": ns.task, "scene": ns.scene, "generator": ns.generator,
             "specs": specs, "plan": plan, "rule": ns.segment_rule, "magnitudes_mm": [float(m) for m in ns.magnitudes_mm],
-            "directions": int(ns.directions), "all_demos": bool(ns.all_demos), "reference_only": bool(ns.reference_only)}
+            "directions": int(ns.directions), "all_demos": bool(ns.all_demos), "reference_only": bool(ns.reference_only),
+            "end_metric": ns.end_metric, "ramp_steps": int(ns.ramp_steps)}
     spec = {k: v for k, v in vars(ns).items() if k != "func"}
     spec.update(selected=demos, plan=plan, python=sys.executable,
                 directions_local={s.subtask: plane_directions(s.axis_local, ns.directions)[0].round(6).tolist() for s in specs})
@@ -644,6 +668,9 @@ def main(argv=None) -> None:
     r.add_argument("--demo-seed", type=int, default=0)
     r.add_argument("--magnitudes-mm", type=float, nargs="+", default=[0, 1, 2, 3, 4, 5])
     r.add_argument("--directions", type=int, default=16)
+    r.add_argument("--end-metric", default=None,
+                   help="end each shift at the first step this partial-task check holds (e.g. coffee: insertion)")
+    r.add_argument("--ramp-steps", type=int, default=5, help="steps over which an ended shift returns to zero")
     r.add_argument("--all-demos", action="store_true", help="also perturb demonstrations whose reference or zero-shift replay failed")
     r.add_argument("--reference-only", action="store_true", help="only the reference rows (zero-shift check, segments, strokes)")
     r.add_argument("--workers", type=int, default=1)
