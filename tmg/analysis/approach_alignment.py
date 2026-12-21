@@ -60,7 +60,7 @@ import numpy as np
 
 FIELDS = ["label", "task", "insertion", "chunk", "file", "demo", "steps", "final_success", "scene_key", "category",
           "grasp_step", "cross_step", "touch_step", "touch_with", "lateral_mm", "lat_u_mm", "lat_v_mm", "angle_deg",
-          "axial_mm_at_cross", "contact_at_cross", "insertion_success", "insertion_step", "error"]
+          "axial_mm_at_cross", "contact_at_cross", "insertion_success", "insertion_step", "lateral_mm_at_insertion_done", "error"]
 LATERAL_BINS = [0, 1, 2, 3, 5, math.inf]
 ANGLE_BINS = [0, 2, 5, 10, 20, math.inf]
 
@@ -292,6 +292,8 @@ def scan_attempt(item: tuple[str, str, str, bool]) -> dict:
         free = armed = False
         touch_with = ""
         at_cross = None
+        profile = {float(pm): [False, None] for pm in a.get("profile_mm") or []}   # plane (mm) -> [armed, lateral mm at crossing]
+        lat_done = ""
         for t in range(T):
             env.sim.set_state_from_flattened(states[t])
             env.sim.forward()
@@ -312,6 +314,18 @@ def scan_attempt(item: tuple[str, str, str, bool]) -> dict:
                 free = not other
             elif touch < 0 and other and (cross < 0):
                 touch, touch_with = t, other
+            if profile or (ins_step == t):
+                gp = geo.measure()
+                ahead_p = 1000 * (gp["lead"] - gp["entrance"])
+                lat_p = 1000 * lateral_and_axial(gp["point"], gp["origin"], gp["axis"])[0]
+                for pm, st in profile.items():
+                    if st[1] is None:
+                        if not st[0]:
+                            st[0] = ahead_p > pm
+                        elif ahead_p <= pm:
+                            st[1] = lat_p
+                if ins_step == t:
+                    lat_done = round(lat_p, 3)
             if cross < 0:
                 g_ = geo.measure()
                 ahead = g_["lead"] - g_["entrance"]
@@ -330,6 +344,9 @@ def scan_attempt(item: tuple[str, str, str, bool]) -> dict:
         else:
             row["insertion_success"] = int(ins_step >= 0 or bool(success))
         row["insertion_step"] = ins_step
+        row["lateral_mm_at_insertion_done"] = lat_done
+        for pm, st in profile.items():
+            row[f"lat_at_{pm:g}mm"] = "" if st[1] is None else round(st[1], 3)
         if at_cross is not None:
             g_, other = at_cross
             lat, _, perp = lateral_and_axial(g_["point"], g_["origin"], g_["axis"])
@@ -370,13 +387,14 @@ def scan(ns: argparse.Namespace) -> None:
         items = items[: ns.max_attempts]
     ins = INSERTIONS[ns.insertion]
     args = {"label": ns.label, "insertion": ns.insertion, "task": ins.task, "scene": ns.scene,
-            "plane_mm": float(ns.plane_mm), "env_file": items[0][1]}
+            "plane_mm": float(ns.plane_mm), "env_file": items[0][1], "profile_mm": [float(x) for x in ns.profile_mm or []]}
+    fields = FIELDS + [f"lat_at_{x:g}mm" for x in args["profile_mm"]]
     out = Path(ns.out)
     out.parent.mkdir(parents=True, exist_ok=True)
     print(f"[align] {ns.label} {ns.insertion}: {len(items)} attempts, plane {ns.plane_mm} mm, {ns.workers} workers -> {out}", flush=True)
     with multiprocessing.get_context("spawn").Pool(int(ns.workers), initializer=_init, initargs=(args,)) as pool, \
             open(out, "w", newline="") as fh:
-        w = csv.DictWriter(fh, fieldnames=FIELDS, extrasaction="ignore")
+        w = csv.DictWriter(fh, fieldnames=fields, extrasaction="ignore")
         w.writeheader()
         for i, row in enumerate(pool.imap_unordered(scan_attempt, items, chunksize=4), 1):
             if str(row.get("error", "")).startswith("worker init"):
@@ -511,6 +529,8 @@ def main(argv=None) -> None:
     s.add_argument("--scene", default="ours")
     s.add_argument("--plane-mm", type=float, default=10.0)
     s.add_argument("--max-attempts", type=int, default=0)
+    s.add_argument("--profile-mm", type=float, nargs="*", default=None,
+                   help="also record the lateral distance when each of these planes (mm before the entrance) is first crossed")
     s.add_argument("--workers", type=int, default=8)
     s.add_argument("--out", required=True)
     s.set_defaults(func=scan)
