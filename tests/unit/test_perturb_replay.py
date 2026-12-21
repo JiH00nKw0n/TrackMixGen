@@ -204,3 +204,10 @@ def test_target_shift_is_a_constant_offset_of_the_absolute_goal(monkeypatch):
     # the error ends with its segment: the reference goal is tracked again and the demonstration succeeds
     back = rp.perturbed(states, actions, None, ref, [(4, 12)], [dirs[0] * 0.003], [c])
     assert back["success_final"]
+
+
+def test_failed_replays_are_left_out():
+    refs = [{"label": "a", "task": "t", "plan": "1", "demo": "x", "ref_success_any": "1", "zero_success_any": "1", "error": ""},
+            {"label": "a", "task": "t", "plan": "1", "demo": "y", "ref_success_any": "1", "zero_success_any": "0", "error": ""},
+            {"label": "a", "task": "t", "plan": "1", "demo": "z", "ref_success_any": "0", "zero_success_any": "0", "error": ""}]
+    assert pr.excluded_demos(refs) == {("a", "t", "1"): {"y", "z"}}

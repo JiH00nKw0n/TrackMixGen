@@ -41,7 +41,8 @@ Usage (simulator image; one single-threaded process per worker)::
 
 Several segments (``--segment 1 3 --held-object piece_1 piece_2 --target-object base piece_1 --axis-local 0 0 1 0 0 1``)
 are perturbed together in each rollout, with the same angle in each segment's own plane. ``run`` writes into ``--out``:
-``references.csv`` (one row per demonstration and segment: reference success, the zero-shift reconversion check,
+``summarize`` reads the ``references.csv`` beside each ``rollouts.csv`` and leaves out demonstrations whose reference
+or zero-shift replay failed (counted and listed). ``references.csv`` (one row per demonstration and segment: reference success, the zero-shift reconversion check,
 segment bounds by both rules, contact and completion steps, insertion stroke) and ``rollouts.csv`` (one row per
 perturbed rollout), and resumes: demonstrations already in ``references.csv`` are skipped. ``--reference-only`` stops
 after the reference rows.
@@ -479,7 +480,7 @@ def _one_demo(key: str) -> tuple[list[dict], list[dict]]:
         zero = rp.perturbed(states, actions, model, ref, segments, [np.zeros(3)] * len(specs), contact_from)
         for rr in ref_rows:
             rr.update(zero_success_any=int(zero["success_any"]), zero_max_ee_dev_mm=round(zero["max_ee_dev_mm"], 6))
-        if a["reference_only"] or (not ref["success_any"] and not a["all_demos"]):
+        if a["reference_only"] or (not (ref["success_any"] and zero["success_any"]) and not a["all_demos"]):
             return ref_rows, rows
         local = [plane_directions(s.axis_local, a["directions"]) for s in specs]
         for mm in a["magnitudes_mm"]:
@@ -569,19 +570,45 @@ def run(ns: argparse.Namespace) -> None:
                 print(f"[perturb] {ns.label} plan {plan}: {i}/{len(todo)} demos", flush=True)
 
 
+def excluded_demos(references: list[dict]) -> dict[tuple, set[str]]:
+    """Per (label, task, plan) the demonstrations left out of the perturbed statistics: an error, or a failed
+    reference or zero-shift replay (the demonstration does not replay as recorded)."""
+    out: dict[tuple, set[str]] = {}
+    for r in references:
+        key = (r["label"], r["task"], str(r["plan"]))
+        bad = bool(r.get("error")) or r.get("ref_success_any") != "1" or r.get("zero_success_any") != "1"
+        if bad:
+            out.setdefault(key, set()).add(r["demo"])
+        else:
+            out.setdefault(key, set())
+    return out
+
+
 def summarize(ns: argparse.Namespace) -> None:
-    rows = [r for p in ns.csv for r in _read_csv(Path(p))]
+    references = [r for p in ns.csv for r in _read_csv(Path(p).with_name("references.csv"))]
+    excluded = excluded_demos(references)
+    totals = {}
+    for r in references:
+        totals.setdefault((r["label"], r["task"], str(r["plan"])), set()).add(r["demo"])
+    rows = [r for p in ns.csv for r in _read_csv(Path(p))
+            if r["demo"] not in excluded.get((r["label"], r["task"], str(r["plan"])), set())]
+    for key in sorted(totals):
+        print(f"{key[0]:>18} {key[1]:>20} plan {key[2]:>4}: {len(totals[key])} demos, {len(excluded.get(key, ()))} left out "
+              f"(reference or zero-shift replay failed): {sorted(excluded.get(key, ()))}")
     table = summarize_rows(rows)
     for r in table:
         print(f"{r['label']:>18} {r['task']:>20} plan {r['plan']:>4} {r['magnitude_mm']:>4.1f} mm  "
               f"{100 * r['success']:6.1f} % [{100 * r['ci_low']:5.1f}, {100 * r['ci_high']:5.1f}]  demos {r['demos']:>3}  "
               f"pre-contact disp {r['pre_disp_mm_mean']:.2f} mm err mean {r['pre_err_mm_mean']:.2f} max {r['pre_err_mm_max']:.2f}  errors {r['errors']}")
-    diffs = paired_difference(table, ns.diff[0], ns.diff[1]) if ns.diff else []
-    for d in diffs:
-        print(f"  {ns.diff[0]} - {ns.diff[1]} {d['task']} plan {d['plan']} {d['magnitude_mm']:.1f} mm: "
-              f"{100 * d['diff']:+.1f} pp [{100 * d['ci_low']:+.1f}, {100 * d['ci_high']:+.1f}]")
+    diffs = []
+    for a, b in (ns.diff or []):
+        for d in paired_difference(table, a, b):
+            diffs.append(dict(d, a=a, b=b))
+            print(f"  {a} - {b} {d['task']} plan {d['plan']} {d['magnitude_mm']:.1f} mm: "
+                  f"{100 * d['diff']:+.1f} pp [{100 * d['ci_low']:+.1f}, {100 * d['ci_high']:+.1f}]")
     if ns.out:
-        Path(ns.out).write_text(json.dumps({"table": table, "differences": diffs}, indent=2) + "\n")
+        Path(ns.out).write_text(json.dumps({"excluded": {"|".join(k): sorted(v) for k, v in excluded.items()},
+                                            "table": table, "differences": diffs}, indent=2) + "\n")
 
 
 def main(argv=None) -> None:
@@ -602,14 +629,15 @@ def main(argv=None) -> None:
     r.add_argument("--demo-seed", type=int, default=0)
     r.add_argument("--magnitudes-mm", type=float, nargs="+", default=[0, 1, 2, 3, 4, 5])
     r.add_argument("--directions", type=int, default=16)
-    r.add_argument("--all-demos", action="store_true", help="also perturb demonstrations whose reference replay failed")
+    r.add_argument("--all-demos", action="store_true", help="also perturb demonstrations whose reference or zero-shift replay failed")
     r.add_argument("--reference-only", action="store_true", help="only the reference rows (zero-shift check, segments, strokes)")
     r.add_argument("--workers", type=int, default=1)
     r.add_argument("--out", required=True, type=Path)
     r.set_defaults(func=run)
     s = sub.add_parser("summarize", help="success vs error size per arm from rollouts.csv files")
     s.add_argument("csv", nargs="+")
-    s.add_argument("--diff", nargs=2, default=None, metavar=("A", "B"), help="also report success(A) - success(B)")
+    s.add_argument("--diff", nargs=2, action="append", default=None, metavar=("A", "B"),
+                   help="also report success(A) - success(B); may be repeated")
     s.add_argument("--out", default=None)
     s.set_defaults(func=summarize)
     ns = p.parse_args(argv)
