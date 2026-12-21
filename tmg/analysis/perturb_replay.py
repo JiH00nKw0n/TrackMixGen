@@ -390,12 +390,20 @@ def _read_demo(f, key: str) -> tuple[np.ndarray, np.ndarray, str | None, np.ndar
 _WORKER: dict = {}
 
 
-def _init_worker(args: dict) -> None:
-    import h5py
+INIT_FAILED = "worker initialisation failed"
 
+
+def _init_worker(args: dict) -> None:
+    """Build the worker's environment. A failure is kept and reported by every task of the worker instead of raised:
+    a raising initializer makes ``multiprocessing.Pool`` start replacement workers without end."""
     _WORKER["args"] = args
-    _WORKER["replayer"] = Replayer(Path(args["dataset"]), args["task"], args["scene"], args["generator"], args["specs"])
-    _WORKER["file"] = h5py.File(args["dataset"], "r")
+    try:
+        import h5py
+
+        _WORKER["replayer"] = Replayer(Path(args["dataset"]), args["task"], args["scene"], args["generator"], args["specs"])
+        _WORKER["file"] = h5py.File(args["dataset"], "r")
+    except Exception:  # noqa: BLE001
+        _WORKER["init_error"] = f"{INIT_FAILED}: " + traceback.format_exc(limit=4).replace("\n", " | ")
 
 
 def _fmt(values, digits=4) -> str:
@@ -403,11 +411,16 @@ def _fmt(values, digits=4) -> str:
 
 
 def _one_demo(key: str) -> tuple[list[dict], list[dict]]:
-    a, rp, f = _WORKER["args"], _WORKER["replayer"], _WORKER["file"]
+    a = _WORKER["args"]
     specs: list[SegmentSpec] = a["specs"]
     base = {"label": a["label"], "task": a["task"], "plan": a["plan"], "demo": key}
     ref_rows = [dict(base, segment=s.subtask, rule=a["rule"], error="") for s in specs]
     rows: list[dict] = []
+    if "init_error" in _WORKER:
+        for rr in ref_rows:
+            rr["error"] = _WORKER["init_error"]
+        return ref_rows, rows
+    rp, f = _WORKER["replayer"], _WORKER["file"]
     try:
         states, actions, model, sub = _read_demo(f, key)
         ref = rp.reference(states, actions, model)
@@ -520,6 +533,9 @@ def run(ns: argparse.Namespace) -> None:
     ctx = multiprocessing.get_context("spawn")
     with ctx.Pool(int(ns.workers), initializer=_init_worker, initargs=(args,)) as pool:
         for i, (ref_rows, rows) in enumerate(pool.imap_unordered(_one_demo, todo), 1):
+            if any(str(r.get("error", "")).startswith(INIT_FAILED) for r in ref_rows):
+                pool.terminate()
+                raise SystemExit(f"[perturb] stopped: {ref_rows[0]['error']}")
             _append_csv(out / "rollouts.csv", ROLLOUT_FIELDS, rows)
             _append_csv(out / "references.csv", REFERENCE_FIELDS, ref_rows)     # last: a demo counts as done once its rollouts are in
             if i % 10 == 0 or i == len(todo):
