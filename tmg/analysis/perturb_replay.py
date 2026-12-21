@@ -349,6 +349,7 @@ class Replayer:
         any_ok, clipped, seg_steps, goal_err, max_dev = False, 0, 0, 0.0, 0.0
         pre_clipped, pre_n, pre_goal_err = 0, 0, 0.0
         first_touch = [-1] * len(segments)
+        free = [False] * len(segments)          # a contact counts only after the hand was free in the segment
         ee_seen = []
         for t, a in enumerate(actions):
             ee_now = self._ee()
@@ -370,8 +371,10 @@ class Replayer:
                     pre_n += 1
                     pre_clipped += int(was_clipped)
                     pre_goal_err = max(pre_goal_err, err)
-                if first_touch[inside] < 0 and self._touch(carried[inside]):
+                touching = self._touch(carried[inside])
+                if first_touch[inside] < 0 and free[inside] and touching:
                     first_touch[inside] = t
+                free[inside] = free[inside] or not touching
             any_ok = any_ok or self._success()
         pre_steps, pre_disp, pre_err = [], [], []
         for i, (s, e) in enumerate(segments):
@@ -387,11 +390,17 @@ class Replayer:
 
 
 def reference_contact_step(ref: dict, i: int, segment: tuple[int, int], done: int) -> int:
-    """The step whose before-action position is the last one without contact in segment ``segment`` of spec ``i``
-    (the first contact step), or ``done`` (the completion step) when the objects never touch there."""
+    """The first contact step of segment ``segment`` of spec ``i`` (its before-action position is the last one without
+    contact): the first touch after the hand was free of contacts in the segment (a contact that lasts from the segment
+    start, such as the grasped object still on the table, is not the approach), or ``done`` (the completion step) when
+    there is none."""
     s, e = segment
-    hits = np.flatnonzero(ref["contact"][s:e, i])
-    return int(s + hits[0]) if hits.size else int(done)
+    touch = np.asarray(ref["contact"][s:e, i], dtype=bool)
+    free = np.flatnonzero(~touch)
+    if free.size == 0:
+        return int(done)
+    hits = np.flatnonzero(touch[free[0]:])
+    return int(s + free[0] + hits[0]) if hits.size else int(done)
 
 
 def _read_demo(f, key: str) -> tuple[np.ndarray, np.ndarray, str | None, np.ndarray | None]:
