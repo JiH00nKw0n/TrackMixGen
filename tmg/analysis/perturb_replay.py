@@ -250,20 +250,25 @@ class Replayer:
         observation = {"cameras": [], "image_size": [84, 84], "robot_state": list(self.task.get("robot_state") or []),
                        "object_state": list(self.task.get("object_state") or [])}
         self.env = scene_env(plain, self.task, plain["scene"], observation)
-        self.robot = self.env.env.robots[0]
+        self.env.reset()
+        self.default_model = self.env.env.sim.model.get_xml()     # for files without a per-demo scene XML (below)
         self.scale = PositionScale.of_controller(self.robot.controller)
         self.signals = list(self.task.get("subtask_term_signals") or [])
         self.interface = env_interface(interface_name(self.task), self.env.env)
         self.specs = list(specs)
 
     # --- simulator access (one place, so the fake environment of the tests can stand in) ---
+    @property
+    def robot(self):
+        """The current robot: restoring a scene XML rebuilds the robots and their controllers, so never keep one."""
+        return self.env.env.robots[0]
+
     def _restore(self, states, model) -> None:
+        """Every replay restores a scene XML, the demonstration's or else the environment's own: the simulator is then
+        built afresh, so no solver state of an earlier replay carries over and replays are repeatable."""
         from tmg.evaluation.rollout import sync_controllers
 
-        payload = {"states": np.asarray(states[0])}
-        if model:
-            payload["model"] = model
-        self.env.reset_to(payload)
+        self.env.reset_to({"states": np.asarray(states[0]), "model": model or self.default_model})
         sync_controllers(self.env)
 
     def _ee(self) -> np.ndarray:

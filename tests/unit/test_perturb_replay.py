@@ -132,6 +132,8 @@ class _Env:
         self.held, self.target = type("O", (), {"root_body": "held"})(), type("O", (), {"root_body": "target"})()
 
     def reset_to(self, state):
+        assert state["model"]                   # a scene XML is always restored
+        self.robots = [type("R", (), {"controller": _Controller()})()]     # robosuite rebuilds robots with the XML
         self.sim.data.site_xpos[0] = np.asarray(state["states"])[:3]
         self.sim.data.ncon = 0
 
@@ -156,7 +158,7 @@ class _Interface:
 
 def _replayer(env):
     rp = object.__new__(pr.Replayer)
-    rp.env, rp.robot = env, env.robots[0]
+    rp.env, rp.default_model = env, "<mujoco/>"
     rp.scale = pr.PositionScale.of_controller(rp.robot.controller)
     rp.signals, rp.interface = [], _Interface()
     rp.specs = [pr.SegmentSpec(1, "held", "target", (1.0, 0.0, 0.0))]
