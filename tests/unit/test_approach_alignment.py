@@ -53,3 +53,13 @@ def test_median_ci_and_bins():
     m, lo, hi = al.median_ci(np.arange(101.0))
     assert m == 50 and lo < 50 < hi
     assert al.bin_label(0.5, al.LATERAL_BINS) == "0-1" and al.bin_label(7, al.LATERAL_BINS) == ">=5"
+
+
+def test_yaw_folded_to_symmetry():
+    z = [0, 0, 1]
+    assert al.yaw_deg([1, 0, 0], [1, 0, 0], z, 90) == pytest.approx(0)
+    assert al.yaw_deg([0, 1, 0], [1, 0, 0], z, 90) == pytest.approx(0)          # quarter turn of a square: same pose
+    assert al.yaw_deg([0, 1, 0], [1, 0, 0], z, 180) == pytest.approx(90)
+    c, s_ = math.cos(math.radians(10)), math.sin(math.radians(10))
+    assert al.yaw_deg([c, s_, 0], [1, 0, 0], z, 90) == pytest.approx(10)
+    assert al.yaw_deg([c, -s_, 0], [1, 0, 0], z, 90) == pytest.approx(10)

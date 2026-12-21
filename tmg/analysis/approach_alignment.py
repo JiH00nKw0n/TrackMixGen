@@ -30,10 +30,19 @@ Insertion definitions (``INSERTIONS``; entrance and axes from the MimicGen objec
 - ``coffee``: target = the pod holder cup: axis point = mean of the ``*pod_holder_cup_body_hc_*`` geoms, axis = coffee
   machine z, entrance = the cup rim (top of those geoms). Insertion point = bottom centre of the pod (pod body centre
   minus ``env.pod_size[2]`` along pod z). Held axis = pod z.
-- ``tpa_insert1`` / ``tpa_insert2``: target = base / piece 1: axis = vertical through the target body origin (the
-  quantity the task's success check compares in x-y), entrance = the highest point of the target's box geoms.
-  Insertion point = held body origin (piece 1 / piece 2) for the lateral distance, its lowest box-geom point for the
-  plane. Held axis = held body z.
+- ``tpa_insert1``: target = the base's square hole (the 3x3 empty cells of its 5x5 pattern, centred on the base
+  origin; inner half width 57 mm), axis = base z, entrance = the base top. Insertion point = centre of piece 1's bottom
+  plate (its 3x3 layer, half width 51 mm: 6 mm clearance per side) = piece 1 origin in x-y; the plane test uses the
+  plate's bottom. ``yaw_deg`` = rotation about the axis to the nearest quarter turn.
+- ``tpa_insert2``: target = piece 1's ridge (its middle row, layers 1-2, along piece 1 y; half width 17 mm), axis =
+  piece 1 z through the ridge centre (piece 1 origin), entrance = the ridge top. Insertion point = centre of piece 2's
+  slot (the empty middle row of its two bottom layers, along piece 2 y; half width 20 mm: 3 mm clearance per side) =
+  piece 2 origin in x-y; the plane test uses piece 2's bottom. ``lat_across_mm`` = the lateral component across the
+  ridge (the one the clearance limits; the slot is open along the ridge), ``yaw_deg`` = slot-to-ridge rotation to the
+  nearest half turn.
+
+``final_*`` columns hold the same quantities in the attempt's last stored state (sanity check of the definitions:
+seated successes must be within the clearance).
 
 ``scan`` writes one CSV row per attempt; ``summarize`` (no simulator) prints counts, distributions (median with a
 bootstrap 95% interval, quartiles, 90th percentile), insertion success by misalignment bin (Wilson intervals) and final
@@ -60,7 +69,8 @@ import numpy as np
 
 FIELDS = ["label", "task", "insertion", "chunk", "file", "demo", "steps", "final_success", "scene_key", "category",
           "grasp_step", "cross_step", "touch_step", "touch_with", "lateral_mm", "lat_u_mm", "lat_v_mm", "angle_deg",
-          "axial_mm_at_cross", "contact_at_cross", "insertion_success", "insertion_step", "lateral_mm_at_insertion_done", "error"]
+          "axial_mm_at_cross", "contact_at_cross", "lat_across_mm", "yaw_deg", "insertion_success", "insertion_step",
+          "lateral_mm_at_insertion_done", "final_lateral_mm", "final_across_mm", "final_yaw_deg", "error"]
 LATERAL_BINS = [0, 1, 2, 3, 5, math.inf]
 ANGLE_BINS = [0, 2, 5, 10, 20, math.inf]
 
@@ -82,6 +92,16 @@ def axis_angle_deg(u, v) -> float:
     u = np.asarray(u, float) / np.linalg.norm(u)
     v = np.asarray(v, float) / np.linalg.norm(v)
     return float(np.degrees(np.arccos(min(1.0, abs(float(u @ v))))))
+
+
+def yaw_deg(held_dir, target_dir, axis, period: float) -> float:
+    """Rotation about ``axis`` between two directions projected on the plane perpendicular to it, folded to the
+    object's symmetry ``period`` (degrees) and reported as the distance to the nearest symmetric pose (0..period/2)."""
+    a = np.asarray(axis, float) / np.linalg.norm(axis)
+    h = np.asarray(held_dir, float) - a * float(np.asarray(held_dir, float) @ a)
+    t = np.asarray(target_dir, float) - a * float(np.asarray(target_dir, float) @ a)
+    ang = math.degrees(math.atan2(float(np.cross(t, h) @ a), float(t @ h))) % period
+    return float(min(ang, period - ang))
 
 
 def box_extent(center, rot, half, direction) -> float:
@@ -221,8 +241,14 @@ class Geometry:
         axis = tR[:, 2]
         entrance = max(box_extent(d.geom_xpos[g], d.geom_xmat[g].reshape(3, 3), m.geom_size[g], axis) for g in self.target_boxes) - float(origin @ axis)
         lowest = -max(box_extent(d.geom_xpos[g], d.geom_xmat[g].reshape(3, 3), m.geom_size[g], -axis) for g in self.held_boxes) - float(origin @ axis)
+        if ins.held == "piece_1":       # square plate into the base's square hole: symmetric under quarter turns
+            yaw = yaw_deg(hR[:, 0], tR[:, 0], tR[:, 2], 90.0)
+            across = None
+        else:                           # piece 2's slot (along its y) over piece 1's ridge (along its y): half turns
+            yaw = yaw_deg(hR[:, 1], tR[:, 1], tR[:, 2], 180.0)
+            across = tR[:, 0]
         return {"origin": origin, "axis": axis, "entrance": entrance, "point": np.array(d.body_xpos[self.held_body]),
-                "lead": lowest, "held_axis": hR[:, 2], "frame": tR}
+                "lead": lowest, "held_axis": hR[:, 2], "frame": tR, "yaw": yaw, "across": across}
 
 
 # ------------------------------------------------------------------------------------------------------ simulator part
@@ -357,6 +383,17 @@ def scan_attempt(item: tuple[str, str, str, bool]) -> dict:
                        lat_v_mm=round(1000 * float(local[u_idx[1]]), 3),
                        angle_deg=round(axis_angle_deg(g_["held_axis"], g_["axis"]), 3),
                        axial_mm_at_cross=round(1000 * (g_["lead"] - g_["entrance"]), 3), contact_at_cross=int(bool(other)))
+            if g_.get("across") is not None:
+                row["lat_across_mm"] = round(1000 * abs(float(perp @ g_["across"])), 3)
+            if g_.get("yaw") is not None:
+                row["yaw_deg"] = round(g_["yaw"], 3)
+        gf = geo.measure()                                  # the last stored state (the attempt's end)
+        latf, _, perpf = lateral_and_axial(gf["point"], gf["origin"], gf["axis"])
+        row["final_lateral_mm"] = round(1000 * latf, 3)
+        if gf.get("across") is not None:
+            row["final_across_mm"] = round(1000 * abs(float(perpf @ gf["across"])), 3)
+        if gf.get("yaw") is not None:
+            row["final_yaw_deg"] = round(gf["yaw"], 3)
     except Exception:  # noqa: BLE001
         row["error"] = traceback.format_exc(limit=3).replace("\n", " | ")
     return row
