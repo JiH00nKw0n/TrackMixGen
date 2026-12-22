@@ -74,6 +74,11 @@ The blend itself (both rules), for subtask k of one attempt:
    mean event steps, weighted mean positions, weighted rotation mean) and the result is expressed in the frame of the
    source the generator selected, so the generator's own transform moves it to the current scene unchanged.
 
+``mixing.reuse_weights: {to: from}`` (e.g. ``{1: 0}``): subtask ``to`` applies, by source index, the weight vector that
+was applied to the earlier subtask ``from`` in the same attempt instead of its own (shared weights across segments). Its own
+weights are still computed and kept in the record (``weights_own``); a reused vector that gives weight to a source the
+subtask cannot blend (``incompatible``) stops the attempt with an error, it is never renormalized (``reused_weights``).
+
 Three options change which rule file is read or how its weights are used. All are off unless the method config sets
 them, and a method that sets one runs under its own name (``configs/experiment/method``; docs/SKILLMIX_FACTOR_EXPERIMENT.md):
 
@@ -711,6 +716,29 @@ def align_to_reference(poses, eef, key: int, reference, candidates) -> tuple[np.
     return transform_all(invert(so), poses) @ se, invert(so) @ np.asarray(eef, dtype=float) @ se, record
 
 
+def reused_weights(applied, from_subtask: int, subtask: int, compatible: list[int], num_sources: int) -> np.ndarray:
+    """``mixing.reuse_weights``: the weight vector applied to ``from_subtask`` in this attempt, applied unchanged (by source
+    index) to ``subtask``. Nothing is renormalized or dropped: a vector of another length, or one that gives weight to a
+    source not compatible with this subtask's selected source (its gripper events do not match), is refused.
+
+    Raises:
+        ValueError: no weights were applied to ``from_subtask`` in this attempt (it had no reference object or was not
+            mixed), or the vector does not fit this subtask as said above.
+    """
+    if applied is None:
+        raise ValueError(f"mixing.reuse_weights: subtask {subtask} reuses the weights of subtask {from_subtask}, which applied "
+                         f"none in this attempt")
+    w = np.asarray(applied, dtype=float)
+    if w.shape != (num_sources,):
+        raise ValueError(f"mixing.reuse_weights: subtask {from_subtask} applied {w.shape[0]} weights, subtask {subtask} has "
+                         f"{num_sources} sources")
+    outside = [j for j in np.flatnonzero(w > 0).tolist() if j not in compatible]
+    if outside:
+        raise ValueError(f"mixing.reuse_weights: sources {outside} have weight in subtask {from_subtask} but are not compatible "
+                         f"with the selected source of subtask {subtask} (compatible: {compatible}); not renormalized")
+    return w.copy()
+
+
 class SkillMixer:
     """The ``SegmentMixer`` of the module docstring. MimicGen and the Isaac Lab generators call ``mix``; CP-Gen, which blends
     solved poses itself, calls ``decide`` (``tmg.generation.generators.cpgen.mixing``). ``rule`` and ``coefficients`` are the
@@ -726,7 +754,7 @@ class SkillMixer:
     def __init__(self, *, rule: str = "softmax", coefficients: SkillMixRule | None = None, chunk_seed: int = 0,
                  gripper_events: Mapping | None = None, symmetries: Mapping | None = None, single_source: str = "best",
                  arms: Arms | None = None, candidates: Mapping | None = None, max_source_distance: Mapping | None = None,
-                 min_effective_sources: float | None = None):
+                 min_effective_sources: float | None = None, reuse_weights: Mapping | None = None):
         if rule not in RULES:
             raise ValueError(f"mixing.rule must be one of {RULES}, got {rule!r}")
         if rule in FITTED_RULES and (coefficients is None or coefficients.rule != rule):
@@ -749,6 +777,11 @@ class SkillMixer:
         self.chunk_seed = int(chunk_seed)
         self.calls = 0
         self.symmetries = {str(k): [dict(p) for p in v] for k, v in (symmetries or {}).items()}   # object -> transforms
+        self.reuse = {int(k): int(v) for k, v in (reuse_weights or {}).items()}   # subtask -> subtask whose applied weights it reuses
+        for k, v in self.reuse.items():
+            if v >= k:
+                raise ValueError(f"mixing.reuse_weights: subtask {k} can only reuse the weights of an earlier subtask, not {v}")
+        self._applied: dict[int, np.ndarray] = {}     # subtask -> the weights applied to it in the current attempt
 
     @classmethod
     def from_config(cls, cfg: Mapping, *, chunk_seed: int, method_name: str, arms: Arms | None = None) -> SkillMixer:
@@ -775,7 +808,7 @@ class SkillMixer:
         return cls(rule=rule, coefficients=coefficients, chunk_seed=chunk_seed, gripper_events=cfg.get("gripper_events"),
                    symmetries=cfg.get("symmetries"), single_source=str(cfg.get("single_source", "best")), arms=arms,
                    candidates=cfg.get("candidates"), max_source_distance=cfg.get("max_source_distance"),
-                   min_effective_sources=cfg.get("min_effective_sources"))
+                   min_effective_sources=cfg.get("min_effective_sources"), reuse_weights=cfg.get("reuse_weights"))
 
     def describe(self) -> dict:
         """What the mixer is; the options of the module docstring are listed only when set."""
@@ -784,6 +817,8 @@ class SkillMixer:
             options["max_source_distance"] = self.max_distance.describe()
         if self.min_effective is not None:
             options["min_effective_sources"] = self.min_effective
+        if self.reuse:
+            options["reuse_weights"] = {str(k): v for k, v in self.reuse.items()}
         return {"type": "skillmix", "rule": self.rule, "single_source": self.single_source,
                 "coefficients": None if self.coefficients is None else self.coefficients.describe(),
                 "gripper_events": self.detector.name, "symmetries": self.symmetries, "arms": list(self.arms.names),
@@ -793,6 +828,7 @@ class SkillMixer:
         """Called by the runtime when an attempt starts (forgets the draws of the previous attempt)."""
         self.draws.begin_attempt()
         self.sources.begin_attempt()
+        self._applied = {}
 
     def weights(self, subtask: SubtaskId, scene: SubtaskScene, compatible: list[int]) -> tuple[np.ndarray, dict]:
         """The weights of one subtask under the configured rule, and what the record keeps about them."""
@@ -913,6 +949,13 @@ class SkillMixer:
         series = [self._event_series(np.asarray(context.src_segments[j][2], dtype=float)) for j in range(n)]
         w, decided = self.decide(scene, primary, series)
         record.update(decided)
+        k = int(context.subtask_ind)
+        if k in self.reuse:
+            own = w
+            w = reused_weights(self._applied.get(self.reuse[k]), self.reuse[k], k, compatible_sources(series, primary), n)
+            record.update(weights_reused_from=self.reuse[k], weights_own=decided["weights"],
+                          weights=[round(float(v), 4) for v in w], weights_reused_full=[float(v) for v in w],
+                          weights_own_full=[float(v) for v in own])
         keep = [j for j in range(n) if w[j] > 0]
         obj = [np.asarray(context.src_object_poses[j], dtype=float) for j in keep]
         poses = [transform_all(invert(o), np.asarray(context.src_segments[j][1], dtype=float)) for o, j in zip(obj, keep)]
@@ -921,6 +964,9 @@ class SkillMixer:
         if symmetry:
             record["symmetry"] = symmetry
         w = self.cap(w, symmetry, record)
+        if self.reuse:                     # records of methods without the option stay as they were
+            self._applied[k] = np.array(w, dtype=float)
+            record["weights_applied_full"] = [float(v) for v in w]
         within = [i for i, j in enumerate(keep) if w[j] > 0]
         keep, poses, eef_obj = ([items[i] for i in within] for items in (keep, poses, eef_obj))
         mixed_obj, grip, meta = mix_many(poses, [series[j] for j in keep], w[keep])
