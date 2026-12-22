@@ -10,16 +10,30 @@ from tmg.generation.method.interfaces import build_method
 
 def test_reused_weights_apply_unchanged_or_refuse():
     w = np.array([0.0, 0.7, 0.3, 0.0])
-    got = skillmix.reused_weights(w, 0, 1, [0, 1, 2, 3], 4)
+    got, flag, removed = skillmix.reused_weights(w, 0, 1, [0, 1, 2, 3], 4)
     np.testing.assert_array_equal(got, w)
+    assert flag == "none" and removed == 0
     got[1] = 0                                                       # a copy: the stored vector is not changed
     assert w[1] == 0.7
-    with pytest.raises(ValueError, match="not compatible"):          # never renormalized over the compatible sources
+    with pytest.raises(ValueError, match="not compatible"):          # default: never renormalized
         skillmix.reused_weights(w, 0, 1, [0, 1, 3], 4)
     with pytest.raises(ValueError, match="sources"):
         skillmix.reused_weights(w, 0, 1, [0, 1, 2, 3], 5)
     with pytest.raises(ValueError, match="applied none"):
         skillmix.reused_weights(None, 0, 1, [0, 1, 2, 3], 4)
+
+
+def test_reused_weights_renormalize_or_fall_back():
+    w = np.array([0.1, 0.6, 0.3, 0.0])
+    got, flag, removed = skillmix.reused_weights(w, 0, 1, [0, 1, 3], 4, "renormalize")
+    np.testing.assert_allclose(got, [0.1 / 0.7, 0.6 / 0.7, 0.0, 0.0])
+    assert flag == "renormalized" and removed == pytest.approx(0.3)
+    own = np.array([0.0, 0.0, 0.0, 1.0])
+    got, flag, removed = skillmix.reused_weights(w, 0, 1, [3], 4, "renormalize", own)
+    np.testing.assert_array_equal(got, own)
+    assert flag == "fallback_own" and removed == pytest.approx(1.0)
+    with pytest.raises(ValueError, match="reuse_incompatible"):
+        skillmix.reused_weights(w, 0, 1, [3], 4, "drop")
 
 
 def test_reuse_only_from_earlier_subtask():
@@ -41,7 +55,8 @@ def test_method_configs_of_the_comparison():
     b = resolved(compose("generate", common + ["method=skillmix_shared_weights"]))["method"]
     base = resolved(compose("generate", common + ["method=skillmix"]))["method"]
     assert a["segment_seeds"] and b["segment_seeds"] and "segment_seeds" not in base
-    assert b["mixing"]["reuse_weights"] == {1: 0} and "reuse_weights" not in a["mixing"]
-    strip = lambda m: {k: v for k, v in m["mixing"].items() if k != "reuse_weights"}   # noqa: E731
+    assert b["mixing"]["reuse_weights"] == {1: 0} and b["mixing"]["reuse_incompatible"] == "renormalize"
+    assert "reuse_weights" not in a["mixing"]
+    strip = lambda m: {k: v for k, v in m["mixing"].items() if not k.startswith("reuse_")}   # noqa: E731
     assert strip(a) == strip(b) == base["mixing"]                    # otherwise the same SkillMix as the 12/18 Square data
     assert build_method(b, chunk_seed=1).segment_seeds and not build_method(base, chunk_seed=1).segment_seeds
