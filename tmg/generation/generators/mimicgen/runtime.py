@@ -9,6 +9,7 @@ Anchors (by the name the official statement assigns):
 generate():
   after  ``new_initial_state = env.get_state()``                 -> _tmg.begin_attempt(env)
   after  ``need_source_demo_selection = ...``                     -> _tmg.begin_subtask(subtask_ind)
+  wrap   ``selected_src_demo_ind = self.select_source_demo(...)``  -> _tmg.select_reference(subtask_ind, ...)
   after  ``src_subtask_object_pose = ...``                       -> segment mixer (identity returns inputs)
   after  ``transformed_seq = WaypointSequence.from_poses(...)``   -> _tmg.record_subtask(locals())
   before the final ``return results``                            -> _tmg.end_attempt(results)
@@ -23,6 +24,11 @@ resets and action noise all draw from it) is reseeded per attempt and per subtas
 for the next one's scene, and at the start of every subtask before its source is selected. Two methods that differ only in
 a later subtask then share the scenes, the earlier subtasks and the random numbers of every subtask bit for bit (the first
 attempt of a chunk keeps the chunk seed MimicGen sets). Off by default; the identity method never reseeds.
+
+With ``method.reuse_reference: {to: from}`` subtask ``to`` replays the source selected for the earlier subtask ``from``
+(the reference the mixer aligns to and blends around) instead of its own pick. The official selection still runs and
+draws its random numbers, so the random stream is the same as without the option; only its result is replaced. The
+record keeps the drawn pick as ``reference_drawn``.
 
 With the identity method every callback only records: no random draw, no changed value, no changed file. A mixer
 changes only the source segment the official code transforms; the official source selection and noise draws are kept.
@@ -66,6 +72,8 @@ class MimicGenRuntime:
         self.method = method
         self.chunk_seed = int(chunk_seed)
         self._seeds: dict = {}
+        self._selected: dict[int, int] = {}            # subtask -> source selected (after reuse_reference)
+        self._drawn: dict[int, int] = {}               # subtask -> the official selection's own pick
         self.rec = AttemptRecorder()
         self.rec.configure(records_dir)
         self.records_dir = records_dir
@@ -86,8 +94,22 @@ class MimicGenRuntime:
         self._last_mix = None
         self._traj = None
         self._carried = None
+        self._selected, self._drawn = {}, {}
         self._replaced: dict[int, int] = {}                # subtask -> source a mixer replayed instead of the generator's pick
         self._replaced_from: dict[int, dict] = {}          # subtask -> that source's record fields, when it differs from the pick
+
+    def select_reference(self, subtask_ind: int, selected):
+        """Wraps the official ``select_source_demo`` result: with ``method.reuse_reference`` the source selected for an
+        earlier subtask replaces it (module docstring); the official pick is kept for the record."""
+        k = int(subtask_ind)
+        self._drawn[k] = int(selected)
+        reuse = self.method.reuse_reference or {}
+        if k in reuse:
+            if reuse[k] not in self._selected:
+                raise ValueError(f"method.reuse_reference: subtask {k} uses the source of subtask {reuse[k]}, which selected none")
+            selected = self._selected[reuse[k]]
+        self._selected[k] = int(selected)
+        return selected
 
     def begin_subtask(self, subtask_ind: int) -> None:
         """Grafted before a subtask's source is selected: with ``method.segment_seeds`` reseed the numpy stream for
@@ -216,6 +238,8 @@ class MimicGenRuntime:
             meta.update(replaced, selected_src_demo_ind=meta["src_demo_ind"])
         if self._last_mix is not None:
             meta["mix"] = self._last_mix
+        if self.method.reuse_reference:
+            meta["reference_drawn"] = self._drawn.get(subtask_ind)
         self.rec.add_subtask(**meta)
 
     def end_attempt(self, results: dict):
@@ -288,6 +312,7 @@ def build_grafts(generate, execute, graft_hashes: dict) -> tuple[Graft, Graft]:
     gen = Graft(generate, expected_hash=graft_hashes.get("generate"), label="DataGenerator.generate")
     gen.insert_after_assign("new_initial_state", "_tmg.begin_attempt(env)")
     gen.insert_after_assign("need_source_demo_selection", "_tmg.begin_subtask(subtask_ind)")
+    gen.wrap_assign_value("selected_src_demo_ind", "_tmg.select_reference", ("subtask_ind",), occurrence=1)
     gen.insert_after_assign(
         "src_subtask_object_pose",
         "src_subtask_eef_poses, src_subtask_target_poses, src_subtask_gripper_actions = _tmg.mix_segment(self, locals())")

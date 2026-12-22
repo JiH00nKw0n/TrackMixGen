@@ -1,0 +1,12 @@
+defaults:
+  - skillmix
+  - _self_
+# Condition (C) of the Square 2x2 (reference per segment vs shared x weights per segment vs shared): the second subtask
+# replays the source selected for the first subtask (`reuse_reference: {1: 0}`; tmg/generation/generators/mimicgen/
+# runtime.py) and computes its own SkillMix weights around it, exactly as `skillmix_segment_seeds` does around its own pick
+# (the same compatibility rule, alignment and softmax rule; several sources are blended). The official selection still
+# runs and draws, so with `segment_seeds` the random stream equals that of `skillmix_segment_seeds` / `skillmix_shared_weights`.
+# Not a single-source method.
+name: skillmix_shared_reference
+segment_seeds: true
+reuse_reference: {1: 0}
