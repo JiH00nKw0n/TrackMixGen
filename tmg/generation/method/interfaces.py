@@ -312,11 +312,12 @@ class Method:
     mixer: SegmentMixer | None
     labels: str = "executed"                       # executed | pre_noise
     segment_seeds: bool = False                    # reseed the generator's random stream per attempt and per subtask
+    reuse_reference: dict | None = None            # subtask -> earlier subtask whose selected source it uses (None: own)
 
     @property
     def is_identity(self) -> bool:
         """True when the method changes nothing (no mixer, executed labels, the generator's own random stream)."""
-        return self.mixer is None and self.labels == "executed" and not self.segment_seeds
+        return self.mixer is None and self.labels == "executed" and not self.segment_seeds and not self.reuse_reference
 
 
 def check_plan_support(method: Method, *, provides_plan: bool, runtime: str) -> None:
@@ -401,4 +402,9 @@ def build_method(cfg: Mapping, *, chunk_seed: int, arms: Arms | Sequence[str] | 
         if kind not in types:
             raise ValueError(f"method.mixing.type {kind!r} unknown; known: {sorted(types)}")
         mixer = types[kind].from_config(mixing, chunk_seed=chunk_seed, method_name=name, arms=Arms.of(arms))
-    return Method(name=name, mixer=mixer, labels=labels, segment_seeds=bool(cfg.get("segment_seeds", False)))
+    reuse = {int(k): int(v) for k, v in (cfg.get("reuse_reference") or {}).items()}
+    for k, v in reuse.items():
+        if v >= k:
+            raise ValueError(f"method.reuse_reference: subtask {k} can only use the selected source of an earlier subtask, not {v}")
+    return Method(name=name, mixer=mixer, labels=labels, segment_seeds=bool(cfg.get("segment_seeds", False)),
+                  reuse_reference=reuse or None)

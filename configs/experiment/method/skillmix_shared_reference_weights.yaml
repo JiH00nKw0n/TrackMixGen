@@ -1,0 +1,13 @@
+defaults:
+  - skillmix
+  - _self_
+# Condition (D) of the Square 2x2: the reference of (C) (`reuse_reference: {1: 0}`) and the weights of (B)
+# (`mixing.reuse_weights: {1: 0}`, `reuse_incompatible: renormalize`: sources incompatible with the second subtask's
+# reference are set to 0 and the rest renormalized; the second subtask's own weights when nothing remains; the record's
+# share_conflict says which). Random stream reseeded per attempt and per subtask like the other three conditions.
+name: skillmix_shared_reference_weights
+segment_seeds: true
+reuse_reference: {1: 0}
+mixing:
+  reuse_weights: {1: 0}
+  reuse_incompatible: renormalize

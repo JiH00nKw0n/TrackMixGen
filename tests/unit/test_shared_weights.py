@@ -60,3 +60,26 @@ def test_method_configs_of_the_comparison():
     strip = lambda m: {k: v for k, v in m["mixing"].items() if not k.startswith("reuse_")}   # noqa: E731
     assert strip(a) == strip(b) == base["mixing"]                    # otherwise the same SkillMix as the 12/18 Square data
     assert build_method(b, chunk_seed=1).segment_seeds and not build_method(base, chunk_seed=1).segment_seeds
+
+
+def test_reuse_reference_replaces_only_the_pick():
+    m = build_method({"name": "x", "reuse_reference": {1: 0}, "segment_seeds": True}, chunk_seed=1)
+    rt = object.__new__(runtime.MimicGenRuntime)
+    rt.method, rt._selected, rt._drawn = m, {}, {}
+    assert rt.select_reference(0, 3) == 3
+    assert rt.select_reference(1, 7) == 3 and rt._drawn[1] == 7
+    with pytest.raises(ValueError, match="earlier subtask"):
+        build_method({"name": "x", "reuse_reference": {0: 1}}, chunk_seed=1)
+    plain = build_method({"name": "x"}, chunk_seed=1)
+    rt.method, rt._selected, rt._drawn = plain, {}, {}
+    assert rt.select_reference(1, 7) == 7
+
+
+def test_two_by_two_method_configs():
+    common = ["generator=mimicgen", "task=square", "scene=ours", "selection=ours", "generation=pool_robosuite_lowdim"]
+    get = lambda m: resolved(compose("generate", common + [f"method={m}"]))["method"]   # noqa: E731
+    a, b, c, d = (get(m) for m in ("skillmix_segment_seeds", "skillmix_shared_weights", "skillmix_shared_reference",
+                                   "skillmix_shared_reference_weights"))
+    assert all(x["segment_seeds"] for x in (a, b, c, d))
+    assert c["reuse_reference"] == {1: 0} == d["reuse_reference"] and "reuse_reference" not in a and "reuse_reference" not in b
+    assert c["mixing"] == a["mixing"] and d["mixing"] == b["mixing"]
