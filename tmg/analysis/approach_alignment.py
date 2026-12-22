@@ -41,6 +41,13 @@ Insertion definitions (``INSERTIONS``; entrance and axes from the MimicGen objec
   ridge (the one the clearance limits; the slot is open along the ridge), ``yaw_deg`` = slot-to-ridge rotation to the
   nearest half turn.
 
+- ``mug_place``: target = the drawer's inner cavity, from the drawer link's wall boxes (the link moves with the drawer;
+  its frame is the drawer frame): centre = middle of the inner wall faces, axis = link z, entrance = the top of the
+  lowest inner wall (the side walls). Insertion point = the centre of the mug's bottom footprint (mesh vertices within
+  3 mm of the lowest); the plane test uses the mug's lowest vertex. ``clearance_mm`` = smallest gap from the footprint
+  to an inner wall face (negative: over or outside a wall). ``prior``: the drawer was opened first. Placement success =
+  the task success (the mug inside the closed drawer).
+
 ``final_*`` columns hold the same quantities in the attempt's last stored state (sanity check of the definitions:
 seated successes must be within the clearance).
 
@@ -70,7 +77,8 @@ import numpy as np
 FIELDS = ["label", "task", "insertion", "chunk", "file", "demo", "steps", "final_success", "scene_key", "category",
           "grasp_step", "cross_step", "touch_step", "touch_with", "lateral_mm", "lat_u_mm", "lat_v_mm", "angle_deg",
           "axial_mm_at_cross", "contact_at_cross", "lat_across_mm", "yaw_deg", "insertion_success", "insertion_step",
-          "lateral_mm_at_insertion_done", "final_lateral_mm", "final_across_mm", "final_yaw_deg", "error"]
+          "lateral_mm_at_insertion_done", "final_lateral_mm", "final_across_mm", "final_yaw_deg", "clearance_mm",
+          "final_clearance_mm", "error"]
 LATERAL_BINS = [0, 1, 2, 3, 5, math.inf]
 ANGLE_BINS = [0, 2, 5, 10, 20, math.inf]
 
@@ -177,6 +185,7 @@ INSERTIONS = {
     "coffee": Insertion("coffee", "coffee_pod", "coffee_machine", "grasp", "metric:insertion"),
     "tpa_insert1": Insertion("three_piece_assembly", "piece_1", "base", "grasp_1", "signal:insert_1"),
     "tpa_insert2": Insertion("three_piece_assembly", "piece_2", "piece_1", "grasp_2", "task", prior=("insert_1",)),
+    "mug_place": Insertion("mug_cleanup", "cleanup_object", "drawer", "grasp", "task", prior=("open",)),
 }
 
 
@@ -197,6 +206,65 @@ class Geometry:
             self.needle = self.names.index("needle_obj_needle")
         if ins.task == "coffee":
             self.cup = [i for i, n in enumerate(self.names) if "pod_holder_cup_body_hc_" in n]
+        if ins.task == "mug_cleanup":
+            self._init_mug()
+
+    def _init_mug(self) -> None:
+        """The drawer's inner cavity in the drawer-link frame (from the link's wall boxes) and the mug's mesh vertices
+        in the mug body frame (bottom footprint: vertices within 3 mm of the lowest one)."""
+        env = self.env
+        m, d = env.sim.model, env.sim.data
+        raw = getattr(m, "_model", m)
+        self.link = m.body_name2id("DrawerObject_drawer_link")
+        lR, lp = d.body_xmat[self.link].reshape(3, 3), d.body_xpos[self.link]
+        x_lo, x_hi, y_lo, y_hi, tops = -np.inf, np.inf, -np.inf, np.inf, []
+        for g in range(m.ngeom):
+            if int(m.geom_bodyid[g]) != self.link or int(m.geom_type[g]) != 6 or "bottom" in self.names[g]:
+                continue
+            c = lR.T @ (d.geom_xpos[g] - lp)
+            h = np.abs(lR.T @ d.geom_xmat[g].reshape(3, 3)) @ np.asarray(m.geom_size[g])   # half extents in the link frame
+            if h[0] < h[1]:            # a wall across x (thin in x): side wall
+                if c[0] > 0:
+                    x_hi = min(x_hi, c[0] - h[0])
+                else:
+                    x_lo = max(x_lo, c[0] + h[0])
+            else:                      # thin in y: front or back wall
+                if c[1] > 0:
+                    y_hi = min(y_hi, c[1] - h[1])
+                else:
+                    y_lo = max(y_lo, c[1] + h[1])
+            tops.append(c[2] + h[2])
+        self.cavity = (x_lo, x_hi, y_lo, y_hi)
+        self.rim = min(tops)          # the lowest inner-wall top: below it the mug is inside every wall's height
+        mb = self.held_body
+        bR, bp = d.body_xmat[mb].reshape(3, 3), d.body_xpos[mb]
+        verts = []
+        for g in range(m.ngeom):
+            if int(m.geom_bodyid[g]) != mb or int(m.geom_type[g]) != 7 or int(m.geom_contype[g]) + int(m.geom_conaffinity[g]) == 0:
+                continue
+            k = int(raw.geom_dataid[g])
+            v = np.asarray(raw.mesh_vert[raw.mesh_vertadr[k]: raw.mesh_vertadr[k] + raw.mesh_vertnum[k]], float)
+            world = d.geom_xpos[g] + v @ d.geom_xmat[g].reshape(3, 3).T
+            verts.append((world - bp) @ bR)                                                # mug body frame
+        self.mug_verts = np.concatenate(verts)
+        zmin = self.mug_verts[:, 2].min()
+        self.footprint = self.mug_verts[self.mug_verts[:, 2] < zmin + 0.003]
+        lo, hi = self.footprint[:, :2].min(axis=0), self.footprint[:, :2].max(axis=0)
+        self.bottom_centre = np.array([(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, zmin])
+
+    def _measure_mug(self) -> dict:
+        d = self.env.sim.data
+        lR, lp = d.body_xmat[self.link].reshape(3, 3), d.body_xpos[self.link]
+        bR, bp = d.body_xmat[self.held_body].reshape(3, 3), d.body_xpos[self.held_body]
+        x_lo, x_hi, y_lo, y_hi = self.cavity
+        origin = lp + lR @ np.array([(x_lo + x_hi) / 2, (y_lo + y_hi) / 2, self.rim])
+        axis = lR[:, 2]
+        to_link = lambda pts: (bp + pts @ bR.T - lp) @ lR                                     # noqa: E731
+        lowest = float(to_link(self.mug_verts)[:, 2].min()) - self.rim
+        fp = to_link(self.footprint)
+        clearance = float(np.min(np.minimum.reduce([fp[:, 0] - x_lo, x_hi - fp[:, 0], fp[:, 1] - y_lo, y_hi - fp[:, 1]])))
+        return {"origin": origin, "axis": axis, "entrance": 0.0, "point": bp + bR @ self.bottom_centre, "lead": lowest,
+                "held_axis": bR[:, 2], "frame": lR, "clearance": clearance}
 
     def _subtree(self, root: int) -> set[int]:
         parent = np.asarray(self.env.sim.model.body_parentid)
@@ -219,6 +287,8 @@ class Geometry:
         insertion point for the lateral distance), ``lead`` (axial coordinate of the held object's leading point),
         ``held_axis``, ``frame`` (target rotation)."""
         d, m, ins = self.env.sim.data, self.env.sim.model, self.ins
+        if ins.task == "mug_cleanup":
+            return self._measure_mug()
         tR = d.body_xmat[self.target_body].reshape(3, 3)
         hR = d.body_xmat[self.held_body].reshape(3, 3)
         if ins.task == "threading":
@@ -387,6 +457,8 @@ def scan_attempt(item: tuple[str, str, str, bool]) -> dict:
                 row["lat_across_mm"] = round(1000 * abs(float(perp @ g_["across"])), 3)
             if g_.get("yaw") is not None:
                 row["yaw_deg"] = round(g_["yaw"], 3)
+            if g_.get("clearance") is not None:
+                row["clearance_mm"] = round(1000 * g_["clearance"], 3)
         gf = geo.measure()                                  # the last stored state (the attempt's end)
         latf, _, perpf = lateral_and_axial(gf["point"], gf["origin"], gf["axis"])
         row["final_lateral_mm"] = round(1000 * latf, 3)
@@ -394,6 +466,8 @@ def scan_attempt(item: tuple[str, str, str, bool]) -> dict:
             row["final_across_mm"] = round(1000 * abs(float(perpf @ gf["across"])), 3)
         if gf.get("yaw") is not None:
             row["final_yaw_deg"] = round(gf["yaw"], 3)
+        if gf.get("clearance") is not None:
+            row["final_clearance_mm"] = round(1000 * gf["clearance"], 3)
     except Exception:  # noqa: BLE001
         row["error"] = traceback.format_exc(limit=3).replace("\n", " | ")
     return row
