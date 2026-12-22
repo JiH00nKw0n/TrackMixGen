@@ -1,5 +1,7 @@
 """Execution-error robustness replay (``tmg.analysis.perturb_replay``): the simulator-free parts, and the target-shift
 logic on a fake environment whose end effector reaches the controller goal every step."""
+import math
+
 import numpy as np
 import pytest
 
@@ -223,3 +225,25 @@ def test_ramp_factor():
     assert pr.ramp_factor(11, 10, 5) == pytest.approx(0.8)
     assert pr.ramp_factor(15, 10, 5) == 0.0 and pr.ramp_factor(30, 10, 5) == 0.0
     assert pr.ramp_factor(11, 10, 0) == 0.0
+
+
+def test_ramp_in_and_direction_error():
+    assert pr.ramp_in_factor(10, 10, 10) == pytest.approx(0.1)
+    assert pr.ramp_in_factor(19, 10, 10) == 1.0 and pr.ramp_in_factor(40, 10, 10) == 1.0
+    assert pr.ramp_in_factor(10, 10, 0) == 1.0
+    assert pr.direction_error_deg([1, 0, 0], [2, 0, 0]) == pytest.approx(0.0)
+    assert pr.direction_error_deg([0, 1, 0], [1, 0, 0]) == pytest.approx(90.0)
+    assert math.isnan(pr.direction_error_deg([0, 0, 0], [1, 0, 0]))
+
+
+def test_ramp_in_reaches_the_constant_offset(monkeypatch):
+    monkeypatch.setattr("tmg.evaluation.rollout.sync_controllers", lambda env: None)
+    actions = np.zeros((20, 7)); actions[:, 0] = 0.02
+    states = np.zeros((20, 3))
+    rp = _replayer(_Env(goal_x=0.020, touch_x=0.0155))
+    ref = rp.reference(states, actions, None)
+    e = np.array([0, 0.001, 0])                                       # across the insertion axis
+    res = rp.perturbed(states, actions, None, ref, [(2, 20)], [e], [15], ramp_in_steps=10)
+    assert res["pre_err_mm"][0] == pytest.approx(0.0, abs=1e-9) and res["pre_dir_err_deg"][0] == pytest.approx(0.0, abs=1e-6)
+    early = rp.perturbed(states, actions, None, ref, [(2, 20)], [e], [6], ramp_in_steps=10)
+    assert early["pre_disp_mm"][0] == pytest.approx(0.4)              # 4 of 10 ramp steps applied before step 6
