@@ -8,6 +8,7 @@ Anchors (by the name the official statement assigns):
 
 generate():
   after  ``new_initial_state = env.get_state()``                 -> _tmg.begin_attempt(env)
+  after  ``need_source_demo_selection = ...``                     -> _tmg.begin_subtask(subtask_ind)
   after  ``src_subtask_object_pose = ...``                       -> segment mixer (identity returns inputs)
   after  ``transformed_seq = WaypointSequence.from_poses(...)``   -> _tmg.record_subtask(locals())
   before the final ``return results``                            -> _tmg.end_attempt(results)
@@ -16,6 +17,12 @@ execute():
   after  ``action_pose = env_interface.target_pose_to_action(...)`` -> _tmg.pre_noise(action_pose)
   after  ``datagen_info = env_interface.get_datagen_info(...)``   -> _tmg.record_step(waypoint, datagen_info, play_action)
   after  ``cur_success_metrics = env.is_success()``               -> _tmg.record_success(cur_success_metrics, env_interface)
+
+With ``method.segment_seeds`` the global numpy random stream (MimicGen's source selection, subtask boundaries, scene
+resets and action noise all draw from it) is reseeded per attempt and per subtask (``segment_seed``): after every attempt
+for the next one's scene, and at the start of every subtask before its source is selected. Two methods that differ only in
+a later subtask then share the scenes, the earlier subtasks and the random numbers of every subtask bit for bit (the first
+attempt of a chunk keeps the chunk seed MimicGen sets). Off by default; the identity method never reseeds.
 
 With the identity method every callback only records: no random draw, no changed value, no changed file. A mixer
 changes only the source segment the official code transforms; the official source selection and noise draws are kept.
@@ -37,6 +44,14 @@ EEF = "robot0"                      # MimicGen's robosuite tasks have one arm
 _INSTALLED: Installed | None = None  # the grafts of this process (apply installs once; restore undoes it)
 
 
+SEGMENT_SEED_WORD = 515151           # separates the per-segment seeds from every other stream derived from a chunk seed
+
+
+def segment_seed(chunk_seed: int, attempt: int, segment: int) -> int:
+    """The numpy seed of segment ``segment`` of attempt ``attempt`` (segment 0: the scene reset, k + 1: subtask k)."""
+    return int(np.random.SeedSequence([int(chunk_seed), SEGMENT_SEED_WORD, int(attempt), int(segment)]).generate_state(1)[0])
+
+
 class MimicGenRuntime:
     """The ``_tmg`` object the grafted MimicGen functions call (see the module docstring for the anchors)."""
     provides_plan = True                               # fills MixContext.plan on the first subtask (attempt_plan)
@@ -49,6 +64,8 @@ class MimicGenRuntime:
         """
         check_plan_support(method, provides_plan=self.provides_plan, runtime="the MimicGen runtime")
         self.method = method
+        self.chunk_seed = int(chunk_seed)
+        self._seeds: dict = {}
         self.rec = AttemptRecorder()
         self.rec.configure(records_dir)
         self.records_dir = records_dir
@@ -71,6 +88,14 @@ class MimicGenRuntime:
         self._carried = None
         self._replaced: dict[int, int] = {}                # subtask -> source a mixer replayed instead of the generator's pick
         self._replaced_from: dict[int, dict] = {}          # subtask -> that source's record fields, when it differs from the pick
+
+    def begin_subtask(self, subtask_ind: int) -> None:
+        """Grafted before a subtask's source is selected: with ``method.segment_seeds`` reseed the numpy stream for
+        subtask ``subtask_ind`` of this attempt (module docstring)."""
+        if self.method.segment_seeds:
+            seed = segment_seed(self.chunk_seed, self.rec.attempt, int(subtask_ind) + 1)
+            np.random.seed(seed)
+            self._seeds[f"subtask_{int(subtask_ind)}"] = seed
 
     def subtask_scene(self, local_vars: dict, infos, all_inds, subtask_ind: int, object_name, object_poses: list) -> SubtaskScene:
         """What SkillMix scores of the current scene: the reference object's pose the segment is moved to and in every
@@ -202,8 +227,14 @@ class MimicGenRuntime:
             results["actions_executed"] = np.array(results["actions"])
             results["actions"] = labels
         self.rec.add_extra(labels=self.method.labels)
+        if self.method.segment_seeds:
+            self.rec.add_extra(segment_seeds=dict(self._seeds))
         with record_error_guard(self.records_dir, self.rec):
             self.rec.flush(success=bool(results["success"]), src_demo_inds=self.replayed_sources(results["src_demo_inds"]))
+        if self.method.segment_seeds:            # the next attempt's scene reset draws from its own seed
+            seed = segment_seed(self.chunk_seed, self.rec.attempt + 1, 0)
+            np.random.seed(seed)
+            self._seeds = {"scene": seed}
 
     def replayed_sources(self, selected) -> list[int]:
         """The source every subtask was replayed from: the generator's picks ``selected``, with those a mixer replaced
@@ -256,6 +287,7 @@ def build_grafts(generate, execute, graft_hashes: dict) -> tuple[Graft, Graft]:
     functions with those anchors; ``graft_hashes`` holds the pinned hashes under ``generate`` and ``execute``."""
     gen = Graft(generate, expected_hash=graft_hashes.get("generate"), label="DataGenerator.generate")
     gen.insert_after_assign("new_initial_state", "_tmg.begin_attempt(env)")
+    gen.insert_after_assign("need_source_demo_selection", "_tmg.begin_subtask(subtask_ind)")
     gen.insert_after_assign(
         "src_subtask_object_pose",
         "src_subtask_eef_poses, src_subtask_target_poses, src_subtask_gripper_actions = _tmg.mix_segment(self, locals())")

@@ -1,0 +1,15 @@
+defaults:
+  - skillmix
+  - _self_
+# SkillMix with weights shared across segments: the second subtask applies, by source index, the weight vector applied to
+# the first subtask of the same attempt instead of computing its own (`mixing.reuse_weights: {to: from}`,
+# tmg/generation/method/skillmix.py). Weights still differ from scene to scene. Not a single-source, nearest or top-k
+# variant: every source the first subtask blended keeps its weight. A reused vector that gives weight to a source the
+# second subtask cannot blend stops the attempt (never renormalized). The random stream is reseeded per attempt and per
+# subtask (`segment_seeds`), so with the same chunk seeds this method and `skillmix_segment_seeds` share every scene, the
+# whole first subtask and the random numbers of the second; only the second subtask's weights differ.
+# Written for two-subtask tasks (Square: grasp nut, insert nut).
+name: skillmix_shared_weights
+segment_seeds: true
+mixing:
+  reuse_weights: {1: 0}

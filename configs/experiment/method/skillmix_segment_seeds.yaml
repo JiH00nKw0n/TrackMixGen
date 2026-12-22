@@ -1,0 +1,9 @@
+defaults:
+  - skillmix
+  - _self_
+# SkillMix exactly as `skillmix` (softmax rule, each subtask computes and applies its own weights), with the generator's
+# random stream reseeded per attempt and per subtask (`segment_seeds`, tmg/generation/generators/mimicgen/runtime.py).
+# Condition (A) "segment-wise weights" of the shared-weights comparison (docs: configs/experiment/method/
+# skillmix_shared_weights.yaml); it pairs scene for scene and subtask for subtask with that method.
+name: skillmix_segment_seeds
+segment_seeds: true

@@ -311,11 +311,12 @@ class Method:
     name: str
     mixer: SegmentMixer | None
     labels: str = "executed"                       # executed | pre_noise
+    segment_seeds: bool = False                    # reseed the generator's random stream per attempt and per subtask
 
     @property
     def is_identity(self) -> bool:
-        """True when the method changes nothing (no mixer, executed labels)."""
-        return self.mixer is None and self.labels == "executed"
+        """True when the method changes nothing (no mixer, executed labels, the generator's own random stream)."""
+        return self.mixer is None and self.labels == "executed" and not self.segment_seeds
 
 
 def check_plan_support(method: Method, *, provides_plan: bool, runtime: str) -> None:
@@ -400,4 +401,4 @@ def build_method(cfg: Mapping, *, chunk_seed: int, arms: Arms | Sequence[str] | 
         if kind not in types:
             raise ValueError(f"method.mixing.type {kind!r} unknown; known: {sorted(types)}")
         mixer = types[kind].from_config(mixing, chunk_seed=chunk_seed, method_name=name, arms=Arms.of(arms))
-    return Method(name=name, mixer=mixer, labels=labels)
+    return Method(name=name, mixer=mixer, labels=labels, segment_seeds=bool(cfg.get("segment_seeds", False)))

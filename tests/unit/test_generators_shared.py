@@ -167,6 +167,8 @@ def test_grafted_calls_match_the_runtime_callbacks():
     def generate(self, env, env_interface):                     # the anchor names only; the values do not matter
         new_initial_state = env.get_state()                      # noqa: F841
         selected_src_demo_ind = None                             # noqa: F841
+        subtask_ind = 0                                          # noqa: F841
+        need_source_demo_selection = True                        # noqa: F841
         selected_src_demo_ind = 0                                # noqa: F841  the official select_source_demo result
         src_subtask_object_pose = 1                              # noqa: F841
         src_subtask_eef_poses, src_subtask_target_poses, src_subtask_gripper_actions = 1, 2, 3   # noqa: F841
