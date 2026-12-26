@@ -330,8 +330,9 @@ def test_a_readme_written_by_hand_is_replaced_only_on_request(upload, capsys):
 @pytest.mark.parametrize("card", CARDS, ids=lambda p: p.stem)
 def test_the_shipped_cards_describe_only_the_baseline_and_its_source(card):
     loaded = pub.Card.load(card)
-    assert {w.lower() for w in loaded.forbidden_words} >= set(FORBIDDEN) and sorted(loaded.images) == [84, 224]
-    for resolution in (84, 224):
+    assert {w.lower() for w in loaded.forbidden_words} >= set(FORBIDDEN)
+    assert 84 in loaded.images and set(loaded.images) <= {84, 224}      # the source-subset cards ship 84x84 only
+    for resolution in sorted(loaded.images):
         readme = pub.render_readme(loaded, resolution, {"coffee": ("coffee", "coffee.hdf5", "1000", "84x84", "1", "0" * 64)})
         assert not pub.forbidden_in(readme, FORBIDDEN) and "## Method" in readme and "## Source data" in readme
         assert not re.search(r"et al|arxiv|\b(19|20)\d\d\b|\bEq\.", readme, re.IGNORECASE)      # no citation: the method by its name only
